@@ -973,25 +973,25 @@ impl InternalKeyEvent {
         if self.key_event.modifiers.control && !self.key_event.modifiers.shift {
             match self.key_event.text.as_str() {
                 #[cfg(not(target_arch = "wasm32"))]
-                "c" => Some(StandardShortcut::Copy),
+                "c" | "C" | "\u{0003}" | "ؤ" => Some(StandardShortcut::Copy),
                 #[cfg(not(target_arch = "wasm32"))]
-                "x" => Some(StandardShortcut::Cut),
+                "x" | "X" | "\u{0018}" | "ء" => Some(StandardShortcut::Cut),
                 #[cfg(not(target_arch = "wasm32"))]
-                "v" => Some(StandardShortcut::Paste),
-                "a" => Some(StandardShortcut::SelectAll),
-                "f" => Some(StandardShortcut::Find),
-                "s" => Some(StandardShortcut::Save),
-                "p" => Some(StandardShortcut::Print),
-                "z" => Some(StandardShortcut::Undo),
+                "v" | "V" | "\u{0016}" | "ر" => Some(StandardShortcut::Paste),
+                "a" | "A" | "\u{0001}" | "ش" => Some(StandardShortcut::SelectAll),
+                "f" | "F" => Some(StandardShortcut::Find),
+                "s" | "S" => Some(StandardShortcut::Save),
+                "p" | "P" => Some(StandardShortcut::Print),
+                "z" | "Z" | "\u{001a}" | "ئ" => Some(StandardShortcut::Undo),
                 #[cfg(target_os = "windows")]
-                "y" => Some(StandardShortcut::Redo),
-                "r" => Some(StandardShortcut::Refresh),
+                "y" | "Y" | "\u{0019}" | "غ" => Some(StandardShortcut::Redo),
+                "r" | "R" => Some(StandardShortcut::Refresh),
                 _ => None,
             }
         } else if self.key_event.modifiers.control && self.key_event.modifiers.shift {
             match self.key_event.text.as_str() {
                 #[cfg(not(target_os = "windows"))]
-                "z" | "Z" => Some(StandardShortcut::Redo),
+                "z" | "Z" | "\u{001a}" | "ئ" => Some(StandardShortcut::Redo),
                 _ => None,
             }
         } else {

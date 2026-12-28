@@ -375,7 +375,22 @@ pub(crate) fn project_catalog_section(
     })
 }
 
+pub(crate) fn is_series_ended(media_type: &str, release_info: Option<&str>) -> bool {
+    if !media_type.eq_ignore_ascii_case("series") {
+        return false;
+    }
+    let Some(raw) = release_info else {
+        return false;
+    };
+    let Some((_, after_dash)) = raw.split_once(['-', '–', '—']) else {
+        return false;
+    };
+    let end = after_dash.trim();
+    end.len() >= 4 && end[..4].chars().all(|c| c.is_ascii_digit())
+}
+
 pub(crate) fn catalog_media_card(item: &MetaItemPreview) -> MediaCardItem {
+    let ended = is_series_ended(&item.r#type, item.release_info.as_deref());
     MediaCardItem {
         id: item.id.as_str().into(),
         media_type: item.r#type.as_str().into(),
@@ -399,6 +414,7 @@ pub(crate) fn catalog_media_card(item: &MetaItemPreview) -> MediaCardItem {
         progress_value: 0.0,
         new_videos: 0,
         can_play: false,
+        ended,
     }
 }
 
@@ -695,6 +711,16 @@ mod tests {
         let range = bounded_catalog_load_range(50, 20, 24, |_| false);
 
         assert_eq!(range, None);
+    }
+
+    #[test]
+    fn detects_ended_series_from_release_info() {
+        assert!(super::is_series_ended("series", Some("2008-2013")));
+        assert!(super::is_series_ended("series", Some("2000–2006")));
+        assert!(!super::is_series_ended("series", Some("2019-")));
+        assert!(!super::is_series_ended("series", Some("2024")));
+        assert!(!super::is_series_ended("series", None));
+        assert!(!super::is_series_ended("movie", Some("2008-2013")));
     }
 
     #[test]

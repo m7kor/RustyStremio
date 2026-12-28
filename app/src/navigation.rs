@@ -75,6 +75,7 @@ pub enum Route {
     Search { query: String },
     AddonDetails { transport_url: String },
     Details { media_id: String },
+    TorrentDetails { info_hash: String },
     Player,
 }
 
@@ -85,6 +86,7 @@ pub enum NavigationIntent {
     SelectDiscoverPreview { media_id: String },
     OpenAddonDetails { transport_url: String },
     OpenDetails { media_id: String },
+    OpenTorrentDetails { info_hash: String },
     OpenPlayer,
     Back,
     Forward,
@@ -136,6 +138,12 @@ impl NavigationSnapshot {
         self.routes
             .iter()
             .any(|route| matches!(route, Route::Details { .. }))
+    }
+
+    pub fn show_torrent_details(&self) -> bool {
+        self.routes
+            .iter()
+            .any(|route| matches!(route, Route::TorrentDetails { .. }))
     }
 
     pub fn show_player(&self) -> bool {
@@ -275,6 +283,7 @@ impl NavigationController {
     fn project_snapshot(ui: &MainWindow, state: &NavigationSnapshot) {
         ui.set_active_tab(state.active_tab_index());
         ui.set_show_details(state.show_details());
+        ui.set_show_torrent_details(state.show_torrent_details());
         ui.set_show_player(state.show_player());
         ui.set_addon_details_open(state.show_addon_details());
     }
@@ -341,11 +350,21 @@ fn reduce(state: &mut NavigationSnapshot, intent: NavigationIntent) -> bool {
         NavigationIntent::OpenDetails { media_id } => {
             while matches!(
                 state.routes.last(),
-                Some(Route::Player | Route::Details { .. })
+                Some(Route::Player | Route::Details { .. } | Route::TorrentDetails { .. })
             ) {
                 state.routes.pop();
             }
             state.routes.push(Route::Details { media_id });
+            true
+        }
+        NavigationIntent::OpenTorrentDetails { info_hash } => {
+            while matches!(
+                state.routes.last(),
+                Some(Route::Player | Route::Details { .. } | Route::TorrentDetails { .. })
+            ) {
+                state.routes.pop();
+            }
+            state.routes.push(Route::TorrentDetails { info_hash });
             true
         }
         NavigationIntent::OpenPlayer => {

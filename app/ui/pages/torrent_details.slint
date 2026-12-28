@@ -1,0 +1,563 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, IconData } from "../theme.slint";
+import { ChevronTextButton, IconAction, PillButton } from "../components/button.slint";
+import { EmptyState, SkeletonBlock } from "../components/feedback.slint";
+import { Video, VideoPlaceholder } from "../components/media_rows.slint";
+import { SeasonSelectField } from "../components/select.slint";
+import { SearchBar } from "../components/text_input.slint";
+
+export struct TorrentEpisodeItem {
+    index: int,
+    id: string,
+    title: string,
+    released: string,
+    size-label: string,
+    thumbnail: image,
+    season: int,
+    episode-num: int,
+    progress: float,
+}
+
+export component TorrentDetailsPage inherits Rectangle {
+    width: 1280px;
+    height: 720px;
+
+    in property <string> item-title: "";
+    in property <string> raw-torrent-name: "";
+    in property <image> logo;
+    in property <image> background-image;
+    in property <string> description: "";
+    in property <string> release-year: "";
+    in property <string> runtime: "";
+    in property <string> rating: "";
+    in property <bool> is-ended: false;
+    in property <[string]> genres: [];
+    in property <[string]> cast: [];
+
+    in property <string> info-hash-short: "";
+    in property <string> total-size-label: "";
+    in property <int> file-count: 0;
+    in property <int> peers: 0;
+    in property <string> speed-label: "";
+    in property <bool> loading: false;
+    in property <string> status-text: "";
+    in property <string> error-message: "";
+    in property <bool> can-remove: false;
+
+    in property <[int]> available-seasons: [];
+    in-out property <int> active-season: 1;
+    in-out property <bool> season-menu-open: false;
+    in-out property <string> search-query: "";
+    in property <[TorrentEpisodeItem]> episodes: [];
+
+    in property <IconData> icon-play;
+    in property <IconData> icon-magnet;
+    in property <IconData> icon-trash;
+    in property <length> unit: Theme.root-font-size;
+
+    callback close;
+    callback cancel;
+    callback remove-torrent;
+    callback copy-magnet;
+    callback play-first;
+    callback play-file(int);
+    callback season-changed(int);
+    callback season-step(int);
+    callback search-changed(string);
+
+    property <length> drawer-width: 30 * root.unit;
+    private property <int> first-season: root.available-seasons.length > 0
+        ? root.available-seasons[0] : root.active-season;
+    private property <int> last-season: root.available-seasons.length > 0
+        ? root.available-seasons[root.available-seasons.length - 1] : root.active-season;
+    private property <length> season-button-width: 10 * root.unit;
+
+    background: Theme.modal-background;
+    clip: true;
+
+    if (root.background-image.width > 0) : Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.background-image;
+        image-fit: cover;
+        horizontal-alignment: right;
+        opacity: 0.34;
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.background.with-alpha(0.32);
+    }
+
+    IconAction {
+        x: root.unit;
+        y: root.unit;
+        width: 3.5 * root.unit;
+        height: 3.5 * root.unit;
+        unit: root.unit;
+        icon-source: @image-url("../assets/images/icons/chevron-back.svg");
+        accessible-name: @tr("BACK" => "Back");
+        surface-color: transparent;
+        z: 10;
+        clicked => { root.close(); }
+    }
+
+    // Left hero / metadata panel matching DetailsPage aesthetics.
+    Rectangle {
+        x: 0px;
+        width: parent.width - root.drawer-width;
+        height: parent.height;
+        background: transparent;
+        clip: true;
+
+        VerticalLayout {
+            x: 4 * root.unit;
+            y: 5.5 * root.unit;
+            width: parent.width - 8 * root.unit;
+            height: parent.height - 11.5 * root.unit;
+            spacing: 1.1 * root.unit;
+            alignment: start;
+
+            if (root.logo.width > 0) : Image {
+                source: root.logo;
+                height: 6.5 * root.unit;
+                horizontal-alignment: left;
+                image-fit: contain;
+            }
+
+            if (root.logo.width == 0) : Text {
+                text: root.item-title != "" ? root.item-title : @tr("TORRENT" => "Torrent");
+                color: Theme.primary-foreground;
+                font-size: 2.6 * root.unit;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 1 * root.unit;
+                alignment: start;
+
+                if (root.runtime != "") : Text {
+                    text: root.runtime;
+                    color: Theme.text-primary;
+                    font-size: 1.05 * root.unit;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                if (root.release-year != "") : Text {
+                    text: root.release-year;
+                    color: Theme.text-primary;
+                    font-size: 1.05 * root.unit;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                if (root.is-ended) : Rectangle {
+                    height: 1.55 * root.unit;
+                    width: ended-pill-text.preferred-width + 0.9 * root.unit;
+                    border-radius: 0.3 * root.unit;
+                    background: Theme.primary-accent.with-alpha(0.35);
+                    border-width: 1px;
+                    border-color: Theme.primary-accent.with-alpha(0.65);
+
+                    ended-pill-text := Text {
+                        text: @tr("ENDED" => "ENDED");
+                        color: Theme.primary-foreground;
+                        font-size: 0.72 * root.unit;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if (root.rating != "") : HorizontalLayout {
+                    spacing: 0.35 * root.unit;
+                    alignment: center;
+
+                    Text {
+                        text: root.rating;
+                        color: Theme.text-primary;
+                        font-size: 1.05 * root.unit;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        width: 2.8 * root.unit;
+                        height: 1.45 * root.unit;
+                        border-radius: 0.25 * root.unit;
+                        background: #F5C518;
+
+                        Text {
+                            text: "IMDb";
+                            color: #000000;
+                            font-size: 0.72 * root.unit;
+                            font-weight: 800;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            // Torrent live badges
+            HorizontalLayout {
+                spacing: 0.55 * root.unit;
+                alignment: start;
+
+                Rectangle {
+                    height: 1.85 * root.unit;
+                    width: hash-text.preferred-width + 1.2 * root.unit;
+                    border-radius: self.height / 2;
+                    background: Theme.primary-accent.with-alpha(0.28);
+                    border-width: 1px;
+                    border-color: Theme.primary-accent.with-alpha(0.55);
+                    hash-text := Text {
+                        text: root.info-hash-short != "" ? "Torrent · " + root.info-hash-short : "Torrent";
+                        color: Theme.primary-foreground;
+                        font-size: 0.8 * root.unit;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if (root.file-count > 0) : Rectangle {
+                    height: 1.85 * root.unit;
+                    width: files-text.preferred-width + 1.2 * root.unit;
+                    border-radius: self.height / 2;
+                    background: Theme.overlay-color;
+                    files-text := Text {
+                        text: root.file-count == 1 ? "1 video" : root.file-count + " videos";
+                        color: Theme.text-primary;
+                        font-size: 0.8 * root.unit;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if (root.total-size-label != "") : Rectangle {
+                    height: 1.85 * root.unit;
+                    width: size-text.preferred-width + 1.2 * root.unit;
+                    border-radius: self.height / 2;
+                    background: Theme.overlay-color;
+                    size-text := Text {
+                        text: root.total-size-label;
+                        color: Theme.text-primary;
+                        font-size: 0.8 * root.unit;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if (root.peers > 0) : Rectangle {
+                    height: 1.85 * root.unit;
+                    width: peers-text.preferred-width + 1.2 * root.unit;
+                    border-radius: self.height / 2;
+                    background: Theme.overlay-color;
+                    peers-text := Text {
+                        text: root.peers + " peers";
+                        color: Theme.text-primary;
+                        font-size: 0.8 * root.unit;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if (root.speed-label != "") : Rectangle {
+                    height: 1.85 * root.unit;
+                    width: speed-text.preferred-width + 1.2 * root.unit;
+                    border-radius: self.height / 2;
+                    background: Theme.overlay-color;
+                    speed-text := Text {
+                        text: root.speed-label;
+                        color: Theme.text-primary;
+                        font-size: 0.8 * root.unit;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            if (root.genres.length > 0) : VerticalLayout {
+                spacing: 0.4 * root.unit;
+
+                Text {
+                    text: @tr("GENRES" => "Genres");
+                    color: Theme.text-secondary;
+                    font-size: 0.85 * root.unit;
+                    font-weight: 600;
+                }
+
+                HorizontalLayout {
+                    spacing: 0.5 * root.unit;
+                    alignment: start;
+
+                    for genre in root.genres : Rectangle {
+                        height: 1.8 * root.unit;
+                        width: genre-label.preferred-width + 1.25 * root.unit;
+                        border-radius: self.height / 2;
+                        background: Theme.overlay-color;
+                        genre-label := Text {
+                            text: genre;
+                            color: Theme.text-primary;
+                            font-size: 0.82 * root.unit;
+                            font-weight: 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            if (root.cast.length > 0) : VerticalLayout {
+                spacing: 0.4 * root.unit;
+
+                Text {
+                    text: @tr("CAST" => "Cast");
+                    color: Theme.text-secondary;
+                    font-size: 0.85 * root.unit;
+                    font-weight: 600;
+                }
+
+                HorizontalLayout {
+                    spacing: 0.5 * root.unit;
+                    alignment: start;
+
+                    for actor in root.cast : Rectangle {
+                        height: 1.8 * root.unit;
+                        width: actor-label.preferred-width + 1.25 * root.unit;
+                        border-radius: self.height / 2;
+                        background: Theme.overlay-color;
+                        actor-label := Text {
+                            text: actor;
+                            color: Theme.text-primary;
+                            font-size: 0.82 * root.unit;
+                            font-weight: 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            if (root.description != "" || root.raw-torrent-name != "") : VerticalLayout {
+                spacing: 0.35 * root.unit;
+
+                Text {
+                    text: @tr("SUMMARY" => "Summary");
+                    color: Theme.text-secondary;
+                    font-size: 0.85 * root.unit;
+                    font-weight: 600;
+                }
+
+                Text {
+                    text: root.description != "" ? root.description : root.raw-torrent-name;
+                    color: Theme.text-primary;
+                    font-size: 0.98 * root.unit;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // Bottom actions row matching DetailsPage
+        HorizontalLayout {
+            x: 4 * root.unit;
+            y: parent.height - 5.25 * root.unit;
+            height: 3.25 * root.unit;
+            spacing: 0.75 * root.unit;
+            alignment: start;
+
+            if (!root.loading && root.episodes.length > 0) : PillButton {
+                unit: root.unit;
+                label: @tr("PLAY" => "Play");
+                primary: true;
+                clicked => { root.play-first(); }
+            }
+
+            if (root.info-hash-short != "") : PillButton {
+                unit: root.unit;
+                label: @tr("COPY_MAGNET" => "Copy Magnet");
+                clicked => { root.copy-magnet(); }
+            }
+
+            if (root.can-remove) : PillButton {
+                unit: root.unit;
+                label: @tr("REMOVE" => "Remove");
+                clicked => { root.remove-torrent(); }
+            }
+        }
+    }
+
+    // Right episodes/files drawer (exact 30rem geometry of DetailsPage)
+    Rectangle {
+        x: parent.width - root.drawer-width;
+        y: 6 * root.unit;
+        width: root.drawer-width;
+        height: parent.height - 6 * root.unit;
+        border-top-left-radius: Theme.border-radius;
+        border-bottom-left-radius: Theme.border-radius;
+        background: Theme.drawer-background;
+        clip: true;
+
+        if (root.loading) : VerticalLayout {
+            padding-top: 1.5 * root.unit;
+            padding-left: 1.5 * root.unit;
+            padding-right: 1.5 * root.unit;
+            padding-bottom: 1.5 * root.unit;
+            spacing: 1.0 * root.unit;
+
+            Text {
+                text: root.status-text != "" ? root.status-text : @tr("FETCHING_TORRENT" => "Fetching torrent metadata…");
+                color: Theme.text-primary;
+                font-size: 1.0 * root.unit;
+                font-weight: 500;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            SkeletonBlock {
+                height: 3.0 * root.unit;
+                radius: self.height / 2;
+            }
+
+            for _row in [0, 1, 2, 3, 4] : VideoPlaceholder {
+                horizontal-stretch: 1;
+                unit: root.unit;
+                has-thumbnail: false;
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                PillButton {
+                    unit: root.unit;
+                    label: @tr("CANCEL" => "Cancel");
+                    clicked => { root.cancel(); }
+                }
+            }
+        }
+
+        if (!root.loading && root.error-message != "") : VerticalLayout {
+            alignment: center;
+            spacing: 1.25 * root.unit;
+            padding: 2 * root.unit;
+
+            EmptyState {
+                unit: root.unit;
+                icon-source: @image-url("../assets/images/icons/close.svg");
+                title: root.error-message;
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                PillButton {
+                    unit: root.unit;
+                    label: @tr("BACK" => "Back");
+                    clicked => { root.close(); }
+                }
+            }
+        }
+
+        if (!root.loading && root.error-message == "") : VerticalLayout {
+            padding-top: 1.5 * root.unit;
+            padding-left: root.unit;
+            padding-right: root.unit;
+            padding-bottom: 0.75 * root.unit;
+            spacing: 0.75 * root.unit;
+
+            if (root.available-seasons.length > 0) : Rectangle {
+                height: 4 * root.unit;
+                background: transparent;
+                z: 10000;
+
+                HorizontalLayout {
+                    padding-left: root.unit;
+                    padding-right: root.unit;
+                    padding-top: 0.5 * root.unit;
+                    padding-bottom: 0.5 * root.unit;
+                    alignment: space-between;
+
+                    ChevronTextButton {
+                        unit: root.unit;
+                        label: @tr("Prev");
+                        icon-source: @image-url("../assets/images/icons/chevron-back.svg");
+                        enabled: root.active-season != root.first-season;
+                        clicked => { root.season-step(-1); }
+                    }
+
+                    SeasonSelectField {
+                        unit: root.unit;
+                        field-width: root.season-button-width;
+                        value: root.active-season;
+                        options: root.available-seasons;
+                        open: root.season-menu-open;
+                        toggle => { root.season-menu-open = !root.season-menu-open; }
+                        selected(season) => {
+                            root.active-season = season;
+                            root.season-menu-open = false;
+                            root.season-changed(season);
+                        }
+                    }
+
+                    ChevronTextButton {
+                        unit: root.unit;
+                        label: @tr("Next");
+                        trailing-icon: true;
+                        icon-source: @image-url("../assets/images/icons/chevron-forward.svg");
+                        enabled: root.active-season != root.last-season;
+                        clicked => { root.season-step(1); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                height: 3 * root.unit;
+                padding-left: 0.5 * root.unit;
+                padding-right: 0.5 * root.unit;
+
+                SearchBar {
+                    horizontal-stretch: 1;
+                    unit: root.unit;
+                    text <=> root.search-query;
+                    title: @tr("SEARCH_VIDEOS" => "search videos");
+                    edited => { root.search-changed(root.search-query); }
+                }
+            }
+
+            if (root.episodes.length == 0) : VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                Text {
+                    text: @tr("NO_MATCHING_FILES" => "No matching video files");
+                    color: Theme.text-secondary;
+                    font-size: 0.98 * root.unit;
+                    horizontal-alignment: center;
+                }
+            }
+
+            if (root.episodes.length > 0) : ListView {
+                vertical-stretch: 1;
+                for episode in root.episodes : Video {
+                    width: parent.width;
+                    unit: root.unit;
+                    title: episode.title;
+                    released: episode.released != ""
+                        ? episode.size-label + " · " + episode.released
+                        : episode.size-label;
+                    thumbnail: episode.thumbnail;
+                    episode-number: episode.episode-num;
+                    progress: episode.progress;
+                    selected => {
+                        root.play-file(episode.index);
+                    }
+                }
+            }
+        }
+    }
+}

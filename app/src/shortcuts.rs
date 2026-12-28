@@ -44,6 +44,7 @@ pub enum HotkeyAction {
     NextEpisode,
     TogglePictureInPicture,
     CaptureFrame,
+    SkipSegment,
     CloseOverlayOrPlayer,
 }
 
@@ -179,6 +180,7 @@ impl HotkeyConfig {
             player(HotkeyAction::NextEpisode, KeyChord::shift("n")),
             player(HotkeyAction::TogglePictureInPicture, KeyChord::new("p")),
             player(HotkeyAction::CaptureFrame, KeyChord::ctrl_shift("s")),
+            player(HotkeyAction::SkipSegment, KeyChord::new("tab")),
             player(HotkeyAction::CloseOverlayOrPlayer, KeyChord::new("escape")),
         ];
         bindings.shrink_to_fit();
@@ -270,6 +272,26 @@ fn config_path() -> PathBuf {
     crate::paths::get().root().join("hotkeys.json")
 }
 
+fn merge_missing_defaults(mut config: HotkeyConfig) -> HotkeyConfig {
+    for default in HotkeyConfig::defaults().bindings {
+        let has_action = config
+            .bindings
+            .iter()
+            .any(|binding| binding.action == default.action);
+        if has_action {
+            continue;
+        }
+        let has_conflict = config
+            .bindings
+            .iter()
+            .any(|binding| binding.context == default.context && binding.chord == default.chord);
+        if !has_conflict {
+            config.bindings.push(default);
+        }
+    }
+    config
+}
+
 fn load_config() -> HotkeyConfig {
     let path = config_path();
     let config = fs::read(&path)
@@ -277,7 +299,7 @@ fn load_config() -> HotkeyConfig {
         .and_then(|bytes| serde_json::from_slice::<HotkeyConfig>(&bytes).ok());
     match config {
         Some(config) if config.version == HotkeyConfig::VERSION && config.validate().is_ok() => {
-            config
+            merge_missing_defaults(config)
         }
         Some(_) => {
             tracing::warn!(path = %path.display(), "invalid hotkey configuration; using defaults");
@@ -411,7 +433,15 @@ fn begin_hold_action(ui: &MainWindow, action: HotkeyAction) -> bool {
     }
 }
 
-fn should_dispatch(binding: &HotkeyBinding, player_menu_open: bool) -> bool {
+fn should_dispatch(
+    binding: &HotkeyBinding,
+    player_menu_open: bool,
+    show_skip_button: bool,
+    silence_fallback_enabled: bool,
+) -> bool {
+    if binding.action == HotkeyAction::SkipSegment {
+        return !player_menu_open && (show_skip_button || silence_fallback_enabled);
+    }
     !player_menu_open
         || binding.context != HotkeyContext::Player
         || binding.action == HotkeyAction::CloseOverlayOrPlayer
@@ -443,6 +473,7 @@ fn normalized_key(key: &winit::keyboard::Key) -> Option<String> {
         Key::Named(named) => Some(
             match named {
                 NamedKey::Space => "space",
+                NamedKey::Tab => "tab",
                 NamedKey::Escape => "escape",
                 NamedKey::ArrowLeft => "arrow-left",
                 NamedKey::ArrowRight => "arrow-right",
@@ -540,6 +571,13 @@ fn invoke_action(ui: &MainWindow, action: HotkeyAction, last_subtitle_index: &mu
         }
         HotkeyAction::TogglePictureInPicture => ui.invoke_player_toggle_pip(),
         HotkeyAction::CaptureFrame => ui.invoke_player_capture_frame(),
+        HotkeyAction::SkipSegment => {
+            let allow = ui.get_player_show_skip_button()
+                || crate::config::with_config(|config| config.skip_silence_fallback);
+            if allow {
+                ui.invoke_player_skip_segment();
+            }
+        }
         HotkeyAction::CloseOverlayOrPlayer => {
             if ui.get_player_menu_open() {
                 ui.invoke_close_player_menus();
@@ -740,7 +778,14 @@ pub fn install_platform_shortcuts(ui: &MainWindow, media_session: Arc<MediaSessi
                 let Some(binding) = binding else {
                     return EventResult::Propagate;
                 };
-                if !should_dispatch(&binding, ui.get_player_menu_open()) {
+                let silence_fallback =
+                    crate::config::with_config(|config| config.skip_silence_fallback);
+                if !should_dispatch(
+                    &binding,
+                    ui.get_player_menu_open(),
+                    ui.get_player_show_skip_button(),
+                    silence_fallback,
+                ) {
                     return EventResult::Propagate;
                 }
                 match event.state {
@@ -767,6 +812,17 @@ pub fn install_platform_shortcuts(ui: &MainWindow, media_session: Arc<MediaSessi
 }
 
 fn project_hotkeys(ui: &MainWindow, config: &Arc<RwLock<HotkeyConfig>>) {
+    let skip_hotkey = {
+        let guard = config
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .bindings
+            .iter()
+            .find(|binding| binding.action == HotkeyAction::SkipSegment)
+            .map(|binding| format_chord(&binding.chord))
+            .unwrap_or_default()
+    };
     let items = config
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -784,6 +840,7 @@ fn project_hotkeys(ui: &MainWindow, config: &Arc<RwLock<HotkeyConfig>>) {
         })
         .collect::<Vec<_>>();
     ui.set_hotkey_items(slint::ModelRc::new(slint::VecModel::from(items)));
+    ui.set_player_skip_button_hotkey(skip_hotkey.into());
 }
 
 fn parse_chord(value: &str, action: HotkeyAction) -> Result<KeyChord, HotkeyValidationError> {
@@ -842,6 +899,7 @@ fn format_chord(chord: &KeyChord) -> String {
         "arrow-right" => "Right".to_owned(),
         "arrow-up" => "Up".to_owned(),
         "arrow-down" => "Down".to_owned(),
+        "tab" => "Tab".to_owned(),
         key => key.to_ascii_uppercase(),
     });
     parts.join("+")
@@ -874,6 +932,7 @@ fn action_id(action: HotkeyAction) -> &'static str {
         HotkeyAction::NextEpisode => "next-episode",
         HotkeyAction::TogglePictureInPicture => "toggle-picture-in-picture",
         HotkeyAction::CaptureFrame => "capture-frame",
+        HotkeyAction::SkipSegment => "skip-segment",
         HotkeyAction::CloseOverlayOrPlayer => "close-overlay-or-player",
     }
 }
@@ -913,6 +972,7 @@ fn action_label(action: HotkeyAction) -> &'static str {
         HotkeyAction::NextEpisode => "Next episode",
         HotkeyAction::TogglePictureInPicture => "Picture in picture",
         HotkeyAction::CaptureFrame => "Capture frame",
+        HotkeyAction::SkipSegment => "Skip intro / outro",
         HotkeyAction::CloseOverlayOrPlayer => "Close overlay or player",
     }
 }
@@ -1038,7 +1098,7 @@ mod tests {
             behavior: HotkeyBehavior::Press,
         };
 
-        assert!(!should_dispatch(&binding, true));
+        assert!(!should_dispatch(&binding, true, false, false));
     }
 
     #[test]
@@ -1050,6 +1110,70 @@ mod tests {
             behavior: HotkeyBehavior::Press,
         };
 
-        assert!(should_dispatch(&binding, true));
+        assert!(should_dispatch(&binding, true, false, false));
+    }
+
+    #[test]
+    fn skip_segment_defaults_to_tab_and_formats_as_tab() {
+        use winit::keyboard::{Key, NamedKey};
+
+        assert_eq!(
+            normalized_key(&Key::Named(NamedKey::Tab)),
+            Some("tab".to_owned())
+        );
+        let binding = HotkeyConfig::defaults()
+            .bindings
+            .into_iter()
+            .find(|binding| binding.action == HotkeyAction::SkipSegment)
+            .expect("default skip-segment binding");
+        assert_eq!(binding.context, HotkeyContext::Player);
+        assert_eq!(binding.chord, KeyChord::new("tab"));
+        assert_eq!(format_chord(&binding.chord), "Tab");
+    }
+
+    #[test]
+    fn skip_segment_hotkey_only_dispatches_when_button_is_visible_and_menu_closed() {
+        let binding = HotkeyBinding {
+            action: HotkeyAction::SkipSegment,
+            context: HotkeyContext::Player,
+            chord: KeyChord::new("tab"),
+            behavior: HotkeyBehavior::Press,
+        };
+
+        assert!(!should_dispatch(&binding, false, false, false));
+        assert!(!should_dispatch(&binding, true, true, true));
+        assert!(should_dispatch(&binding, false, true, false));
+        assert!(should_dispatch(&binding, false, false, true));
+    }
+
+    #[test]
+    fn legacy_hotkey_config_backfills_skip_segment_when_tab_is_free() {
+        let mut legacy = HotkeyConfig::defaults();
+        legacy
+            .bindings
+            .retain(|binding| binding.action != HotkeyAction::SkipSegment);
+        let merged = merge_missing_defaults(legacy);
+        assert!(
+            merged
+                .bindings
+                .iter()
+                .any(|binding| binding.action == HotkeyAction::SkipSegment
+                    && binding.chord == KeyChord::new("tab"))
+        );
+
+        let mut conflicting = HotkeyConfig::defaults();
+        conflicting
+            .bindings
+            .retain(|binding| binding.action != HotkeyAction::SkipSegment);
+        conflicting
+            .rebind(HotkeyAction::ToggleMute, KeyChord::new("tab"))
+            .expect("rebind mute to tab");
+        let merged_conflict = merge_missing_defaults(conflicting);
+        assert!(
+            !merged_conflict
+                .bindings
+                .iter()
+                .any(|binding| binding.action == HotkeyAction::SkipSegment)
+        );
     }
 }

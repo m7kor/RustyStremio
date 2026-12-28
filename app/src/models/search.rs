@@ -126,7 +126,16 @@ fn submit_search(
         return;
     }
 
-    if query.starts_with("magnet:") || query.starts_with("stremio:") {
+    if let Some(magnet) = crate::torrent_picker::extract_magnet_from_text(&query) {
+        crate::deep_link::handle(
+            crate::single_instance::AppCommand::Open(magnet),
+            ui,
+            runtime,
+            navigation,
+        );
+        return;
+    }
+    if query.len() >= 8 && query[..8].eq_ignore_ascii_case("stremio:") {
         crate::deep_link::handle(
             crate::single_instance::AppCommand::Open(query),
             ui,

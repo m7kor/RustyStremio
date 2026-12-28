@@ -100,7 +100,8 @@ struct PlaybackEventInbox {
 mod tests {
     use super::{
         ExternalSubtitle, PlaybackEvent, PlaybackEventInbox, PlaybackState, SessionState,
-        UNKNOWN_SUBTITLE_ORIGIN, addon_origin, subtitle_track_label,
+        UNKNOWN_SUBTITLE_ORIGIN, addon_origin, language_label, normalize_subtitle_path_key,
+        strip_windows_verbatim_prefix, subtitle_track_label,
     };
     use std::sync::Arc;
 
@@ -180,6 +181,41 @@ mod tests {
     }
 
     #[test]
+    fn local_filenames_starting_with_http_are_kept_verbatim() {
+        assert_eq!(
+            subtitle_track_label(&subtitle_track(Some("http_notes.srt"), Some("other"))),
+            "http_notes.srt"
+        );
+    }
+
+    #[test]
+    fn other_language_label_is_capitalized() {
+        assert_eq!(language_label(Some("other")), "Other");
+        assert_eq!(language_label(Some("Other")), "Other");
+        assert_eq!(language_label(Some("OTHER")), "Other");
+    }
+
+    #[test]
+    fn subtitle_path_keys_normalize_separators_prefixes_and_case() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\D:\ترجمات\فيلم عربي.srt"),
+            r"D:\ترجمات\فيلم عربي.srt"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\sub.srt"),
+            r"\\server\share\sub.srt"
+        );
+        assert_eq!(
+            normalize_subtitle_path_key(r"\\?\D:\Subs\Movie.SRT", true),
+            normalize_subtitle_path_key("d:/subs/movie.srt", true)
+        );
+        assert_ne!(
+            normalize_subtitle_path_key("/subs/Movie.SRT", false),
+            normalize_subtitle_path_key("/subs/movie.srt", false)
+        );
+    }
+
+    #[test]
     fn a_real_label_is_kept_verbatim() {
         assert_eq!(
             subtitle_track_label(&subtitle_track(Some("English (SDH)"), Some("eng"))),
@@ -234,6 +270,50 @@ mod tests {
         session.begin_subtitle_reload();
         assert!(session.take_pending_subtitles().is_empty());
         assert_eq!(session.on_file_loaded().len(), 1);
+    }
+
+    #[test]
+    fn dropped_subtitles_clear_when_switching_episode() {
+        let mut session = SessionState::default();
+        let key = "d:/subs/ep1.srt".to_owned();
+        session.dropped_subtitle_keys.insert(key.clone());
+        session.dropped_subtitle_last_key = Some(key.clone());
+        session.pending_dropped_subtitles.insert(
+            1,
+            super::PendingDroppedSubtitle {
+                key,
+                url: r"D:\subs\ep1.srt".to_owned(),
+                display_name: "ep1.srt".to_owned(),
+            },
+        );
+
+        session.begin_subtitle_source();
+
+        assert!(session.dropped_subtitle_keys.is_empty());
+        assert!(session.pending_dropped_subtitles.is_empty());
+        assert!(session.dropped_subtitle_last_key.is_none());
+    }
+
+    #[test]
+    fn external_subtitles_are_prioritized_deduplicated_and_capped() {
+        let make = |url: &str, language: Option<&str>| ExternalSubtitle {
+            url: url.to_owned(),
+            title: None,
+            language: language.map(ToOwned::to_owned),
+            origin: "OpenSubtitles".to_owned(),
+        };
+        let input = vec![
+            make("https://example.com/fr.srt", Some("fre")),
+            make("https://example.com/ar.srt", Some("ara")),
+            make("https://example.com/ar.srt", Some("ara")),
+            make("https://example.com/en.srt", Some("eng")),
+            make("https://example.com/de.srt", Some("deu")),
+        ];
+        let (selected, capped) = super::filter_external_subtitles_for_send(input, 2, Some("ara"));
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected[0].url, "https://example.com/ar.srt");
+        assert_eq!(selected[1].url, "https://example.com/en.srt");
+        assert_eq!(capped, 2);
     }
 }
 
@@ -356,9 +436,103 @@ fn record_subtitle_origins(subtitles: &[ExternalSubtitle]) {
 /// Shown for subtitles carried on the stream itself rather than fetched from an
 /// add-on's subtitles resource.
 const STREAM_SUBTITLE_ORIGIN: &str = "Stream";
+/// Shown for subtitles dragged and dropped onto the player window.
+const DROPPED_SUBTITLE_ORIGIN: &str = "Local";
+/// Language tag passed to `sub-add` so dropped files group under `"Other"` in
+/// the Subtitles Languages column.
+const DROPPED_SUBTITLE_LANGUAGE: &str = "other";
 /// Fallback when an add-on's transport URL is no longer in the profile, e.g. it
 /// was uninstalled while the player was open.
 const UNKNOWN_SUBTITLE_ORIGIN: &str = "Addon";
+
+fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn normalize_subtitle_path_key(raw: &str, case_insensitive: bool) -> String {
+    let normalized = strip_windows_verbatim_prefix(raw).replace('\\', "/");
+    if case_insensitive {
+        normalized.to_lowercase()
+    } else {
+        normalized
+    }
+}
+
+fn normalize_subtitle_key(path: &std::path::Path) -> String {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    normalize_subtitle_path_key(&canonical.to_string_lossy(), cfg!(windows))
+}
+
+#[cfg(target_os = "windows")]
+fn pick_subtitle_file_dialog() -> Option<PathBuf> {
+    use windows::{
+        Win32::{
+            System::Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree, CoUninitialize,
+            },
+            UI::Shell::{
+                Common::COMDLG_FILTERSPEC, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog,
+                IFileOpenDialog, SIGDN_FILESYSPATH,
+            },
+        },
+        core::w,
+    };
+
+    // SAFETY: Standard STA COM initialization on a dedicated worker thread.
+    unsafe {
+        let init_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = init_hr.is_ok();
+        let result = (|| -> Option<PathBuf> {
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let mut opts = dialog.GetOptions().ok()?;
+            opts |= FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST;
+            let _ = dialog.SetOptions(opts);
+            let _ = dialog.SetTitle(w!("Select Subtitle File"));
+            let filters = [
+                COMDLG_FILTERSPEC {
+                    pszName: w!("Subtitle files"),
+                    pszSpec: w!(
+                        "*.srt;*.ass;*.ssa;*.vtt;*.sub;*.idx;*.sup;*.smi;*.sami;*.mpl2;*.lrc;*.scc;*.stl;*.jss;*.rt;*.pjs;*.aqt;*.mks;*.txt"
+                    ),
+                },
+                COMDLG_FILTERSPEC {
+                    pszName: w!("All files"),
+                    pszSpec: w!("*.*"),
+                },
+            ];
+            let _ = dialog.SetFileTypes(&filters);
+            dialog.Show(None).ok()?;
+            let item = dialog.GetResult().ok()?;
+            let path_ptr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path = path_ptr.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(path_ptr.0 as *const core::ffi::c_void));
+            path
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pick_subtitle_file_dialog() -> Option<PathBuf> {
+    None
+}
+
+struct PendingDroppedSubtitle {
+    key: String,
+    url: String,
+    display_name: String,
+}
 
 fn addon_origin(base: &str, addon_names: &[(String, String)]) -> String {
     addon_names
@@ -384,6 +558,9 @@ struct SessionState {
     url: Option<String>,
     subtitle_catalog: Vec<ExternalSubtitle>,
     loaded_subtitle_urls: HashSet<String>,
+    dropped_subtitle_keys: HashSet<String>,
+    pending_dropped_subtitles: HashMap<u64, PendingDroppedSubtitle>,
+    dropped_subtitle_last_key: Option<String>,
     media_loaded: bool,
     last_time: u64,
     last_time_dispatch: Option<Instant>,
@@ -402,8 +579,11 @@ struct SessionState {
     tidb_segments: Vec<crate::theintrodb::TidbSegment>,
     tidb_fetched_id: Option<String>,
     tidb_task: Option<tokio::task::JoinHandle<()>>,
+    aniskip_segments: Vec<crate::skip::SkipSegment>,
+    aniskip_task: Option<tokio::task::JoinHandle<()>>,
+    silence_skip_active: bool,
     playback_generation: u64,
-    last_skip_button_state: Option<SkipButtonState>,
+    last_skip_button_state: Option<crate::skip::SkipButtonState>,
     video_hash_resolved: bool,
     cached_video_hash: Option<String>,
     episode_selector_meta_id: Option<String>,
@@ -423,6 +603,9 @@ struct SessionState {
 impl SessionState {
     fn begin_subtitle_source(&mut self) {
         self.subtitle_catalog.clear();
+        self.dropped_subtitle_keys.clear();
+        self.pending_dropped_subtitles.clear();
+        self.dropped_subtitle_last_key = None;
         self.begin_subtitle_reload();
     }
 
@@ -497,24 +680,89 @@ fn collect_player_subtitles(
     subtitles
 }
 
+/// Cap optional addon subtitle tracks pushed in a single burst so a popular
+/// episode with 700+ addon entries never floods libmpv or the command queue.
+const MAX_EXTERNAL_SUBTITLES_PER_BURST: usize = 200;
+
+fn subtitle_priority(language: Option<&str>, preferred: Option<&str>) -> u8 {
+    let Some(lang) = language.map(|s| s.trim().to_ascii_lowercase()) else {
+        return 3;
+    };
+    if let Some(pref) = preferred.filter(|p| !p.is_empty() && *p != "none") {
+        let expanded = expand_language_code(pref);
+        if expanded
+            .split(',')
+            .any(|candidate| candidate.eq_ignore_ascii_case(&lang))
+        {
+            return 0;
+        }
+    }
+    if matches!(lang.as_str(), "en" | "eng" | "english") {
+        return 1;
+    }
+    2
+}
+
+fn filter_external_subtitles_for_send(
+    subtitles: Vec<ExternalSubtitle>,
+    limit: usize,
+    preferred_lang: Option<&str>,
+) -> (Vec<ExternalSubtitle>, usize) {
+    let mut seen = HashSet::new();
+    let mut deduped = Vec::with_capacity(subtitles.len());
+    for subtitle in subtitles {
+        if seen.insert(subtitle.url.clone()) {
+            deduped.push(subtitle);
+        }
+    }
+    deduped.sort_by_key(|sub| subtitle_priority(sub.language.as_deref(), preferred_lang));
+    let capped = deduped.len().saturating_sub(limit);
+    deduped.truncate(limit);
+    (deduped, capped)
+}
+
 fn send_external_subtitles(
     controller: &PlaybackController,
     subtitles: Vec<ExternalSubtitle>,
-    ui: &slint::Weak<MainWindow>,
+    _ui: &slint::Weak<MainWindow>,
+    preferred_lang: Option<&str>,
 ) {
+    let (subtitles, capped) = filter_external_subtitles_for_send(
+        subtitles,
+        MAX_EXTERNAL_SUBTITLES_PER_BURST,
+        preferred_lang,
+    );
+    if capped > 0 {
+        tracing::info!(
+            capped,
+            limit = MAX_EXTERNAL_SUBTITLES_PER_BURST,
+            "capped external addon subtitles for this playback burst"
+        );
+    }
     // Recorded here rather than at the call sites: subtitles reach MPV both
     // from `sync_player` and from the file-loaded handler, and only tracks whose
     // origin was registered can show their add-on name in the menu.
     record_subtitle_origins(&subtitles);
+    let mut dropped = 0usize;
     for subtitle in subtitles {
-        send_or_show(
-            controller,
-            PlaybackCommand::AddSubtitle {
-                url: subtitle.url,
-                title: subtitle.title,
-                language: subtitle.language,
-            },
-            ui,
+        if let Err(error) = controller.send(PlaybackCommand::AddSubtitle {
+            url: subtitle.url,
+            title: subtitle.title,
+            language: subtitle.language,
+            select: false,
+            request_id: None,
+        }) {
+            if matches!(error, playback_mpv::MpvError::CommandQueueFull) {
+                dropped += 1;
+                break;
+            }
+            tracing::warn!(%error, "optional addon subtitle command failed");
+        }
+    }
+    if dropped > 0 {
+        tracing::warn!(
+            dropped,
+            "MPV command queue full; skipped remaining optional addon subtitles without interrupting playback"
         );
     }
 }
@@ -876,65 +1124,6 @@ fn clear_player_episode_selector(ui: &MainWindow) {
     ui.set_player_show_playlist_drawer(false);
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SkipButtonState {
-    Hidden,
-    Intro,
-    Recap,
-    Credits,
-    Outro,
-    Preview,
-}
-
-impl SkipButtonState {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Hidden => "",
-            Self::Intro => "Skip Intro",
-            Self::Recap => "Skip Recap",
-            Self::Credits => "Skip Credits",
-            Self::Outro => "Skip Outro",
-            Self::Preview => "Skip Preview",
-        }
-    }
-
-    fn is_visible(self) -> bool {
-        self != Self::Hidden
-    }
-}
-
-fn embedded_chapter_skip(state: &PlaybackState) -> Option<(SkipButtonState, f64)> {
-    state
-        .chapters
-        .iter()
-        .find(|chapter| state.time >= chapter.start && state.time < chapter.end)
-        .and_then(|chapter| {
-            let title = chapter.title.to_ascii_lowercase();
-            let kind = crate::config::with_config(|config| {
-                if config.tidb_show_recap
-                    && (title.contains("recap") || title.contains("previously"))
-                {
-                    SkipButtonState::Recap
-                } else if config.tidb_show_intro
-                    && (title.contains("intro") || title.contains("opening"))
-                {
-                    SkipButtonState::Intro
-                } else if config.tidb_show_credits && title.contains("outro") {
-                    SkipButtonState::Outro
-                } else if config.tidb_show_credits
-                    && (title.contains("credit") || title.contains("ending"))
-                {
-                    SkipButtonState::Credits
-                } else if config.tidb_show_preview && title.contains("preview") {
-                    SkipButtonState::Preview
-                } else {
-                    SkipButtonState::Hidden
-                }
-            });
-            kind.is_visible().then_some((kind, chapter.end))
-        })
-}
-
 struct StatisticsPoll {
     key: (String, u16),
     cancellation: CancellationToken,
@@ -957,6 +1146,7 @@ pub struct NativePlaybackBridge {
     previews: crate::preview_player::PreviewPlayer,
     capture_directory: Arc<PathBuf>,
     capture_sequence: Arc<AtomicU64>,
+    dropped_subtitle_sequence: Arc<AtomicU64>,
 }
 
 pub struct NativePlayback {
@@ -1228,6 +1418,7 @@ impl NativePlayback {
             previews,
             capture_directory: Arc::new(capture_directory),
             capture_sequence: Arc::new(AtomicU64::new(1)),
+            dropped_subtitle_sequence: Arc::new(AtomicU64::new(1)),
         };
         bridge.install_callbacks(ui, core, navigation);
         Ok(Self {
@@ -1315,6 +1506,163 @@ impl NativePlaybackBridge {
             .cloned()
     }
 
+    pub(crate) fn load_dropped_subtitle(
+        &self,
+        ui: &slint::Weak<MainWindow>,
+        path: PathBuf,
+        kind: crate::window_events::DroppedSubtitleKind,
+    ) {
+        let has_session = {
+            let session = lock_session(&self.session);
+            session.url.is_some()
+        };
+        let is_loaded = read_state(&self.state).loaded;
+        if !has_session {
+            tracing::debug!(
+                path = %path.display(),
+                "ignoring dropped subtitle because no video is playing"
+            );
+            return;
+        }
+        if !is_loaded {
+            queue_player_status(
+                ui,
+                "Video is still loading. Try adding the subtitle again once playback starts.",
+            );
+            return;
+        }
+
+        if let crate::window_events::DroppedSubtitleKind::Unsupported { extension } = kind {
+            queue_player_status(
+                ui,
+                format!(
+                    "Subtitle format (.{extension}) is not supported by FFmpeg/libmpv. Convert it to .srt and try again."
+                ),
+            );
+            return;
+        }
+
+        let initial_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("subtitle")
+            .to_owned();
+        if !path.is_file() {
+            queue_player_status(
+                ui,
+                format!("Could not load subtitle '{initial_name}': file not found."),
+            );
+            return;
+        }
+
+        let resolved_path = match crate::window_events::resolve_subtitle_path(&path) {
+            Ok(resolved) => resolved,
+            Err(message) => {
+                queue_player_status(ui, message);
+                return;
+            }
+        };
+        let Some(raw_url) = resolved_path.to_str() else {
+            queue_player_status(
+                ui,
+                format!("Could not load subtitle '{initial_name}': path is not valid Unicode."),
+            );
+            return;
+        };
+        let url = strip_windows_verbatim_prefix(raw_url);
+        let display_name = resolved_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&url)
+            .to_owned();
+        let key = normalize_subtitle_key(&resolved_path);
+
+        let existing_track_id = read_state(&self.state)
+            .subtitle_tracks
+            .iter()
+            .find(|track| {
+                track
+                    .source_url
+                    .as_deref()
+                    .is_some_and(|source| normalize_subtitle_path_key(source, cfg!(windows)) == key)
+            })
+            .map(|track| track.id.clone());
+
+        if let Some(track_id) = existing_track_id {
+            let pending_empty = {
+                let mut session = lock_session(&self.session);
+                session.dropped_subtitle_keys.insert(key.clone());
+                if session.pending_dropped_subtitles.is_empty() {
+                    session.dropped_subtitle_last_key = None;
+                    true
+                } else {
+                    session.dropped_subtitle_last_key = Some(key);
+                    false
+                }
+            };
+            if pending_empty {
+                log_command(
+                    self.controller
+                        .send(PlaybackCommand::SetSubtitleTrack(Some(track_id))),
+                );
+            }
+            return;
+        }
+
+        let request_id = {
+            let mut session = lock_session(&self.session);
+            session.dropped_subtitle_last_key = Some(key.clone());
+            if !session.dropped_subtitle_keys.insert(key.clone()) {
+                tracing::debug!(
+                    path = %resolved_path.display(),
+                    "subtitle already queued for current episode; waiting to select"
+                );
+                return;
+            }
+            let request_id = self
+                .dropped_subtitle_sequence
+                .fetch_add(1, Ordering::Relaxed);
+            session.pending_dropped_subtitles.insert(
+                request_id,
+                PendingDroppedSubtitle {
+                    key: key.clone(),
+                    url: url.clone(),
+                    display_name: display_name.clone(),
+                },
+            );
+            request_id
+        };
+
+        subtitle_origins()
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(url.clone(), DROPPED_SUBTITLE_ORIGIN.to_owned());
+
+        if let Err(error) = self.controller.send(PlaybackCommand::AddSubtitle {
+            url: url.clone(),
+            title: Some(display_name.clone()),
+            language: Some(DROPPED_SUBTITLE_LANGUAGE.to_owned()),
+            select: true,
+            request_id: Some(request_id),
+        }) {
+            let mut session = lock_session(&self.session);
+            session.pending_dropped_subtitles.remove(&request_id);
+            session.dropped_subtitle_keys.remove(&key);
+            if session.dropped_subtitle_last_key.as_deref() == Some(key.as_str()) {
+                session.dropped_subtitle_last_key = None;
+            }
+            drop(session);
+            subtitle_origins()
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&url);
+            queue_player_status(
+                ui,
+                format!("Could not load subtitle '{display_name}': {error}"),
+            );
+        }
+    }
+
     pub fn play_local_file(
         &self,
         ui: &MainWindow,
@@ -1338,6 +1686,12 @@ impl NativePlaybackBridge {
             if let Some(task) = session.tidb_task.take() {
                 task.abort();
             }
+            if let Some(task) = session.aniskip_task.take() {
+                task.abort();
+            }
+            session.aniskip_segments.clear();
+            session.silence_skip_active = false;
+            session.last_skip_button_state = None;
             cancel_sleep_timer(&mut session);
             session.playback_generation = session.playback_generation.wrapping_add(1);
             session.url = Some(url.clone());
@@ -1559,6 +1913,12 @@ impl NativePlaybackBridge {
                 if let Some(task) = session.tidb_task.take() {
                     task.abort();
                 }
+                if let Some(task) = session.aniskip_task.take() {
+                    task.abort();
+                }
+                session.aniskip_segments.clear();
+                session.silence_skip_active = false;
+                session.last_skip_button_state = None;
                 if let Some(task) = session.recovery_task.take() {
                     task.abort();
                 }
@@ -1635,7 +1995,7 @@ impl NativePlaybackBridge {
             session.register_subtitles(collect_player_subtitles(player, addon_names));
             session.take_pending_subtitles()
         };
-        send_external_subtitles(&self.controller, pending_subtitles, ui);
+        send_external_subtitles(&self.controller, pending_subtitles, ui, None);
     }
 
     fn install_callbacks(
@@ -1735,6 +2095,26 @@ impl NativePlaybackBridge {
                     stream_state.audio_track = track.map(|track| AudioTrack {
                         id: track.id,
                         language: track.language,
+                    });
+                });
+            }
+        });
+
+        ui.on_player_add_subtitle_file({
+            let weak = ui.as_weak();
+            let bridge = self.clone();
+            move || {
+                let weak = weak.clone();
+                let bridge = bridge.clone();
+                std::thread::spawn(move || {
+                    let Some(path) = pick_subtitle_file_dialog() else {
+                        return;
+                    };
+                    let kind = crate::window_events::classify_dropped_subtitle(&path)
+                        .unwrap_or(crate::window_events::DroppedSubtitleKind::Supported);
+                    let weak_for_load = weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        bridge.load_dropped_subtitle(&weak_for_load, path, kind);
                     });
                 });
             }
@@ -2360,6 +2740,11 @@ impl NativePlaybackBridge {
             let thumbnails = self.thumbnails.clone();
             let pip_controller = pip_controller.clone();
             move || {
+                if let Some(ui) = weak.upgrade()
+                    && crate::torrent_picker::try_play_next_episode(&ui, &core, &navigation)
+                {
+                    return;
+                }
                 if play_next(&core) {
                     return;
                 }
@@ -2707,36 +3092,49 @@ impl NativePlaybackBridge {
             move || {
                 let state_val = read_state(&state).clone();
                 let mut session_lock = lock_session(&session);
-                let active_segment = crate::theintrodb::check_active_segment(
-                    state_val.time,
-                    &session_lock.tidb_segments,
-                )
-                .map(|segment| (segment.segment_type.as_str(), segment.end_secs));
+                let resolved = crate::config::with_config(|config| {
+                    crate::skip::resolve_active_skip(
+                        state_val.loaded,
+                        state_val.time,
+                        &session_lock.tidb_segments,
+                        &session_lock.aniskip_segments,
+                        &state_val,
+                        config.tidb_show_intro,
+                        config.tidb_show_recap,
+                        config.tidb_show_credits,
+                        config.tidb_show_preview,
+                        config.skip_silence_fallback,
+                        session_lock.silence_skip_active,
+                    )
+                });
 
-                if let Some((segment_type, end_secs)) = active_segment {
-                    tracing::info!(%segment_type, end_secs, "skipping TheIntroDB segment");
-                    log_command(controller.send(PlaybackCommand::SeekAbsolute(end_secs)));
-                    session_lock.last_time = end_secs.round().max(0.0) as u64;
-                    dispatch_player(
-                        &core,
-                        ActionPlayer::Seek {
-                            time: end_secs.round().max(0.0) as u64,
-                            duration: state_val.duration.round().max(0.0) as u64,
-                            device: PLAYER_DEVICE.to_owned(),
-                        },
-                    );
-                } else if let Some((chapter_kind, end_secs)) = embedded_chapter_skip(&state_val) {
-                    tracing::info!(?chapter_kind, end_secs, "skipping embedded chapter");
-                    log_command(controller.send(PlaybackCommand::SeekAbsolute(end_secs)));
-                    session_lock.last_time = end_secs.round().max(0.0) as u64;
-                    dispatch_player(
-                        &core,
-                        ActionPlayer::Seek {
-                            time: end_secs.round().max(0.0) as u64,
-                            duration: state_val.duration.round().max(0.0) as u64,
-                            device: PLAYER_DEVICE.to_owned(),
-                        },
-                    );
+                match resolved.action {
+                    crate::skip::SkipAction::SeekTo {
+                        end_secs,
+                        kind,
+                        source,
+                    } => {
+                        tracing::info!(?kind, ?source, end_secs, "skipping active segment");
+                        log_command(controller.send(PlaybackCommand::SeekAbsolute(end_secs)));
+                        session_lock.last_time = end_secs.round().max(0.0) as u64;
+                        dispatch_player(
+                            &core,
+                            ActionPlayer::Seek {
+                                time: end_secs.round().max(0.0) as u64,
+                                duration: state_val.duration.round().max(0.0) as u64,
+                                device: PLAYER_DEVICE.to_owned(),
+                            },
+                        );
+                    }
+                    crate::skip::SkipAction::ToggleSilenceSkip => {
+                        let threshold_db =
+                            crate::config::with_config(|config| config.skip_silence_threshold_db);
+                        log_command(controller.send(PlaybackCommand::ToggleSilenceSkip {
+                            threshold_db,
+                            min_duration_secs: 0.5,
+                        }));
+                    }
+                    crate::skip::SkipAction::None => {}
                 }
             }
         });
@@ -3004,6 +3402,42 @@ fn handle_event(
                 state.buffering,
                 Instant::now(),
             );
+            let select_dropped_track_id = {
+                let mut current = lock_session(session);
+                if !current.pending_dropped_subtitles.is_empty() {
+                    let loaded_keys = state
+                        .subtitle_tracks
+                        .iter()
+                        .filter_map(|track| track.source_url.as_deref())
+                        .map(|source| normalize_subtitle_path_key(source, cfg!(windows)))
+                        .collect::<HashSet<_>>();
+                    current
+                        .pending_dropped_subtitles
+                        .retain(|_, pending| !loaded_keys.contains(&pending.key));
+                }
+                if current.pending_dropped_subtitles.is_empty()
+                    && let Some(target_key) = current.dropped_subtitle_last_key.take()
+                {
+                    state
+                        .subtitle_tracks
+                        .iter()
+                        .find(|track| {
+                            track.source_url.as_deref().is_some_and(|source| {
+                                normalize_subtitle_path_key(source, cfg!(windows)) == target_key
+                            })
+                        })
+                        .filter(|track| {
+                            state.active_subtitle_track.as_deref() != Some(track.id.as_str())
+                        })
+                        .map(|track| track.id.clone())
+                } else {
+                    None
+                }
+            };
+            if let (Some(controller), Some(track_id)) = (controller.get(), select_dropped_track_id)
+            {
+                log_command(controller.send(PlaybackCommand::SetSubtitleTrack(Some(track_id))));
+            }
             dispatch_state_to_core(
                 &state,
                 session,
@@ -3043,7 +3477,16 @@ fn handle_event(
             }
             restore_stream_state(core, controller, ui);
             if let Some(controller) = controller.get() {
-                send_external_subtitles(controller, pending_subtitles, ui);
+                let preferred_lang = core
+                    .model()
+                    .ok()
+                    .and_then(|m| m.ctx.profile.settings.subtitles_language.clone());
+                send_external_subtitles(
+                    controller,
+                    pending_subtitles,
+                    ui,
+                    preferred_lang.as_deref(),
+                );
             }
             if let (Some(controller), Some(paused)) = (controller.get(), pause_restore) {
                 log_command(controller.send(PlaybackCommand::SetPaused(paused)));
@@ -3224,6 +3667,75 @@ fn handle_event(
             } else {
                 tracing::debug!(request_id, "ignored stale video shader rejection");
             }
+        }
+        PlaybackEvent::SubtitleAddFailed {
+            request_id,
+            message,
+        } => {
+            let pending = {
+                let mut current = lock_session(session);
+                let pending = current.pending_dropped_subtitles.remove(&request_id);
+                if let Some(ref item) = pending {
+                    current.dropped_subtitle_keys.remove(&item.key);
+                    if current.dropped_subtitle_last_key.as_deref() == Some(item.key.as_str()) {
+                        current.dropped_subtitle_last_key = None;
+                    }
+                }
+                pending
+            };
+            if let Some(item) = pending {
+                subtitle_origins()
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(&item.url);
+                tracing::warn!(
+                    request_id,
+                    subtitle = %item.display_name,
+                    %message,
+                    "dropped subtitle failed to load"
+                );
+                queue_player_status(
+                    ui,
+                    format!("Could not load subtitle '{}': {message}", item.display_name),
+                );
+            } else {
+                tracing::warn!(request_id, %message, "subtitle failed to load");
+            }
+        }
+        PlaybackEvent::SilenceSkipChanged { active, message } => {
+            lock_session(session).silence_skip_active = active;
+            if let Some(message) = message {
+                queue_player_status(ui, message);
+            }
+            let state_snapshot = read_state(state_slot).clone();
+            let resolved = {
+                let mut current = lock_session(session);
+                let next = crate::config::with_config(|config| {
+                    crate::skip::resolve_active_skip(
+                        state_snapshot.loaded,
+                        state_snapshot.time,
+                        &current.tidb_segments,
+                        &current.aniskip_segments,
+                        &state_snapshot,
+                        config.tidb_show_intro,
+                        config.tidb_show_recap,
+                        config.tidb_show_credits,
+                        config.tidb_show_preview,
+                        config.skip_silence_fallback,
+                        current.silence_skip_active,
+                    )
+                    .button
+                });
+                current.last_skip_button_state = Some(next);
+                next
+            };
+            let ui = ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui.upgrade() {
+                    ui.set_player_show_skip_button(resolved.is_visible());
+                    ui.set_player_skip_button_label(resolved.label().into());
+                }
+            });
         }
         PlaybackEvent::Warning(error) => tracing::warn!(%error, "MPV command failed"),
         PlaybackEvent::Error(error) => {
@@ -3494,6 +4006,15 @@ fn dispatch_state_to_core(
         if let Some(fetch_generation) = fetch_generation {
             let expected_id = request.video_key.clone();
             let session_clone = session.clone();
+            let aniskip_handle = runtime_handle.clone();
+            let aniskip_source_id = request
+                .video_key
+                .split(':')
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(":");
+            let aniskip_episode = request.episode.unwrap_or(1);
+            let aniskip_duration = request.duration_secs;
             let fetch_task = crate::theintrodb::fetch_segments(
                 runtime_handle,
                 crate::secure_settings::tidb_api_key(),
@@ -3503,6 +4024,8 @@ fn dispatch_state_to_core(
                 request.episode,
                 request.duration_secs,
                 move |segments| {
+                    let should_try_aniskip = segments.is_empty()
+                        && crate::config::with_config(|config| config.skip_aniskip_fallback);
                     let mut current = lock_session(&session_clone);
                     if current.playback_generation != fetch_generation
                         || current.tidb_fetched_id.as_deref() != Some(expected_id.as_str())
@@ -3512,6 +4035,32 @@ fn dispatch_state_to_core(
                     }
                     current.tidb_segments = segments;
                     current.tidb_task = None;
+                    if should_try_aniskip {
+                        if let Some(prev) = current.aniskip_task.take() {
+                            prev.abort();
+                        }
+                        let aniskip_session = session_clone.clone();
+                        let aniskip_expected_id = expected_id.clone();
+                        let aniskip_task = crate::skip::fetch_aniskip_segments(
+                            &aniskip_handle,
+                            aniskip_source_id,
+                            aniskip_episode,
+                            aniskip_duration,
+                            move |aniskip_segments| {
+                                let mut current = lock_session(&aniskip_session);
+                                if current.playback_generation != fetch_generation
+                                    || current.tidb_fetched_id.as_deref()
+                                        != Some(aniskip_expected_id.as_str())
+                                {
+                                    tracing::debug!("ignored stale AniSkip response");
+                                    return;
+                                }
+                                current.aniskip_segments = aniskip_segments;
+                                current.aniskip_task = None;
+                            },
+                        );
+                        current.aniskip_task = aniskip_task;
+                    }
                 },
             );
             let mut current = lock_session(session);
@@ -3747,25 +4296,22 @@ fn dispatch_state_to_core(
             });
         }
 
-        let next_skip_button_state = if state.loaded {
-            crate::theintrodb::check_active_segment(state.time, &current.tidb_segments)
-                .map(|segment| {
-                    crate::config::with_config(|config| match segment.segment_type.as_str() {
-                        "intro" if config.tidb_show_intro => SkipButtonState::Intro,
-                        "recap" if config.tidb_show_recap => SkipButtonState::Recap,
-                        "credits" if config.tidb_show_credits => SkipButtonState::Credits,
-                        "preview" if config.tidb_show_preview => SkipButtonState::Preview,
-                        _ => SkipButtonState::Hidden,
-                    })
-                })
-                .unwrap_or_else(|| {
-                    embedded_chapter_skip(state)
-                        .map(|(kind, _)| kind)
-                        .unwrap_or(SkipButtonState::Hidden)
-                })
-        } else {
-            SkipButtonState::Hidden
-        };
+        let next_skip_button_state = crate::config::with_config(|config| {
+            crate::skip::resolve_active_skip(
+                state.loaded,
+                state.time,
+                &current.tidb_segments,
+                &current.aniskip_segments,
+                state,
+                config.tidb_show_intro,
+                config.tidb_show_recap,
+                config.tidb_show_credits,
+                config.tidb_show_preview,
+                config.skip_silence_fallback,
+                current.silence_skip_active,
+            )
+            .button
+        });
         skip_button_state = (current.last_skip_button_state != Some(next_skip_button_state))
             .then_some(next_skip_button_state);
         if skip_button_state.is_some() {
@@ -4737,7 +5283,9 @@ fn subtitle_track_label(track: &playback_mpv::SubtitleTrack) -> String {
         .title
         .as_deref()
         .map(str::trim)
-        .filter(|title| !title.is_empty() && !title.starts_with("http"))
+        .filter(|title| {
+            !title.is_empty() && !title.starts_with("http://") && !title.starts_with("https://")
+        })
         .map_or_else(
             || language_label(track.language.as_deref()),
             ToOwned::to_owned,
@@ -4793,6 +5341,7 @@ fn language_label(language: Option<&str>) -> String {
         "vi" | "vie" => "Vietnamese",
         "zh" | "zho" | "chi" => "Chinese",
         "und" | "unknown" => "Unknown",
+        "other" => "Other",
         _ if raw.chars().count() > 3 => raw,
         _ => return raw.to_ascii_uppercase(),
     }
@@ -4877,6 +5426,9 @@ fn unload_player(
     if let Some(task) = current.tidb_task.take() {
         task.abort();
     }
+    if let Some(task) = current.aniskip_task.take() {
+        task.abort();
+    }
     if let Some(task) = current.recovery_task.take() {
         task.abort();
     }
@@ -4889,6 +5441,7 @@ fn unload_player(
     drop(current);
     thumbnails.unload(next_generation);
     let _ = discord_rpc.clear_activity();
+    log_command(controller.send(PlaybackCommand::CancelSilenceSkip));
     log_command(controller.send(PlaybackCommand::Stop));
     core.dispatch(RuntimeAction {
         field: Some(AppModelField::Player),

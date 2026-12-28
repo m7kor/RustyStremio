@@ -63,16 +63,17 @@ pub fn fetch_segments(
     })
 }
 
-async fn request_segments(
-    api_key: &str,
+const THEINTRODB_MEDIA_ENDPOINT: &str = "https://api.theintrodb.org/v4/media";
+
+fn build_media_url(
     id_type: &str,
     media_id: &str,
     season: Option<u32>,
     episode: Option<u32>,
     duration_secs: i64,
-) -> anyhow::Result<Vec<TidbSegment>> {
-    let mut url = url::Url::parse("https://api.theintrodb.org/v3/media")
-        .context("invalid TheIntroDB endpoint")?;
+) -> anyhow::Result<url::Url> {
+    let mut url =
+        url::Url::parse(THEINTRODB_MEDIA_ENDPOINT).context("invalid TheIntroDB endpoint")?;
     {
         let mut query = url.query_pairs_mut();
         query.append_pair("duration_ms", &(duration_secs * 1_000).to_string());
@@ -84,6 +85,18 @@ async fn request_segments(
             query.append_pair("episode", &episode.to_string());
         }
     }
+    Ok(url)
+}
+
+async fn request_segments(
+    api_key: &str,
+    id_type: &str,
+    media_id: &str,
+    season: Option<u32>,
+    episode: Option<u32>,
+    duration_secs: i64,
+) -> anyhow::Result<Vec<TidbSegment>> {
+    let url = build_media_url(id_type, media_id, season, episode, duration_secs)?;
 
     tracing::info!(%url, "fetching TheIntroDB segments");
     let mut request = client()
@@ -141,7 +154,24 @@ pub fn check_active_segment(current_time: f64, segments: &[TidbSegment]) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use super::{TidbSegment, check_active_segment};
+    use super::{TidbSegment, build_media_url, check_active_segment};
+
+    #[test]
+    fn media_url_uses_v4_endpoint_and_preserves_query_params() {
+        let url =
+            build_media_url("imdb_id", "tt0249327", Some(1), Some(3), 1380).expect("build v4 url");
+        assert_eq!(url.scheme(), "https");
+        assert_eq!(url.host_str(), Some("api.theintrodb.org"));
+        assert_eq!(url.path(), "/v4/media");
+        let pairs = url
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect::<Vec<_>>();
+        assert!(pairs.contains(&("imdb_id".to_owned(), "tt0249327".to_owned())));
+        assert!(pairs.contains(&("season".to_owned(), "1".to_owned())));
+        assert!(pairs.contains(&("episode".to_owned(), "3".to_owned())));
+        assert!(pairs.contains(&("duration_ms".to_owned(), "1380000".to_owned())));
+    }
 
     #[test]
     fn active_segment_uses_inclusive_start_and_exclusive_end() {

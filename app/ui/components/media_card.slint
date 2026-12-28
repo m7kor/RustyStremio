@@ -14,6 +14,7 @@ export struct MediaCardItem {
     progress-value: float,
     new-videos: int,
     can-play: bool,
+    ended: bool,
 }
 
 // Reusable MetaItem port. Page navigation and image loading remain callbacks;
@@ -214,6 +215,27 @@ export component MediaCard inherits Rectangle {
             transform-scale: root.highlighted && root.enable-hover-scale ? 105% : 100%;
             // Render-only scaling keeps the repeated card geometry stable.
             animate transform-scale { duration: Theme.motion-fast; easing: ease-out; }
+        }
+
+        if (root.item.ended) : Rectangle {
+            x: parent.width - 4.7 * root.unit;
+            y: 0.75 * root.unit;
+            width: 6.2 * root.unit;
+            height: 1.3 * root.unit;
+            background: Theme.primary-accent.with-alpha(0.92);
+            transform-rotation: 45deg;
+
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: @tr("ENDED" => "ENDED");
+                color: Theme.primary-foreground;
+                font-size: 0.62 * root.unit;
+                font-weight: 800;
+                letter-spacing: 0.5px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
         }
 
         if (root.item.show-checkmark) : Rectangle {

@@ -320,6 +320,7 @@ pub fn sync(
                             video_id: video_id.clone(),
                         })
                     }),
+                ended: false,
             });
         }
         items

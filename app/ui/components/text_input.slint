@@ -58,6 +58,43 @@ export component StremioTextInput inherits Rectangle {
         edited => { root.edited(); }
         accepted => { root.accepted(); }
     }
+
+    ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: @tr("CUT" => "Cut");
+                enabled: root.enabled && !root.read-only;
+                activated => {
+                    editor.focus();
+                    editor.cut();
+                }
+            }
+            MenuItem {
+                title: @tr("COPY" => "Copy");
+                enabled: root.enabled;
+                activated => {
+                    editor.focus();
+                    editor.copy();
+                }
+            }
+            MenuItem {
+                title: @tr("PASTE" => "Paste");
+                enabled: root.enabled && !root.read-only;
+                activated => {
+                    editor.focus();
+                    editor.paste();
+                }
+            }
+            MenuItem {
+                title: @tr("SELECT_ALL" => "Select All");
+                enabled: root.enabled;
+                activated => {
+                    editor.focus();
+                    editor.select-all();
+                }
+            }
+        }
+    }
 }
 
 // Configurable field retained for settings and forms. It composes the bare

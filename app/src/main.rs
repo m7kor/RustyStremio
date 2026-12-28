@@ -72,9 +72,11 @@ pub mod secure_settings;
 mod shaders;
 mod shortcuts;
 mod single_instance;
+mod skip;
 mod taskbar_media;
 mod theme_studio;
 mod thumbnail_preview;
+mod torrent_picker;
 mod tray;
 mod window_events;
 mod window_hooks;
@@ -718,7 +720,13 @@ async fn finish_startup(
             }
         });
     }
-    window_events::install(&ui, runtime.clone());
+    torrent_picker::setup(&ui, runtime.clone(), navigation.clone());
+    window_events::install(
+        &ui,
+        runtime.clone(),
+        navigation.clone(),
+        native_playback_bridge.clone(),
+    );
 
     // Plugin system (lazy: only starts if plugins directory has .lua files)
     #[cfg(feature = "plugins")]

@@ -41,6 +41,7 @@ enum DeepLink {
     Calendar(YearMonthDate),
     AddonDetails(Url),
     Player(Box<PlayerDeepLink>),
+    Magnet(crate::torrent_picker::MagnetRequest),
     Error(String),
 }
 
@@ -153,6 +154,10 @@ pub fn handle(
         }
         DeepLink::Player(player) => {
             open_player(ui, runtime, navigation, *player);
+            show_window(ui);
+        }
+        DeepLink::Magnet(magnet) => {
+            crate::torrent_picker::open_magnet(ui, runtime, navigation, magnet);
             show_window(ui);
         }
         DeepLink::Error(message) => {
@@ -327,6 +332,7 @@ fn parse_info_hash(xt: &str) -> Option<[u8; 20]> {
 }
 
 fn parse_magnet(url: Url) -> anyhow::Result<DeepLink> {
+    let raw_url = url.as_str().to_owned();
     let info_hash = url
         .query_pairs()
         .find_map(|(name, value)| (name == "xt").then(|| parse_info_hash(&value)).flatten())
@@ -337,7 +343,7 @@ fn parse_magnet(url: Url) -> anyhow::Result<DeepLink> {
         .query_pairs()
         .find_map(|(name, value)| (name == "dn").then(|| value.into_owned()));
 
-    let announce = url
+    let announce: Vec<String> = url
         .query_pairs()
         .filter(|(name, _)| name == "tr")
         .map(|(_, value)| value.into_owned())
@@ -348,6 +354,16 @@ fn parse_magnet(url: Url) -> anyhow::Result<DeepLink> {
             .then(|| value.parse::<u16>().ok())
             .flatten()
     });
+
+    if file_idx.is_none() {
+        return Ok(DeepLink::Magnet(crate::torrent_picker::MagnetRequest {
+            raw_url,
+            info_hash,
+            info_hash_hex: hex::encode(info_hash),
+            name,
+            announce,
+        }));
+    }
 
     Ok(DeepLink::Player(Box::new(PlayerDeepLink {
         selected: PlayerSelected {
@@ -454,6 +470,32 @@ fn open_details(
 }
 
 #[cfg_attr(feature = "profiling", hotpath::measure)]
+pub(crate) fn open_player_selected(
+    ui: &MainWindow,
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    navigation: &NavigationController,
+    selected: PlayerSelected,
+    name: Option<String>,
+) {
+    open_player(
+        ui,
+        runtime,
+        navigation,
+        PlayerDeepLink {
+            selected: PlayerSelected {
+                stream: Stream {
+                    name: name.or(selected.stream.name),
+                    ..selected.stream
+                },
+                ..selected
+            },
+            media_type: None,
+            media_id: None,
+            video_id: None,
+        },
+    );
+}
+
 fn open_player(
     ui: &MainWindow,
     runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
@@ -649,6 +691,21 @@ mod tests {
     fn regular_library_link_keeps_regular_library_model() -> anyhow::Result<()> {
         let link = parse_command(AppCommand::Open("stremio:///library/series".to_owned()))?;
         assert!(matches!(link, DeepLink::Library(_, false)));
+        Ok(())
+    }
+
+    #[test]
+    fn magnet_without_file_idx_opens_picker_and_with_file_idx_plays_directly() -> anyhow::Result<()>
+    {
+        let picker = parse_command(AppCommand::Open(
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Sample".to_owned(),
+        ))?;
+        assert!(matches!(picker, DeepLink::Magnet(_)));
+
+        let direct = parse_command(AppCommand::Open(
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&so=2".to_owned(),
+        ))?;
+        assert!(matches!(direct, DeepLink::Player(_)));
         Ok(())
     }
 }

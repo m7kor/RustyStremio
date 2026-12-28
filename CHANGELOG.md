@@ -2,6 +2,37 @@
 
 This file records notable changes to Stremio Native relative to the initial source snapshot.
 
+## Unreleased
+
+### Subtitles and drag-and-drop
+
+- Added drag-and-drop subtitle loading during playback via `window_hooks::register` without affecting existing `.torrent` file drops.
+- Dropped subtitles are activated immediately, grouped under `"Other"` in `Subtitles Languages`, listed by filename in `Subtitles Variants`, deduplicated on repeated drops (including VobSub `.idx`/`.sub` pairs), available for delay/size/position and secondary subtitle selection, and scoped to the current episode only.
+- Unlocked the player Subtitles button when no tracks are loaded yet and added an `"Add Subtitle File…"` native Windows file picker (`IFileOpenDialog`) routing through the same `"Other"` loader, with a clear toast message if a subtitle is dropped before video loading finishes.
+- Added a bounded 8-in-flight external addon subtitle queue in `playback-mpv` with cancellation on source change/stop, URL deduplication, and preferred-language prioritization (preferred language, then English, then remaining tracks) so large subtitle bursts never overflow the command queue or show `"Playback unavailable"`.
+- Supported text and image subtitle extensions verified against the bundled `libmpv`/FFmpeg build (case-insensitive, with Arabic UTF-8 and Windows-1256 auto-detection and Unicode/space paths): `srt`, `ass`, `ssa`, `vtt`, `sub` (MicroDVD, SubViewer, and VobSub with companion `.idx`), `idx` (requiring companion `.sub`), `sup` (PGS), `smi`, `sami`, `mpl2`, `lrc`, `scc`, `stl`, `jss`, `rt`, `pjs`, `aqt`, `mks`, and `txt`.
+- `.ttml` and `.dfxp` are not supported by the bundled FFmpeg demuxer; dropping them shows a clear toast message suggesting conversion to `.srt`.
+- Known limitation: `winit 0.30` does not support file drag-and-drop on Wayland; drag-and-drop works on Windows and Linux under X11 (or XWayland).
+
+### Torrent details page and magnet/file handling
+
+- Added a custom Windows `IDropTarget` handling `UniformResourceLocatorW`, `CF_UNICODETEXT`, and `CF_HDROP` so browser-dragged `magnet:` links, `.torrent` files, and subtitle files all work together; non-Windows platforms support `Ctrl+V` outside text inputs.
+- Replaced the compact picker modal with a full `TorrentDetailsPage` matching Stremio's details layout, powered by a unified flow for dropped `.torrent` files (`POST /create` with hex `blob`), dropped `magnet:` links, and `magnet:` / `MAGNET:` links pasted into the global Search bar.
+- Added best-effort `Cinemeta` matching (cleaning release names and years) for logo, backdrop artwork, description, rating, genres, cast, episode titles/dates, `ENDED` badge, and passing `meta_request`/`subtitles_path` so addon subtitles work automatically on torrent episodes.
+- Added season navigation, live file search, live peers/speed/progress polling, natural and `(season, episode)` sorting, non-video/sample filtering, single-video auto-play, safe cancel (never removes pre-existing torrents in `/list`), and player playlist integration for Next Episode.
+
+### Skip intro/outro and Tab hotkey
+
+- Added configurable `SkipSegment` hotkey defaulting to `Tab` (with legacy `hotkeys.json` backfill) and `"Tab"` hint on the player skip button, respecting `tidb_show_*` settings.
+- Unified skip priority (`TheIntroDB` -> `AniSkip` -> embedded chapters -> silence detection) with anime `OP`/`ED`/`NCOP`/`NCED` marker matching and duration sanity guards.
+- Added `stremio-community-v5`-style silence-skip fallback (`silencedetect` + `nullsink,color` blackout + mute + `100x` speed via native `af`/`vf add/remove`, safe state restoration on cancel/timeout/EOF), enabled by default with a hidden button until a segment is active or scanning.
+- Migrated `TheIntroDB` endpoint from deprecated `/v3/media` to `/v4/media`.
+
+### UI and text input improvements
+
+- Fixed `Ctrl+C`/`Ctrl+V`/`Ctrl+X`/`Ctrl+A`/`Ctrl+Z`/`Ctrl+Y` inside Slint `TextInput` (`vendor/i-slint-core`) to support uppercase/CapsLock, ASCII control characters, and Arabic keyboard layout keys, and added a right-click context menu (`Cut`, `Copy`, `Paste`, `Select All`) to `StremioTextInput`.
+- Added an `ENDED` diagonal badge on catalog posters for finished series (and a pill badge in `TorrentDetailsPage`) based on `release_info` end year.
+
 ## 1.0.6 - 2026-08-14
 
 ### Browsing, discovery, and metadata

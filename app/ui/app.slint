@@ -38,6 +38,7 @@ import { ProfileManager } from "components/profile_manager.slint";
 import { IntegrationsManager } from "components/integrations_manager.slint";
 import { OperationsManager } from "components/operations_manager.slint";
 import { HotkeyEditor, HotkeyItem } from "components/hotkey_editor.slint";
+import { TorrentDetailsPage, TorrentEpisodeItem } from "pages/torrent_details.slint";
 import { CalendarPage, CalendarRow, CalendarCell, CalendarMediaItem } from "pages/calendar.slint";
 import { SearchPage } from "pages/search.slint";
 import { DownloadsPage, DownloadItem } from "pages/downloads.slint";
@@ -92,7 +93,7 @@ component GuideSectionTitle inherits Text {
 }
 
 export { ColorUtils, ParsedColor, CursorSample, SavedGradient }
-export { Theme, IconData, MediaCardItem, StreamLink, EpisodeItem, CastDevice, BoardSection, DiscoverRow, LibraryRow, AddonItem, CalendarRow, CalendarCell, CalendarMediaItem, SearchSuggestion, DownloadItem, HotkeyItem }
+export { Theme, IconData, MediaCardItem, StreamLink, EpisodeItem, CastDevice, BoardSection, DiscoverRow, LibraryRow, AddonItem, CalendarRow, CalendarCell, CalendarMediaItem, SearchSuggestion, DownloadItem, HotkeyItem, TorrentEpisodeItem }
 
 // Windows drives the notification area itself and renders this panel instead of
 // the platform menu; see `tray/windows.rs`.
@@ -195,6 +196,41 @@ export component MainWindow inherits Window {
     in-out property <string> hotkey-conflict: "";
     callback hotkey-rebind(string, string);
     callback hotkey-reset();
+
+    in property <bool> show-torrent-details: false;
+    in-out property <bool> torrent-details-loading: false;
+    in-out property <string> torrent-details-title: "";
+    in-out property <string> torrent-details-raw-name: "";
+    in-out property <image> torrent-details-logo;
+    in-out property <image> torrent-details-background;
+    in-out property <string> torrent-details-description: "";
+    in-out property <string> torrent-details-release-year: "";
+    in-out property <string> torrent-details-runtime: "";
+    in-out property <string> torrent-details-rating: "";
+    in-out property <bool> torrent-details-is-ended: false;
+    in-out property <[string]> torrent-details-genres: [];
+    in-out property <[string]> torrent-details-cast: [];
+    in-out property <string> torrent-details-info-hash-short: "";
+    in-out property <string> torrent-details-total-size: "";
+    in-out property <int> torrent-details-file-count: 0;
+    in-out property <int> torrent-details-peers: 0;
+    in-out property <string> torrent-details-speed: "";
+    in-out property <string> torrent-details-status: "";
+    in-out property <string> torrent-details-error: "";
+    in-out property <bool> torrent-details-can-remove: false;
+    in-out property <[int]> torrent-details-seasons: [];
+    in-out property <int> torrent-details-active-season: 1;
+    in-out property <string> torrent-details-search-query: "";
+    in-out property <[TorrentEpisodeItem]> torrent-details-episodes: [];
+    callback torrent-details-close();
+    callback torrent-details-cancel();
+    callback torrent-details-remove();
+    callback torrent-details-copy-magnet();
+    callback torrent-details-play-first();
+    callback torrent-details-play-file(int);
+    callback torrent-details-season-changed(int);
+    callback torrent-details-season-step(int);
+    callback torrent-details-search-changed(string);
     in-out property <bool> shortcuts-modal-open: false;
     in-out property <bool> gamepad-modal-open: false;
     in-out property <bool> updater-banner-dismissed: false;
@@ -716,6 +752,7 @@ export component MainWindow inherits Window {
     in-out property <float> player-short-seek-step-seconds: 3.0;
     in-out property <bool> player-show-skip-button: false;
     in-out property <string> player-skip-button-label: @tr("PLAYER_SKIP_INTRO" => "Skip Intro");
+    in-out property <string> player-skip-button-hotkey: "Tab";
     in-out property <bool> player-controls-visible: true;
     in-out property <bool> player-show-subtitles-menu: false;
     in-out property <bool> player-show-audio-menu: false;
@@ -1043,6 +1080,7 @@ export component MainWindow inherits Window {
     callback player-change-volume(float);
     callback player-toggle-mute();
     callback player-change-subtitle(int);
+    callback player-add-subtitle-file();
     callback player-change-secondary-subtitle(int);
     callback player-change-audio(int);
     callback player-skip-segment();
@@ -1258,14 +1296,14 @@ export component MainWindow inherits Window {
         if (root.show-main-shell) : VerticalLayout {
             width: 100%;
             height: 100%;
-            visible: !root.effective-show-details;
+            visible: !root.effective-show-details && !root.show-torrent-details;
             spacing: 0;
             padding: 0;
 
             // Official horizontal navigation bar.
             Rectangle {
                 height: 5.5 * root.ui-unit;
-                visible: !root.effective-show-details;
+                visible: !root.effective-show-details && !root.show-torrent-details;
                 background: transparent;
                 z: 100;
 
@@ -2234,6 +2272,47 @@ export component MainWindow inherits Window {
             }
         }
 
+        if (root.show-torrent-details) : TorrentDetailsPage {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            unit: root.ui-unit;
+            item-title: root.torrent-details-title;
+            raw-torrent-name: root.torrent-details-raw-name;
+            logo: root.torrent-details-logo;
+            background-image: root.torrent-details-background;
+            description: root.torrent-details-description;
+            release-year: root.torrent-details-release-year;
+            runtime: root.torrent-details-runtime;
+            rating: root.torrent-details-rating;
+            is-ended: root.torrent-details-is-ended;
+            genres: root.torrent-details-genres;
+            cast: root.torrent-details-cast;
+            info-hash-short: root.torrent-details-info-hash-short;
+            total-size-label: root.torrent-details-total-size;
+            file-count: root.torrent-details-file-count;
+            peers: root.torrent-details-peers;
+            speed-label: root.torrent-details-speed;
+            loading: root.torrent-details-loading;
+            status-text: root.torrent-details-status;
+            error-message: root.torrent-details-error;
+            can-remove: root.torrent-details-can-remove;
+            available-seasons: root.torrent-details-seasons;
+            active-season <=> root.torrent-details-active-season;
+            search-query <=> root.torrent-details-search-query;
+            episodes: root.torrent-details-episodes;
+            close => { root.torrent-details-close(); }
+            cancel => { root.torrent-details-cancel(); }
+            remove-torrent => { root.torrent-details-remove(); }
+            copy-magnet => { root.torrent-details-copy-magnet(); }
+            play-first => { root.torrent-details-play-first(); }
+            play-file(idx) => { root.torrent-details-play-file(idx); }
+            season-changed(season) => { root.torrent-details-season-changed(season); }
+            season-step(delta) => { root.torrent-details-season-step(delta); }
+            search-changed(query) => { root.torrent-details-search-changed(query); }
+        }
+
         if (root.effective-show-details) : DetailsPage {
             x: 0px;
             y: 0px;
@@ -2495,6 +2574,7 @@ export component MainWindow inherits Window {
                 ? root.debug-preview-state == "skip-intro"
                 : player-show-skip-button;
             skip-button-label: player-skip-button-label;
+            skip-button-hotkey: player-skip-button-hotkey;
             controls-visible <=> root.player-controls-visible;
             show-subtitles-menu <=> root.player-show-subtitles-menu;
             show-audio-menu <=> root.player-show-audio-menu;
@@ -2544,6 +2624,7 @@ export component MainWindow inherits Window {
             change-volume(val) => { player-change-volume(val); }
             toggle-mute => { player-toggle-mute(); }
             change-subtitle(idx) => { player-change-subtitle(idx); }
+            add-subtitle-file => { player-add-subtitle-file(); }
             change-secondary-subtitle(idx) => { player-change-secondary-subtitle(idx); }
             change-audio(idx) => { player-change-audio(idx); }
             change-subtitle-delay(value) => { player-change-subtitle-delay(value); }

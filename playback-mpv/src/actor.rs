@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashSet, VecDeque},
     ffi::{CStr, c_char, c_int, c_void},
     fs,
     net::UdpSocket,
@@ -8,7 +9,7 @@ use std::{
         mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -25,6 +26,14 @@ use crate::{
 };
 
 const ADD_SUBTITLE_COMMAND_REPLY_ID: u64 = 1;
+const ADD_SUBTITLE_ADDON_REPLY_BASE: u64 = 1 << 31;
+const ADD_SUBTITLE_TRACKED_REPLY_BASE: u64 = 1 << 32;
+const MAX_IN_FLIGHT_ADDON_SUBTITLES: usize = 8;
+const SILENCE_DETECT_LABEL: &str = "stremio_silencedetect";
+const SILENCE_BLACKOUT_LABEL: &str = "stremio_blackout";
+const SILENCE_SKIP_MIN_OFFSET_SECS: f64 = 1.0;
+const SILENCE_SKIP_TIMEOUT: Duration = Duration::from_secs(20);
+const SILENCE_SKIP_SPEED: f64 = 100.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AudioTrack {
@@ -351,6 +360,14 @@ pub enum PlaybackEvent {
         applied: SpatialAudioMode,
         message: String,
     },
+    SubtitleAddFailed {
+        request_id: u64,
+        message: String,
+    },
+    SilenceSkipChanged {
+        active: bool,
+        message: Option<String>,
+    },
     Warning(String),
     Error(String),
     Shutdown,
@@ -380,6 +397,8 @@ pub enum PlaybackCommand {
         url: String,
         title: Option<String>,
         language: Option<String>,
+        select: bool,
+        request_id: Option<u64>,
     },
     SetSubtitleDelay(i64),
     SetSubtitleScale(f64),
@@ -404,6 +423,11 @@ pub enum PlaybackCommand {
         request_id: u64,
         paths: Vec<String>,
     },
+    ToggleSilenceSkip {
+        threshold_db: i32,
+        min_duration_secs: f64,
+    },
+    CancelSilenceSkip,
     ScriptMessage(Vec<String>),
     Shutdown,
 }
@@ -554,7 +578,7 @@ impl PlaybackRuntime {
         let omniphony_decoder_available = spatial_audio.omniphony_available();
         observe_properties(&client)?;
 
-        let (sender, receiver) = mpsc::sync_channel(128);
+        let (sender, receiver) = mpsc::sync_channel(1024);
         let wake = Arc::new(ActorWake::default());
         client.set_wakeup_callback(
             Some(wakeup_actor),
@@ -1184,11 +1208,157 @@ fn observe_properties(client: &MpvClient) -> Result<(), MpvError> {
         (21, "chapter-list", FORMAT_NODE),
         (22, "video-params/primaries", FORMAT_STRING),
         (23, "video-params/gamma", FORMAT_STRING),
+        (24, "af-metadata/stremio_silencedetect", FORMAT_STRING),
     ];
     for (id, name, format) in properties {
         client.observe(id, name, format)?;
     }
     Ok(())
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+enum SilenceSkipState {
+    #[default]
+    Idle,
+    Scanning {
+        start_pos: f64,
+        saved_mute: bool,
+        saved_speed: f64,
+        deadline: Instant,
+        min_skip_target: f64,
+    },
+}
+
+fn blackout_filter(width: Option<i64>, height: Option<i64>) -> String {
+    if let (Some(w), Some(h)) = (width, height)
+        && w > 0
+        && h > 0
+    {
+        format!("@{SILENCE_BLACKOUT_LABEL}:lavfi=[nullsink,color=c=black:s={w}x{h}]")
+    } else {
+        format!("@{SILENCE_BLACKOUT_LABEL}:lavfi=[drawbox=c=black:t=fill]")
+    }
+}
+
+fn validate_silence_target(target: f64, min_skip_target: f64, duration: f64) -> Option<f64> {
+    if !target.is_finite() || target < min_skip_target {
+        return None;
+    }
+    if duration > 0.0 && target > duration + 1.0 {
+        return None;
+    }
+    Some(target)
+}
+
+/// Parses `lavfi.silence_end` strictly from MPV's `af-metadata/<label>` string.
+/// Ignores `silence_start`, empty objects, and invalid numbers.
+fn parse_silence_end(metadata: &str) -> Option<f64> {
+    let key = "\"lavfi.silence_end\"";
+    if let Some(pos) = metadata.find(key) {
+        let rest = metadata[pos + key.len()..].trim_start();
+        let rest = rest.strip_prefix(':')?.trim_start();
+        let rest = rest.strip_prefix('"').unwrap_or(rest);
+        let num_end = rest
+            .find(|ch: char| !(ch.is_ascii_digit() || ch == '.' || ch == '-'))
+            .unwrap_or(rest.len());
+        let value = rest[..num_end].parse::<f64>().ok()?;
+        return (value.is_finite() && value >= 0.0).then_some(value);
+    }
+    None
+}
+
+fn restore_silence_skip(
+    client: &MpvClient,
+    silence_skip: &mut SilenceSkipState,
+    seek_to: Option<f64>,
+    message: Option<String>,
+    sink: &Arc<dyn Fn(PlaybackEvent) + Send + Sync>,
+) {
+    let prev = std::mem::take(silence_skip);
+    let SilenceSkipState::Scanning {
+        saved_mute,
+        saved_speed,
+        ..
+    } = prev
+    else {
+        return;
+    };
+    let _ = client.command(&["af", "remove", &format!("@{SILENCE_DETECT_LABEL}")]);
+    let _ = client.command(&["vf", "remove", &format!("@{SILENCE_BLACKOUT_LABEL}")]);
+    let _ = client.set_flag("mute", saved_mute);
+    let _ = client.set_double("speed", saved_speed.clamp(0.25, 4.0));
+    if let Some(target) = seek_to.filter(|value| value.is_finite() && *value >= 0.0) {
+        let _ = client.command(&["seek", &target.to_string(), "absolute+exact"]);
+    }
+    sink(PlaybackEvent::SilenceSkipChanged {
+        active: false,
+        message,
+    });
+}
+
+fn start_silence_skip(
+    client: &MpvClient,
+    state: &PlaybackState,
+    silence_skip: &mut SilenceSkipState,
+    threshold_db: i32,
+    min_duration_secs: f64,
+    sink: &Arc<dyn Fn(PlaybackEvent) + Send + Sync>,
+) {
+    if !state.loaded {
+        return;
+    }
+    let threshold = threshold_db.clamp(-80, -5);
+    let min_dur = if min_duration_secs.is_finite() {
+        min_duration_secs.clamp(0.1, 5.0)
+    } else {
+        0.5
+    };
+    let start_pos = state.time.max(0.0);
+    let saved_mute = state.muted;
+    let saved_speed = state.speed.clamp(0.25, 4.0);
+    let af_entry =
+        format!("@{SILENCE_DETECT_LABEL}:lavfi=[silencedetect=noise={threshold}dB:d={min_dur:.2}]");
+    let width = client
+        .get_string("width")
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok());
+    let height = client
+        .get_string("height")
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok());
+    let vf_entry = blackout_filter(width, height);
+
+    let _ = client.command(&["af", "remove", &format!("@{SILENCE_DETECT_LABEL}")]);
+    let _ = client.command(&["vf", "remove", &format!("@{SILENCE_BLACKOUT_LABEL}")]);
+    if client.command(&["af", "add", &af_entry]).is_err() {
+        sink(PlaybackEvent::SilenceSkipChanged {
+            active: false,
+            message: Some("Could not start silence detector".to_owned()),
+        });
+        return;
+    }
+    if client.command(&["vf", "add", &vf_entry]).is_err() {
+        let _ = client.command(&["af", "remove", &format!("@{SILENCE_DETECT_LABEL}")]);
+        sink(PlaybackEvent::SilenceSkipChanged {
+            active: false,
+            message: Some("Could not start blackout filter".to_owned()),
+        });
+        return;
+    }
+    let _ = client.set_flag("pause", false);
+    let _ = client.set_flag("mute", true);
+    let _ = client.set_double("speed", SILENCE_SKIP_SPEED);
+    *silence_skip = SilenceSkipState::Scanning {
+        start_pos,
+        saved_mute,
+        saved_speed,
+        deadline: Instant::now() + SILENCE_SKIP_TIMEOUT,
+        min_skip_target: start_pos + SILENCE_SKIP_MIN_OFFSET_SECS,
+    };
+    sink(PlaybackEvent::SilenceSkipChanged {
+        active: true,
+        message: Some("Skipping to silence… press Tab to cancel".to_owned()),
+    });
 }
 
 fn actor_loop(
@@ -1199,15 +1369,26 @@ fn actor_loop(
     mut spatial_audio: SpatialAudioRuntime,
 ) {
     let mut state = PlaybackState::default();
+    let mut in_flight_subtitle_replies = HashSet::new();
+    let mut addon_subtitles = AddonSubtitleQueue::default();
+    let mut silence_skip = SilenceSkipState::Idle;
     let mut running = true;
 
     while running {
-        wake.wait(Duration::from_secs(1));
+        wake.wait(Duration::from_millis(250));
         loop {
             match receiver.try_recv() {
                 Ok(command) => {
-                    running =
-                        handle_command(&client, command, &mut state, &sink, &mut spatial_audio);
+                    running = handle_command(
+                        &client,
+                        command,
+                        &mut state,
+                        &mut in_flight_subtitle_replies,
+                        &mut addon_subtitles,
+                        &mut silence_skip,
+                        &sink,
+                        &mut spatial_audio,
+                    );
                     if !running {
                         break;
                     }
@@ -1223,11 +1404,34 @@ fn actor_loop(
             break;
         }
 
-        drain_events(&client, &mut state, &sink, &mut running, &spatial_audio);
+        if let SilenceSkipState::Scanning { deadline, .. } = silence_skip
+            && Instant::now() >= deadline
+        {
+            restore_silence_skip(
+                &client,
+                &mut silence_skip,
+                None,
+                Some("Silence skip timed out".to_owned()),
+                &sink,
+            );
+        }
+
+        drain_events(
+            &client,
+            &mut state,
+            &mut in_flight_subtitle_replies,
+            &mut addon_subtitles,
+            &mut silence_skip,
+            &sink,
+            &mut running,
+            &spatial_audio,
+        );
     }
 
+    restore_silence_skip(&client, &mut silence_skip, None, None, &sink);
     client.set_wakeup_callback(None, std::ptr::null_mut());
-    client.abort_async_command(ADD_SUBTITLE_COMMAND_REPLY_ID);
+    abort_subtitle_commands(&client, &mut in_flight_subtitle_replies);
+    addon_subtitles.cancel_all(&client);
     let _ = client.command(&["stop"]);
     sink(PlaybackEvent::Shutdown);
 }
@@ -1274,16 +1478,104 @@ unsafe extern "C" fn wakeup_actor(context: *mut c_void) {
     wake.signal();
 }
 
+fn subtitle_add_mode(select: bool) -> &'static str {
+    if select { "select" } else { "auto" }
+}
+
+fn subtitle_add_reply_id(request_id: Option<u64>) -> u64 {
+    request_id.map_or(ADD_SUBTITLE_COMMAND_REPLY_ID, |id| {
+        ADD_SUBTITLE_TRACKED_REPLY_BASE.saturating_add(id)
+    })
+}
+
+fn abort_subtitle_commands(client: &MpvClient, in_flight: &mut HashSet<u64>) {
+    client.abort_async_command(ADD_SUBTITLE_COMMAND_REPLY_ID);
+    for reply_id in in_flight.drain() {
+        client.abort_async_command(reply_id);
+    }
+}
+
+struct PendingAddonSubtitle {
+    url: String,
+    mode: &'static str,
+    title: String,
+    language: String,
+}
+
+#[derive(Default)]
+struct AddonSubtitleQueue {
+    pending: VecDeque<PendingAddonSubtitle>,
+    in_flight: HashSet<u64>,
+    next_seq: u64,
+}
+
+impl AddonSubtitleQueue {
+    fn enqueue(&mut self, item: PendingAddonSubtitle, client: &MpvClient) {
+        self.pending.push_back(item);
+        self.drain(client);
+    }
+
+    fn on_reply(&mut self, reply_id: u64, client: &MpvClient) -> bool {
+        if self.in_flight.remove(&reply_id) {
+            self.drain(client);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn drain(&mut self, client: &MpvClient) {
+        while self.in_flight.len() < MAX_IN_FLIGHT_ADDON_SUBTITLES {
+            let Some(item) = self.pending.pop_front() else {
+                break;
+            };
+            let seq = self.next_seq;
+            self.next_seq = self.next_seq.wrapping_add(1) % (ADD_SUBTITLE_ADDON_REPLY_BASE - 1);
+            let reply_id = ADD_SUBTITLE_ADDON_REPLY_BASE + seq;
+            if client
+                .command_async(
+                    reply_id,
+                    &["sub-add", &item.url, item.mode, &item.title, &item.language],
+                )
+                .is_ok()
+            {
+                self.in_flight.insert(reply_id);
+            }
+        }
+    }
+
+    fn cancel_all(&mut self, client: &MpvClient) {
+        self.pending.clear();
+        for reply_id in self.in_flight.drain() {
+            client.abort_async_command(reply_id);
+        }
+    }
+}
+
+fn is_addon_subtitle_reply_id(reply_id: u64) -> bool {
+    (ADD_SUBTITLE_ADDON_REPLY_BASE..ADD_SUBTITLE_TRACKED_REPLY_BASE).contains(&reply_id)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "actor command dispatch threads each independent subsystem state explicitly"
+)]
 fn handle_command(
     client: &MpvClient,
     command: PlaybackCommand,
     state: &mut PlaybackState,
+    in_flight_subtitle_replies: &mut HashSet<u64>,
+    addon_subtitles: &mut AddonSubtitleQueue,
+    silence_skip: &mut SilenceSkipState,
     sink: &Arc<dyn Fn(PlaybackEvent) + Send + Sync>,
     spatial_audio: &mut SpatialAudioRuntime,
 ) -> bool {
     let fatal_error = matches!(&command, PlaybackCommand::Load { .. });
     let result = match command {
         PlaybackCommand::Load { url, start_at } => {
+            restore_silence_skip(client, silence_skip, None, None, sink);
+            abort_subtitle_commands(client, in_flight_subtitle_replies);
+            addon_subtitles.cancel_all(client);
             let hdr_mode = state.hdr_mode;
             let hdr_passthrough_available = state.hdr_passthrough_available;
             let spatial_audio_requested = state.spatial_audio_requested;
@@ -1307,7 +1599,9 @@ fn handle_command(
                 })
         }
         PlaybackCommand::Stop => {
-            client.abort_async_command(ADD_SUBTITLE_COMMAND_REPLY_ID);
+            restore_silence_skip(client, silence_skip, None, None, sink);
+            abort_subtitle_commands(client, in_flight_subtitle_replies);
+            addon_subtitles.cancel_all(client);
             client.command(&["stop"])
         }
         PlaybackCommand::SetPaused(paused) => client.set_flag("pause", paused),
@@ -1363,13 +1657,45 @@ fn handle_command(
             url,
             title,
             language,
+            select,
+            request_id,
         } => {
             let title = title.unwrap_or_default();
             let language = language.unwrap_or_default();
-            client.command_async(
-                ADD_SUBTITLE_COMMAND_REPLY_ID,
-                &["sub-add", &url, "auto", &title, &language],
-            )
+            let mode = subtitle_add_mode(select);
+            if request_id.is_none() && !select {
+                addon_subtitles.enqueue(
+                    PendingAddonSubtitle {
+                        url,
+                        mode,
+                        title,
+                        language,
+                    },
+                    client,
+                );
+                Ok(())
+            } else {
+                let reply_id = subtitle_add_reply_id(request_id);
+                if request_id.is_some() {
+                    in_flight_subtitle_replies.insert(reply_id);
+                }
+                let result =
+                    client.command_async(reply_id, &["sub-add", &url, mode, &title, &language]);
+                if let Err(error) = result {
+                    in_flight_subtitle_replies.remove(&reply_id);
+                    if let Some(request_id) = request_id {
+                        sink(PlaybackEvent::SubtitleAddFailed {
+                            request_id,
+                            message: error.to_string(),
+                        });
+                        Ok(())
+                    } else {
+                        Err(error)
+                    }
+                } else {
+                    Ok(())
+                }
+            }
         }
         PlaybackCommand::SetSubtitleDelay(milliseconds) => {
             client.set_double("sub-delay", milliseconds as f64 / 1_000.0)
@@ -1504,6 +1830,37 @@ fn handle_command(
             }
             Ok(())
         }
+        PlaybackCommand::ToggleSilenceSkip {
+            threshold_db,
+            min_duration_secs,
+        } => {
+            match *silence_skip {
+                SilenceSkipState::Scanning { start_pos, .. } => {
+                    restore_silence_skip(
+                        client,
+                        silence_skip,
+                        Some(start_pos),
+                        Some("Silence skip cancelled".to_owned()),
+                        sink,
+                    );
+                }
+                SilenceSkipState::Idle => {
+                    start_silence_skip(
+                        client,
+                        state,
+                        silence_skip,
+                        threshold_db,
+                        min_duration_secs,
+                        sink,
+                    );
+                }
+            }
+            Ok(())
+        }
+        PlaybackCommand::CancelSilenceSkip => {
+            restore_silence_skip(client, silence_skip, None, None, sink);
+            Ok(())
+        }
         PlaybackCommand::ScriptMessage(ref args) => {
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             client.command(&refs)
@@ -1576,9 +1933,16 @@ fn hdr_properties(mode: HdrMode) -> (bool, &'static str, bool) {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "actor event drain threads each independent subsystem state explicitly"
+)]
 fn drain_events(
     client: &MpvClient,
     state: &mut PlaybackState,
+    in_flight_subtitle_replies: &mut HashSet<u64>,
+    addon_subtitles: &mut AddonSubtitleQueue,
+    silence_skip: &mut SilenceSkipState,
     sink: &Arc<dyn Fn(PlaybackEvent) + Send + Sync>,
     running: &mut bool,
     spatial_audio: &SpatialAudioRuntime,
@@ -1592,11 +1956,26 @@ fn drain_events(
         let event = unsafe { &*event };
         match event.event_id {
             EVENT_NONE => return,
-            EVENT_COMMAND_REPLY if event.error < 0 => {
-                let error = client.api.operation_error(event.error).to_string();
-                sink(PlaybackEvent::Warning(error));
+            EVENT_COMMAND_REPLY => {
+                let is_tracked = event.reply_userdata >= ADD_SUBTITLE_TRACKED_REPLY_BASE;
+                let is_addon = is_addon_subtitle_reply_id(event.reply_userdata);
+                if is_tracked {
+                    in_flight_subtitle_replies.remove(&event.reply_userdata);
+                } else if is_addon {
+                    addon_subtitles.on_reply(event.reply_userdata, client);
+                }
+                if event.error < 0 {
+                    let error = client.api.operation_error(event.error).to_string();
+                    if is_tracked {
+                        sink(PlaybackEvent::SubtitleAddFailed {
+                            request_id: event.reply_userdata - ADD_SUBTITLE_TRACKED_REPLY_BASE,
+                            message: error,
+                        });
+                    } else if !is_addon {
+                        sink(PlaybackEvent::Warning(error));
+                    }
+                }
             }
-            EVENT_COMMAND_REPLY => {}
             EVENT_START_FILE => {
                 state.loading = true;
                 state.loaded = false;
@@ -1617,6 +1996,18 @@ fn drain_events(
                 sink(PlaybackEvent::State(Arc::new(state.clone())));
             }
             EVENT_PROPERTY_CHANGE => {
+                if let Some(target) =
+                    check_silence_metadata_event(event, silence_skip, state.duration)
+                {
+                    restore_silence_skip(
+                        client,
+                        silence_skip,
+                        Some(target),
+                        Some("Skipped to end of silence".to_owned()),
+                        sink,
+                    );
+                    continue;
+                }
                 let update = update_property(event, state);
                 match update {
                     PropertyUpdate::Chapters => {
@@ -1649,7 +2040,11 @@ fn drain_events(
                 }
                 sink(PlaybackEvent::ClientMessage(args));
             }
-            EVENT_END_FILE => handle_end_file(client, event, state, sink),
+            EVENT_END_FILE => {
+                restore_silence_skip(client, silence_skip, None, None, sink);
+                addon_subtitles.cancel_all(client);
+                handle_end_file(client, event, state, sink);
+            }
             EVENT_QUEUE_OVERFLOW => sink(PlaybackEvent::Warning(
                 "MPV event queue overflowed; playback state may be stale".to_owned(),
             )),
@@ -1687,6 +2082,35 @@ fn handle_end_file(
     state.loaded = false;
     sink(PlaybackEvent::State(Arc::new(state.clone())));
     sink(PlaybackEvent::Ended { reason, error });
+}
+
+fn check_silence_metadata_event(
+    event: &MpvEvent,
+    silence_skip: &SilenceSkipState,
+    duration: f64,
+) -> Option<f64> {
+    let SilenceSkipState::Scanning {
+        min_skip_target, ..
+    } = *silence_skip
+    else {
+        return None;
+    };
+    if event.data.is_null() {
+        return None;
+    }
+    // SAFETY: EVENT_PROPERTY_CHANGE data is MpvEventProperty for this event lifetime.
+    let property = unsafe { &*(event.data as *const MpvEventProperty) };
+    if property.name.is_null() || property.format != FORMAT_STRING {
+        return None;
+    }
+    // SAFETY: MPV property names are NUL-terminated strings.
+    let name = unsafe { CStr::from_ptr(property.name) }.to_bytes();
+    if name != b"af-metadata/stremio_silencedetect" {
+        return None;
+    }
+    let raw = property_string(property)?;
+    let silence_end = parse_silence_end(&raw)?;
+    validate_silence_target(silence_end, min_skip_target, duration)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2089,9 +2513,72 @@ fn node_flag(node: &MpvNode) -> Option<bool> {
 #[cfg(test)]
 mod logic_tests {
     use super::{
-        Chapter, HdrMode, append_filter, escape_lavfi_value, hdr_properties,
-        normalize_chapter_ends, prepend_decoder, validate_ab_loop,
+        ADD_SUBTITLE_COMMAND_REPLY_ID, ADD_SUBTITLE_TRACKED_REPLY_BASE, Chapter, HdrMode,
+        append_filter, blackout_filter, escape_lavfi_value, hdr_properties, normalize_chapter_ends,
+        parse_silence_end, prepend_decoder, subtitle_add_mode, subtitle_add_reply_id,
+        validate_ab_loop, validate_silence_target,
     };
+
+    #[test]
+    fn blackout_filter_uses_nullsink_color_when_dimensions_known() {
+        assert_eq!(
+            blackout_filter(Some(1920), Some(1080)),
+            "@stremio_blackout:lavfi=[nullsink,color=c=black:s=1920x1080]"
+        );
+        assert_eq!(
+            blackout_filter(None, None),
+            "@stremio_blackout:lavfi=[drawbox=c=black:t=fill]"
+        );
+    }
+
+    #[test]
+    fn validate_silence_target_rejects_early_and_out_of_bounds_values() {
+        assert_eq!(validate_silence_target(0.5, 1.0, 120.0), None);
+        assert_eq!(validate_silence_target(150.0, 1.0, 120.0), None);
+        assert_eq!(validate_silence_target(f64::NAN, 1.0, 120.0), None);
+        assert_eq!(validate_silence_target(6.2, 1.0, 120.0), Some(6.2));
+    }
+
+    #[test]
+    fn parse_silence_end_ignores_silence_start_and_empty_metadata() {
+        assert_eq!(parse_silence_end("{}"), None);
+        assert_eq!(
+            parse_silence_end("{\"lavfi.silence_start\":\"12.3\"}"),
+            None
+        );
+        assert_eq!(
+            parse_silence_end("{\"lavfi.silence_start\":\"90.1\",\"lavfi.silence_end\":\"91.5\"}"),
+            Some(91.5)
+        );
+        assert_eq!(
+            parse_silence_end("{\"lavfi.silence_end\": \"102.25\"}"),
+            Some(102.25)
+        );
+    }
+
+    #[test]
+    fn subtitle_add_mode_uses_select_only_when_requested() {
+        assert_eq!(subtitle_add_mode(false), "auto");
+        assert_eq!(subtitle_add_mode(true), "select");
+    }
+
+    #[test]
+    fn subtitle_add_reply_id_separates_tracked_and_background_commands() {
+        assert_eq!(subtitle_add_reply_id(None), ADD_SUBTITLE_COMMAND_REPLY_ID);
+        assert_eq!(
+            subtitle_add_reply_id(Some(7)),
+            ADD_SUBTITLE_TRACKED_REPLY_BASE + 7
+        );
+        assert!(super::is_addon_subtitle_reply_id(
+            super::ADD_SUBTITLE_ADDON_REPLY_BASE
+        ));
+        assert!(!super::is_addon_subtitle_reply_id(
+            ADD_SUBTITLE_COMMAND_REPLY_ID
+        ));
+        assert!(!super::is_addon_subtitle_reply_id(
+            ADD_SUBTITLE_TRACKED_REPLY_BASE + 1
+        ));
+    }
 
     #[test]
     fn prepend_decoder_should_preserve_existing_preferences() {

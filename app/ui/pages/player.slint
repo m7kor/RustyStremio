@@ -347,6 +347,7 @@ export component PlayerPage inherits Rectangle {
 
     in-out property <bool> show-skip-button: false;
     in-out property <string> skip-button-label: @tr("PLAYER_SKIP_INTRO" => "Skip Intro");
+    in-out property <string> skip-button-hotkey: "Tab";
     callback skip-segment();
 
     // Icons
@@ -374,6 +375,7 @@ export component PlayerPage inherits Rectangle {
     callback change-volume(float);
     callback toggle-mute();
     callback change-subtitle(int);
+    callback add-subtitle-file();
     callback change-secondary-subtitle(int);
     callback change-audio(int);
     callback change-subtitle-delay(float);
@@ -1145,7 +1147,7 @@ export component PlayerPage inherits Rectangle {
     if (show-skip-button) : Rectangle {
         x: parent.width - self.width - 48px;
         y: parent.height - self.height - (controls-visible ? 230px : 120px);
-        width: 170px;
+        width: max(170px, skip-content.preferred-width + 32px);
         height: 48px;
         background: touch-area.has-hover ? Theme.card-background.with-alpha(0.95) : Theme.modal-background.with-alpha(0.85);
         border-radius: self.height / 2;
@@ -1160,9 +1162,11 @@ export component PlayerPage inherits Rectangle {
             clicked => { root.skip-segment(); }
         }
 
-        HorizontalLayout {
+        skip-content := HorizontalLayout {
             alignment: center;
             spacing: 8px;
+            padding-left: 16px;
+            padding-right: 16px;
 
             Image {
                 source: @image-url("../assets/images/icons/chevron-forward.svg");
@@ -1177,6 +1181,24 @@ export component PlayerPage inherits Rectangle {
                 font-size: 14px;
                 font-weight: 600;
                 vertical-alignment: center;
+            }
+
+            if (root.skip-button-hotkey != "") : Rectangle {
+                height: 22px;
+                width: max(28px, skip-hotkey-text.preferred-width + 12px);
+                border-radius: 6px;
+                background: Theme.overlay-color;
+                border-width: 1px;
+                border-color: Theme.divider;
+
+                skip-hotkey-text := Text {
+                    text: root.skip-button-hotkey;
+                    color: Theme.text-secondary;
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
         }
     }
@@ -1434,7 +1456,6 @@ export component PlayerPage inherits Rectangle {
             PlayerIconButton {
                 icon-source: @image-url("../assets/images/icons/subtitles.svg");
                 tooltip: @tr("SUBTITLES" => "Subtitles");
-                disabled: subtitles-tracks.length == 0;
                 active: show-subtitles-menu;
                 clicked => {
                     show-subtitles-menu = !show-subtitles-menu;
@@ -2124,6 +2145,14 @@ export component PlayerPage inherits Rectangle {
                         padding-right: 16px;
                         // `.languages-list` rows carry `margin-bottom: 0.5rem`.
                         spacing: 8px;
+
+                        TrackItem {
+                            label: @tr("ADD_SUBTITLE_FILE" => "Add Subtitle File…");
+                            active: false;
+                            clicked => {
+                                root.add-subtitle-file();
+                            }
+                        }
 
                         TrackItem {
                             label: @tr("NAVIGATION_OFF" => "Off");
