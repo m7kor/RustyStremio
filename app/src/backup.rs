@@ -85,7 +85,9 @@ pub async fn create_backup(
     destination: &Path,
     secrets: Option<SecretExport>,
 ) -> Result<BackupManifestV1, BackupError> {
-    let payload = export_database().await?;
+    let mut payload = export_database().await?;
+    // Never write Argon2 PIN hashes into plaintext `database.json` inside the ZIP.
+    redact_pin_hashes(&mut payload);
     let payload_json = serde_json::to_vec(&payload).map_err(|_| BackupError::InvalidArchive)?;
     let includes_secrets = secrets.is_some();
     let manifest = BackupManifestV1 {
@@ -264,6 +266,22 @@ fn sql_value(row: &turso::Row, index: usize) -> serde_json::Value {
             .unwrap_or(serde_json::Value::Null)
     } else {
         serde_json::Value::Null
+    }
+}
+
+fn redact_pin_hashes(payload: &mut DatabasePayload) {
+    let Some(pin_idx) = table_columns("local_profiles")
+        .iter()
+        .position(|col| *col == "pin_hash")
+    else {
+        return;
+    };
+    if let Some(rows) = payload.tables.get_mut("local_profiles") {
+        for row in rows {
+            if let Some(cell) = row.get_mut(pin_idx) {
+                *cell = serde_json::Value::Null;
+            }
+        }
     }
 }
 
@@ -556,6 +574,35 @@ mod tests {
         assert_eq!(
             verify_expected_checksum(&manifest, "replacement"),
             Err(BackupError::Integrity)
+        );
+    }
+
+    #[test]
+    fn backup_redacts_pin_hashes_from_plaintext_payload() {
+        let mut tables = BTreeMap::new();
+        tables.insert(
+            "local_profiles".to_owned(),
+            vec![vec![
+                serde_json::json!("profile-1"),
+                serde_json::json!("Owner"),
+                serde_json::Value::Null,
+                serde_json::json!("owner"),
+                serde_json::json!("$argon2id$v=19$m=19456,t=2,p=1$fakehash"),
+                serde_json::json!(100),
+                serde_json::json!(200),
+            ]],
+        );
+        let mut payload = DatabasePayload { tables };
+        redact_pin_hashes(&mut payload);
+        let json = serde_json::to_string(&payload).expect("serialize");
+        assert!(!json.contains("argon2"));
+        assert_eq!(
+            payload.tables["local_profiles"][0][4],
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            payload.tables["local_profiles"][0][1],
+            serde_json::json!("Owner")
         );
     }
 }

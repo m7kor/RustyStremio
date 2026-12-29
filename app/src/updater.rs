@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 #[cfg(target_os = "windows")]
 use self_update::backends::github::Update;
 use self_update::{backends::github::ReleaseList, update::Release};
+use sha2::Digest;
 use slint::{ComponentHandle, Weak};
 use tokio::task::JoinHandle;
 
@@ -318,11 +319,22 @@ impl Updater {
 
         project_installing(views.clone(), &update.release.version);
         let version = update.release.version.clone();
-        let result = tokio::task::spawn_blocking(move || stage_installer(&version))
+        let release_tag = canonical_release_tag(&version);
+        let staged = tokio::task::spawn_blocking(move || stage_installer(&version))
             .await
             .context("updater task failed")
-            .and_then(|result| result)
-            .and_then(|installer| self.installer_request.queue(installer));
+            .and_then(|result| result);
+        let result = match staged {
+            Ok(installer) => match verify_staged_installer_checksum(&installer, &release_tag).await
+            {
+                Ok(()) => self.installer_request.queue(installer),
+                Err(error) => {
+                    let _ = std::fs::remove_file(&installer);
+                    Err(error)
+                }
+            },
+            Err(error) => Err(error),
+        };
 
         match result {
             Ok(()) => {
@@ -432,6 +444,50 @@ fn stage_installer(version: &str) -> Result<PathBuf> {
     }
 
     Ok(installer)
+}
+
+#[cfg(target_os = "windows")]
+async fn verify_staged_installer_checksum(
+    installer: &std::path::Path,
+    release_tag: &str,
+) -> Result<()> {
+    let sums_url = format!(
+        "https://github.com/{REPOSITORY_OWNER}/{REPOSITORY_NAME}/releases/download/{release_tag}/SHA256SUMS.txt"
+    );
+    let sums_body = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .context("failed to build HTTP client for checksum verification")?
+        .get(&sums_url)
+        .send()
+        .await
+        .with_context(|| format!("failed to fetch release checksums from {sums_url}"))?
+        .error_for_status()
+        .context("release checksums manifest was unavailable")?
+        .text()
+        .await
+        .context("failed to read release checksums manifest")?;
+    let expected_name = format!("StremioSetup-{release_tag}-x64.exe");
+    let expected = parse_sha256sums(&sums_body, &expected_name)
+        .with_context(|| format!("missing SHA-256 entry for {expected_name} in SHA256SUMS.txt"))?;
+    let installer_path = installer.to_path_buf();
+    let bytes = tokio::task::spawn_blocking(move || std::fs::read(&installer_path))
+        .await
+        .context("checksum read task failed")?
+        .with_context(|| format!("failed to read staged installer {}", installer.display()))?;
+    if !verify_bytes_sha256(&bytes, &expected) {
+        bail!("SHA-256 verification failed for {expected_name}; aborting update");
+    }
+    tracing::info!(asset = %expected_name, "verified installer SHA-256 checksum");
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn verify_staged_installer_checksum(
+    _installer: &std::path::Path,
+    _release_tag: &str,
+) -> Result<()> {
+    bail!("automatic installation is not available on this platform")
 }
 
 #[cfg(target_os = "windows")]
@@ -582,9 +638,62 @@ fn close_update_dialog(views: UpdateViews) {
     });
 }
 
+pub(crate) fn parse_sha256sums(contents: &str, filename: &str) -> Option<String> {
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(digest), Some(name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let normalized_name = name.trim_start_matches('*');
+        if normalized_name == filename
+            && digest.len() == 64
+            && digest.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Some(digest.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+pub(crate) fn verify_bytes_sha256(bytes: &[u8], expected_hex: &str) -> bool {
+    let expected = expected_hex.trim();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let actual = sha2::Sha256::digest(bytes);
+    let actual_hex = hex::encode(actual);
+    actual_hex
+        .as_bytes()
+        .iter()
+        .zip(expected.to_ascii_lowercase().as_bytes().iter())
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+        == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_and_verifies_release_sha256sums() {
+        let payload = b"stremio-installer-bytes";
+        let digest = hex::encode(sha2::Sha256::digest(payload));
+        let manifest = format!(
+            "{digest}  StremioSetup-v1.0.6-x64.exe\n0000000000000000000000000000000000000000000000000000000000000000 *other.zip\n"
+        );
+        assert_eq!(
+            parse_sha256sums(&manifest, "StremioSetup-v1.0.6-x64.exe").as_deref(),
+            Some(digest.as_str())
+        );
+        assert_eq!(parse_sha256sums(&manifest, "missing.exe"), None);
+        assert!(verify_bytes_sha256(payload, &digest));
+        assert!(!verify_bytes_sha256(b"tampered", &digest));
+        assert!(!verify_bytes_sha256(payload, "not-a-digest"));
+    }
 
     #[test]
     fn stable_release_filter_rejects_prereleases() {
