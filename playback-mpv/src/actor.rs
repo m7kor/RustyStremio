@@ -410,6 +410,7 @@ pub enum PlaybackCommand {
     SetSubtitleShadowOffset(f64),
     SetSubtitleBackColor(String),
     SetSubtitleBorderStyle(String),
+    SetSubtitleAssOverride(String),
     SetSecondarySubtitleScale(f64),
     SetSecondarySubtitlePosition(f64),
     SetAudioDelay(i64),
@@ -1733,6 +1734,9 @@ fn handle_command(
         PlaybackCommand::SetSubtitleBackColor(color) => client.set_string("sub-back-color", &color),
         PlaybackCommand::SetSubtitleBorderStyle(style) => {
             client.set_string("sub-border-style", &style)
+        }
+        PlaybackCommand::SetSubtitleAssOverride(mode) => {
+            client.set_string("sub-ass-override", &mode)
         }
         PlaybackCommand::SetSecondarySubtitleScale(scale) => {
             client.set_double("secondary-sub-scale", scale.clamp(0.25, 4.0))

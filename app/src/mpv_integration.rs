@@ -122,6 +122,9 @@ fn apply_subtitle_style_to_mpv(
     log_command(controller.send(PlaybackCommand::SetSubtitleBackColor(
         clean.mpv_back_color(),
     )));
+    log_command(controller.send(PlaybackCommand::SetSubtitleAssOverride(
+        clean.mpv_ass_override().to_owned(),
+    )));
 }
 
 fn project_subtitle_style_to_ui(ui: &MainWindow, style: &crate::subtitle_sync::SubtitleStyle) {
@@ -148,6 +151,7 @@ fn project_subtitle_style_to_ui(ui: &MainWindow, style: &crate::subtitle_sync::S
             .unwrap_or(0) as i32,
     );
     ui.set_player_subtitle_back_opacity(clean.back_opacity);
+    ui.set_player_subtitle_override_ass(clean.override_ass);
 }
 
 fn schedule_subtitle_auto_sync(
@@ -2466,6 +2470,7 @@ impl NativePlaybackBridge {
                 let style = {
                     let mut guard = lock_session(&session);
                     guard.subtitle_style.font = font;
+                    guard.subtitle_style.override_ass = true;
                     guard.subtitle_style.sanitized()
                 };
                 apply_subtitle_style_to_mpv(&controller, &style);
@@ -2485,6 +2490,7 @@ impl NativePlaybackBridge {
                 let style = {
                     let mut guard = lock_session(&session);
                     guard.subtitle_style.text_color = color;
+                    guard.subtitle_style.override_ass = true;
                     guard.subtitle_style.sanitized()
                 };
                 apply_subtitle_style_to_mpv(&controller, &style);
@@ -2504,6 +2510,7 @@ impl NativePlaybackBridge {
                 let style = {
                     let mut guard = lock_session(&session);
                     guard.subtitle_style.border_color = color;
+                    guard.subtitle_style.override_ass = true;
                     guard.subtitle_style.sanitized()
                 };
                 apply_subtitle_style_to_mpv(&controller, &style);
@@ -2518,6 +2525,7 @@ impl NativePlaybackBridge {
                 let style = {
                     let mut guard = lock_session(&session);
                     guard.subtitle_style.border_size = size;
+                    guard.subtitle_style.override_ass = true;
                     guard.subtitle_style.sanitized()
                 };
                 apply_subtitle_style_to_mpv(&controller, &style);
@@ -2532,6 +2540,7 @@ impl NativePlaybackBridge {
                 let style = {
                     let mut guard = lock_session(&session);
                     guard.subtitle_style.shadow_offset = offset;
+                    guard.subtitle_style.override_ass = true;
                     guard.subtitle_style.sanitized()
                 };
                 apply_subtitle_style_to_mpv(&controller, &style);
@@ -2551,6 +2560,7 @@ impl NativePlaybackBridge {
                 let style = {
                     let mut guard = lock_session(&session);
                     guard.subtitle_style.back_color = color;
+                    guard.subtitle_style.override_ass = true;
                     guard.subtitle_style.sanitized()
                 };
                 apply_subtitle_style_to_mpv(&controller, &style);
@@ -2565,6 +2575,21 @@ impl NativePlaybackBridge {
                 let style = {
                     let mut guard = lock_session(&session);
                     guard.subtitle_style.back_opacity = opacity;
+                    guard.subtitle_style.override_ass = true;
+                    guard.subtitle_style.sanitized()
+                };
+                apply_subtitle_style_to_mpv(&controller, &style);
+                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+            }
+        });
+
+        ui.on_player_toggle_subtitle_override_ass({
+            let controller = self.controller.clone();
+            let session = self.session.clone();
+            move |enabled| {
+                let style = {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_style.override_ass = enabled;
                     guard.subtitle_style.sanitized()
                 };
                 apply_subtitle_style_to_mpv(&controller, &style);

@@ -39,6 +39,7 @@ pub struct SubtitleStyle {
     pub shadow_offset: f32,
     pub back_color: String,
     pub back_opacity: f32,
+    pub override_ass: bool,
 }
 
 impl Default for SubtitleStyle {
@@ -51,6 +52,7 @@ impl Default for SubtitleStyle {
             shadow_offset: 1.0,
             back_color: "#000000".to_owned(),
             back_opacity: 0.0,
+            override_ass: false,
         }
     }
 }
@@ -81,7 +83,12 @@ impl SubtitleStyle {
             shadow_offset: self.shadow_offset.clamp(0.0, 6.0),
             back_color: sanitize_hex(&self.back_color, "#000000"),
             back_opacity: self.back_opacity.clamp(0.0, 100.0),
+            override_ass: self.override_ass,
         }
+    }
+
+    pub fn mpv_ass_override(&self) -> &'static str {
+        if self.override_ass { "force" } else { "no" }
     }
 
     pub fn font_index(&self) -> i32 {
@@ -465,5 +472,8 @@ mod tests {
         style.back_opacity = 50.0;
         assert_eq!(style.mpv_border_style(), "background-box");
         assert_eq!(style.mpv_back_color(), "#801E1E2E");
+        assert_eq!(style.mpv_ass_override(), "no");
+        style.override_ass = true;
+        assert_eq!(style.mpv_ass_override(), "force");
     }
 }

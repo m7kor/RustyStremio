@@ -703,6 +703,7 @@ export component MainWindow inherits Window {
     in-out property <float> player-subtitle-shadow-offset: 1.0;
     in-out property <int> player-subtitle-back-color-idx: 0;
     in-out property <float> player-subtitle-back-opacity: 0.0;
+    in-out property <bool> player-subtitle-override-ass: false;
     in-out property <bool> player-subtitle-auto-sync: false;
     in-out property <bool> player-subtitle-sync-recheck: true;
     in-out property <string> player-subtitle-sync-status: "Auto-sync off";
@@ -1111,6 +1112,7 @@ export component MainWindow inherits Window {
     callback player-change-subtitle-shadow-offset(float);
     callback player-change-subtitle-back-color(int);
     callback player-change-subtitle-back-opacity(float);
+    callback player-toggle-subtitle-override-ass(bool);
     callback player-reset-subtitle-style();
     callback player-toggle-subtitle-auto-sync(bool);
     callback player-toggle-subtitle-sync-recheck(bool);
@@ -2558,6 +2560,7 @@ export component MainWindow inherits Window {
             subtitle-shadow-offset: player-subtitle-shadow-offset;
             subtitle-back-color-idx: player-subtitle-back-color-idx;
             subtitle-back-opacity: player-subtitle-back-opacity;
+            subtitle-override-ass: player-subtitle-override-ass;
             subtitle-auto-sync: player-subtitle-auto-sync;
             subtitle-sync-recheck: player-subtitle-sync-recheck;
             subtitle-sync-status: player-subtitle-sync-status;
@@ -2672,6 +2675,7 @@ export component MainWindow inherits Window {
             change-subtitle-shadow-offset(val) => { player-change-subtitle-shadow-offset(val); }
             change-subtitle-back-color(idx) => { player-change-subtitle-back-color(idx); }
             change-subtitle-back-opacity(val) => { player-change-subtitle-back-opacity(val); }
+            toggle-subtitle-override-ass(val) => { player-toggle-subtitle-override-ass(val); }
             reset-subtitle-style => { player-reset-subtitle-style(); }
             toggle-subtitle-auto-sync(val) => { player-toggle-subtitle-auto-sync(val); }
             toggle-subtitle-sync-recheck(val) => { player-toggle-subtitle-sync-recheck(val); }
