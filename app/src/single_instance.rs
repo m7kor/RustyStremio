@@ -2,8 +2,12 @@ use std::{
     ffi::OsString,
     io::ErrorKind,
     net::{Ipv4Addr, SocketAddrV4},
+    path::PathBuf,
+    sync::Arc,
     time::Duration,
 };
+
+use rand::RngExt;
 
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -13,8 +17,9 @@ use tokio::{
 };
 
 const INSTANCE_ADDRESS: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 35_984);
-const PROTOCOL_MAGIC: &str = "STREMIO_NATIVE/1";
+const PROTOCOL_MAGIC: &str = "STREMIO_NATIVE/2";
 const MAX_COMMAND_BYTES: usize = 16 * 1024;
+const TOKEN_FILE_NAME: &str = "instance.token";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AppCommand {
@@ -57,10 +62,11 @@ pub async fn acquire(args: impl IntoIterator<Item = OsString>) -> anyhow::Result
         }
     };
 
+    let token = generate_and_save_token()?;
     listener.set_nonblocking(true)?;
     let listener = TcpListener::from_std(listener)?;
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
-    tokio::spawn(accept_commands(listener, commands_tx));
+    tokio::spawn(accept_commands(listener, commands_tx, Arc::new(token)));
 
     Ok(InstanceStartup::Primary(PrimaryInstance {
         initial_command,
@@ -88,7 +94,11 @@ fn is_open_command(value: &str) -> bool {
     value.starts_with("stremio:") || value.starts_with("magnet:")
 }
 
-async fn accept_commands(listener: TcpListener, commands: UnboundedSender<AppCommand>) {
+async fn accept_commands(
+    listener: TcpListener,
+    commands: UnboundedSender<AppCommand>,
+    expected_token: Arc<String>,
+) {
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(connection) => connection,
@@ -101,8 +111,9 @@ async fn accept_commands(listener: TcpListener, commands: UnboundedSender<AppCom
             continue;
         }
         let commands = commands.clone();
+        let expected_token = expected_token.clone();
         tokio::spawn(async move {
-            if let Err(error) = receive_command(stream, commands).await {
+            if let Err(error) = receive_command(stream, commands, &expected_token).await {
                 tracing::warn!(%error, %peer, "rejected single-instance command");
             }
         });
@@ -112,12 +123,17 @@ async fn accept_commands(listener: TcpListener, commands: UnboundedSender<AppCom
 async fn receive_command(
     mut stream: TcpStream,
     commands: UnboundedSender<AppCommand>,
+    expected_token: &str,
 ) -> anyhow::Result<()> {
     let command = {
         let mut reader = BufReader::new(&mut stream);
         let magic = read_bounded_line(&mut reader).await?;
         if magic != PROTOCOL_MAGIC {
             return Err(anyhow::anyhow!("unexpected instance protocol"));
+        }
+        let token = read_bounded_line(&mut reader).await?;
+        if !constant_time_eq(token.as_bytes(), expected_token.as_bytes()) {
+            return Err(anyhow::anyhow!("invalid single-instance token"));
         }
         decode_command(&read_bounded_line(&mut reader).await?)?
     };
@@ -131,6 +147,7 @@ async fn receive_command(
 }
 
 async fn forward(command: AppCommand) -> anyhow::Result<()> {
+    let token = load_token()?;
     timeout(Duration::from_secs(3), async move {
         let mut stream = TcpStream::connect(INSTANCE_ADDRESS).await.map_err(|error| {
             anyhow::anyhow!(
@@ -139,7 +156,7 @@ async fn forward(command: AppCommand) -> anyhow::Result<()> {
         })?;
         let encoded = encode_command(&command)?;
         stream
-            .write_all(format!("{PROTOCOL_MAGIC}\n{encoded}\n").as_bytes())
+            .write_all(format!("{PROTOCOL_MAGIC}\n{token}\n{encoded}\n").as_bytes())
             .await?;
         stream.flush().await?;
 
@@ -154,6 +171,47 @@ async fn forward(command: AppCommand) -> anyhow::Result<()> {
     })
     .await
     .map_err(|_| anyhow::anyhow!("timed out contacting the existing Stremio instance"))?
+}
+
+fn token_path() -> anyhow::Result<PathBuf> {
+    let root = dirs::data_local_dir()
+        .ok_or_else(|| anyhow::anyhow!("could not determine local data directory"))?
+        .join("stremio-native");
+    Ok(root.join(TOKEN_FILE_NAME))
+}
+
+fn generate_and_save_token() -> anyhow::Result<String> {
+    let mut bytes = [0u8; 32];
+    rand::rng().fill(&mut bytes);
+    let token = hex::encode(bytes);
+    let path = token_path()?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, &token)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(token)
+}
+
+fn load_token() -> anyhow::Result<String> {
+    let path = token_path()?;
+    let token = std::fs::read_to_string(&path)
+        .map_err(|error| anyhow::anyhow!("could not read single-instance token: {error}"))?;
+    Ok(token.trim().to_owned())
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
 }
 
 fn encode_command(command: &AppCommand) -> anyhow::Result<String> {
@@ -225,5 +283,12 @@ mod tests {
         let command = AppCommand::Open("magnet:?xt=urn:btih:abc".to_owned());
         assert_eq!(decode_command(&encode_command(&command)?)?, command);
         Ok(())
+    }
+
+    #[test]
+    fn constant_time_eq_compares_tokens_accurately() {
+        assert!(super::constant_time_eq(b"abcdef", b"abcdef"));
+        assert!(!super::constant_time_eq(b"abcdef", b"abcdeg"));
+        assert!(!super::constant_time_eq(b"abc", b"abcd"));
     }
 }

@@ -386,7 +386,8 @@ pub(crate) fn is_series_ended(media_type: &str, release_info: Option<&str>) -> b
         return false;
     };
     let end = after_dash.trim();
-    end.len() >= 4 && end[..4].chars().all(|c| c.is_ascii_digit())
+    end.get(..4)
+        .is_some_and(|prefix| prefix.chars().all(|c| c.is_ascii_digit()))
 }
 
 pub(crate) fn catalog_media_card(item: &MetaItemPreview) -> MediaCardItem {

@@ -1901,6 +1901,30 @@ impl NativePlaybackBridge {
             return;
         };
 
+        let active_role = crate::profiles::cached_active_role();
+        if active_role == crate::profiles::ProfileRole::Kids {
+            let content_rating = player
+                .meta_item
+                .as_ref()
+                .and_then(|resource| resource.content.as_ref().and_then(Loadable::ready))
+                .and_then(|meta| {
+                    meta.preview.links.iter().find_map(|link| {
+                        let cat = link.category.to_ascii_lowercase();
+                        (cat == "certification" || cat == "rating" || cat == "content_rating")
+                            .then_some(link.name.as_str())
+                    })
+                });
+            if crate::profiles::parental_decision(active_role, content_rating)
+                == crate::profiles::ParentalDecision::RequireOwnerPin
+            {
+                show_player_error(
+                    ui,
+                    "Parental control: this title requires an Owner profile or verified family rating.".to_owned(),
+                );
+                return;
+            }
+        }
+
         let resume_at = resume_time(player);
         let pending_load = {
             let mut session = lock_session(&self.session);
@@ -4357,8 +4381,10 @@ fn expand_language_code(code: &str) -> String {
         "jpn" | "ja" | "japanese" => "jpn,ja,japanese".to_string(),
         "kor" | "ko" | "korean" => "kor,ko,korean".to_string(),
         other => {
-            if other.len() == 3 {
-                format!("{other},{}", &other[..2])
+            if other.len() == 3
+                && let Some(short) = other.get(..2)
+            {
+                format!("{other},{short}")
             } else {
                 other.to_string()
             }

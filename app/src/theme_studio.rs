@@ -79,8 +79,8 @@ fn assign(theme: &mut config::ThemeConfig, key: &str, value: Color) -> bool {
         "sidebar_background" => theme.sidebar_background = encoded,
         "title_bar" => theme.title_bar = encoded,
         "text_primary" => {
-            theme.text_secondary = hex(value.with_alpha(0.7));
-            theme.text_muted = hex(value.with_alpha(0.5));
+            theme.text_secondary = hex(with_alpha_rounded(value, 0.7));
+            theme.text_muted = hex(with_alpha_rounded(value, 0.5));
             theme.text_primary = encoded;
         }
         "text_secondary" => theme.text_secondary = encoded,
@@ -94,6 +94,13 @@ fn assign(theme: &mut config::ThemeConfig, key: &str, value: Color) -> bool {
         _ => return false,
     }
     true
+}
+
+fn with_alpha_rounded(color: Color, factor: f32) -> Color {
+    let alpha = (f32::from(color.alpha()) * factor)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    Color::from_argb_u8(alpha, color.red(), color.green(), color.blue())
 }
 
 fn hex(color: Color) -> String {

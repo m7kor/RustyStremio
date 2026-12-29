@@ -180,7 +180,7 @@ struct TorrentPageSession {
     cancel: Option<CancellationToken>,
     server_url: Option<String>,
     info_hash_hex: Option<String>,
-    existed_before: bool,
+    existed_before: Option<bool>,
     active_magnet: Option<MagnetRequest>,
     resolved_title: String,
     raw_name: String,
@@ -211,7 +211,10 @@ pub fn extract_magnet_from_text(text: &str) -> Option<String> {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("magnet:") {
+        if trimmed
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("magnet:"))
+        {
             return Some(trimmed.to_owned());
         }
         return None;
@@ -435,8 +438,8 @@ pub fn should_auto_play_single(files: &[DisplayTorrentFile]) -> Option<&DisplayT
     (files.len() == 1).then(|| &files[0])
 }
 
-pub fn should_remove_on_cancel(existed_before: bool) -> bool {
-    !existed_before
+pub fn should_remove_on_cancel(existed_before: Option<bool>) -> bool {
+    matches!(existed_before, Some(false))
 }
 
 /// Cleans a raw torrent/release name into a Cinemeta-friendly search title and optional year.
@@ -458,13 +461,14 @@ pub fn clean_torrent_title(raw: &str) -> (String, Option<u16>) {
         s = out;
     }
 
-    // Remove common video file extension at the end
-    for ext in VIDEO_EXTENSIONS {
-        let suffix = format!(".{ext}");
-        if s.len() > suffix.len() && s[s.len() - suffix.len()..].eq_ignore_ascii_case(&suffix) {
-            s.truncate(s.len() - suffix.len());
-            break;
-        }
+    // Remove common video file extension at the end without slicing mid-UTF-8 character
+    if let Some((stem, ext)) = s.rsplit_once('.')
+        && !stem.is_empty()
+        && VIDEO_EXTENSIONS
+            .iter()
+            .any(|supported| ext.eq_ignore_ascii_case(supported))
+    {
+        s.truncate(stem.len());
     }
 
     let normalized = s.replace(['.', '_', '+'], " ");
@@ -618,14 +622,26 @@ fn decode_info_hash(hex_str: &str) -> Option<[u8; 20]> {
     }
 }
 
-async fn remove_torrent_if_new(server_url: String, info_hash_hex: String, existed_before: bool) {
-    if !should_remove_on_cancel(existed_before) {
-        tracing::debug!(info_hash = %info_hash_hex, "keeping pre-existing torrent after cancel");
-        return;
-    }
+async fn remove_torrent(server_url: String, info_hash_hex: String) {
     let remove_url = format!("{server_url}/{info_hash_hex}/remove");
     let _ = http_client().get(&remove_url).send().await;
-    tracing::info!(info_hash = %info_hash_hex, "removed newly added torrent after cancel/timeout");
+    tracing::info!(info_hash = %info_hash_hex, "removed torrent from streaming server");
+}
+
+async fn remove_torrent_if_new(
+    server_url: String,
+    info_hash_hex: String,
+    existed_before: Option<bool>,
+) {
+    if !should_remove_on_cancel(existed_before) {
+        tracing::debug!(
+            info_hash = %info_hash_hex,
+            ?existed_before,
+            "keeping torrent after cancel/timeout (pre-existing or unknown state)"
+        );
+        return;
+    }
+    remove_torrent(server_url, info_hash_hex).await;
 }
 
 async fn fetch_image_buffer(
@@ -1021,7 +1037,7 @@ pub fn setup(
                 let server = state.server_url.take();
                 let hash = state.info_hash_hex.take();
                 let existed = state.existed_before;
-                state.existed_before = false;
+                state.existed_before = None;
                 state.active_magnet = None;
                 state.player_playlist_active = false;
                 state.generation = state.generation.wrapping_add(1);
@@ -1047,18 +1063,17 @@ pub fn setup(
                 }
                 let server = state.server_url.take();
                 let hash = state.info_hash_hex.take();
-                let existed = state.existed_before;
-                state.existed_before = false;
+                state.existed_before = None;
                 state.active_magnet = None;
                 state.player_playlist_active = false;
                 state.generation = state.generation.wrapping_add(1);
-                server.zip(hash).map(|(s, h)| (s, h, existed))
+                server.zip(hash)
             };
             if let Some(ui) = ui_weak.upgrade() {
                 navigation.dispatch_and_project(&ui, NavigationIntent::Back);
             }
-            if let Some((server, hash, existed)) = cleanup {
-                tokio::spawn(remove_torrent_if_new(server, hash, existed));
+            if let Some((server, hash)) = cleanup {
+                tokio::spawn(remove_torrent(server, hash));
             }
         }
     });
@@ -1159,11 +1174,26 @@ fn begin_session(
 ) -> (u64, CancellationToken, String) {
     let cancel = CancellationToken::new();
     let server_url = streaming_server_base_url(runtime);
-    let generation = {
+    let (generation, prev_cleanup) = {
         let mut state = lock_state();
         if let Some(prev) = state.cancel.take() {
             prev.cancel();
         }
+        let prev_cleanup = if !state.player_playlist_active
+            && should_remove_on_cancel(state.existed_before)
+        {
+            match (state.server_url.take(), state.info_hash_hex.take()) {
+                (Some(prev_server), Some(prev_hash))
+                    if info_hash_hex.is_empty()
+                        || !prev_hash.eq_ignore_ascii_case(info_hash_hex) =>
+                {
+                    Some((prev_server, prev_hash))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         let next_gen = state.generation.wrapping_add(1);
         *state = TorrentPageSession {
             generation: next_gen,
@@ -1175,8 +1205,11 @@ fn begin_session(
             resolved_title: title.to_owned(),
             ..TorrentPageSession::default()
         };
-        next_gen
+        (next_gen, prev_cleanup)
     };
+    if let Some((prev_server, prev_hash)) = prev_cleanup {
+        tokio::spawn(remove_torrent(prev_server, prev_hash));
+    }
 
     let hash_short = info_hash_hex
         .get(..8)
@@ -1280,9 +1313,9 @@ pub fn open_torrent_file(
             .await
             .ok()
             .and_then(|r| r.error_for_status().ok());
-        let existing_hashes = match existing_list {
-            Some(resp) => resp.json::<Vec<String>>().await.unwrap_or_default(),
-            None => Vec::new(),
+        let existing_hashes: Option<Vec<String>> = match existing_list {
+            Some(resp) => resp.json::<Vec<String>>().await.ok(),
+            None => None,
         };
 
         let create_body = serde_json::json!({
@@ -1321,8 +1354,8 @@ pub fn open_torrent_file(
         };
 
         let existed_before = existing_hashes
-            .iter()
-            .any(|h| h.eq_ignore_ascii_case(&info_hash_hex));
+            .as_ref()
+            .map(|list| list.iter().any(|h| h.eq_ignore_ascii_case(&info_hash_hex)));
         let magnet = MagnetRequest {
             raw_url: format!("magnet:?xt=urn:btih:{info_hash_hex}"),
             info_hash,
@@ -1370,21 +1403,22 @@ pub fn open_torrent_file(
     });
 }
 
-async fn check_exists(client: &reqwest::Client, server_url: &str, info_hash_hex: &str) -> bool {
+async fn check_exists(
+    client: &reqwest::Client,
+    server_url: &str,
+    info_hash_hex: &str,
+) -> Option<bool> {
     let list_url = format!("{server_url}/list");
-    let Some(resp) = client
+    let resp = client
         .get(&list_url)
         .send()
         .await
         .ok()
-        .and_then(|resp| resp.error_for_status().ok())
-    else {
-        return false;
-    };
+        .and_then(|resp| resp.error_for_status().ok())?;
     resp.json::<Vec<String>>()
         .await
+        .ok()
         .map(|list| list.iter().any(|h| h.eq_ignore_ascii_case(info_hash_hex)))
-        .unwrap_or(false)
 }
 
 async fn parse_create_response(
@@ -1430,7 +1464,7 @@ async fn await_and_populate(
     generation: u64,
     server_url: String,
     mut magnet: MagnetRequest,
-    existed_before: bool,
+    existed_before: Option<bool>,
     mut stats: EngineStatsResponse,
     fallback_title: String,
 ) {
@@ -1615,7 +1649,7 @@ async fn await_and_populate(
             ui.set_torrent_details_file_count(file_count);
             ui.set_torrent_details_peers(peers);
             ui.set_torrent_details_speed(speed_label.into());
-            ui.set_torrent_details_can_remove(!existed_before);
+            ui.set_torrent_details_can_remove(true);
             ui.set_torrent_details_loading(false);
             ui.set_torrent_details_error("".into());
             ui.set_torrent_details_status("".into());
@@ -1966,9 +2000,28 @@ mod tests {
     }
 
     #[test]
-    fn cancel_never_removes_pre_existing_torrent() {
-        assert!(!should_remove_on_cancel(true));
-        assert!(should_remove_on_cancel(false));
+    fn cancel_never_removes_pre_existing_or_unknown_torrent() {
+        assert!(!should_remove_on_cancel(None));
+        assert!(!should_remove_on_cancel(Some(true)));
+        assert!(should_remove_on_cancel(Some(false)));
+    }
+
+    #[test]
+    fn arabic_and_unicode_inputs_never_panic() {
+        assert_eq!(extract_magnet_from_text("مرحبا"), None);
+        assert_eq!(extract_magnet_from_text("مسلسل الاختيار"), None);
+        assert_eq!(
+            extract_magnet_from_text("MAGNET:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"),
+            Some("MAGNET:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned())
+        );
+        assert_eq!(
+            clean_torrent_title("فيلم تجريبي.mkv"),
+            ("فيلم تجريبي".to_owned(), None)
+        );
+        assert_eq!(
+            clean_torrent_title("أب.mkv"),
+            ("أب".to_owned(), None)
+        );
     }
 
     #[test]

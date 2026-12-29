@@ -237,6 +237,14 @@ fn parse_player(segments: &[String]) -> anyhow::Result<DeepLink> {
     let encoded_stream = required_segment(segments, 1, "encoded stream")?;
     let stream = Stream::decode(encoded_stream)
         .map_err(|error| anyhow::anyhow!("invalid player stream: {error}"))?;
+    if let StreamSource::Url { url } = &stream.source
+        && !matches!(url.scheme(), "http" | "https")
+    {
+        return Err(anyhow::anyhow!(
+            "unsupported external stream URL scheme {:?}",
+            url.scheme()
+        ));
+    }
 
     let request_parts = match (
         segments.get(2),
@@ -316,9 +324,7 @@ fn base32_decode(s: &str) -> Option<Vec<u8>> {
 }
 
 fn parse_info_hash(xt: &str) -> Option<[u8; 20]> {
-    let hash_str = xt
-        .strip_prefix("urn:btih:")
-        .or_else(|| xt.strip_prefix("urn:btmh:"))?;
+    let hash_str = xt.strip_prefix("urn:btih:")?;
     let hash_str = hash_str.split('&').next()?;
     if hash_str.len() == 40 {
         let bytes = hex::decode(hash_str).ok()?;
@@ -333,11 +339,21 @@ fn parse_info_hash(xt: &str) -> Option<[u8; 20]> {
 
 fn parse_magnet(url: Url) -> anyhow::Result<DeepLink> {
     let raw_url = url.as_str().to_owned();
+    let has_btmh = url
+        .query_pairs()
+        .any(|(name, value)| name == "xt" && value.starts_with("urn:btmh:"))
+        || url.path().starts_with("urn:btmh:");
     let info_hash = url
         .query_pairs()
         .find_map(|(name, value)| (name == "xt").then(|| parse_info_hash(&value)).flatten())
         .or_else(|| parse_info_hash(url.path()))
-        .ok_or_else(|| anyhow::anyhow!("invalid magnet URI: missing or invalid info hash (xt)"))?;
+        .ok_or_else(|| {
+            if has_btmh {
+                anyhow::anyhow!("magnet v2 (btmh) links are not yet supported")
+            } else {
+                anyhow::anyhow!("invalid magnet URI: missing or invalid info hash (xt)")
+            }
+        })?;
 
     let name = url
         .query_pairs()
@@ -707,5 +723,42 @@ mod tests {
         ))?;
         assert!(matches!(direct, DeepLink::Player(_)));
         Ok(())
+    }
+
+    #[test]
+    fn rejects_magnet_v2_btmh_with_clear_error() {
+        let err = parse_command(AppCommand::Open(
+            "magnet:?xt=urn:btmh:12200123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                .to_owned(),
+        ))
+        .err()
+        .expect("btmh should be rejected");
+        assert!(err.to_string().contains("btmh"));
+    }
+
+    #[test]
+    fn rejects_non_http_external_stream_urls() {
+        let stream = stremio_core::types::resource::Stream {
+            source: stremio_core::types::resource::StreamSource::Url {
+                url: url::Url::parse("file:///etc/passwd").expect("valid file url"),
+            },
+            name: None,
+            description: None,
+            thumbnail: None,
+            subtitles: vec![],
+            behavior_hints: Default::default(),
+        };
+        let encoded = stream.encode().expect("encode stream");
+        let encoded_segment =
+            percent_encoding::utf8_percent_encode(&encoded, percent_encoding::NON_ALPHANUMERIC);
+        let err = parse_command(AppCommand::Open(format!(
+            "stremio:///player/{encoded_segment}"
+        )))
+        .err()
+        .expect("file:// stream must be rejected");
+        assert!(
+            err.to_string().contains("scheme"),
+            "expected scheme error, got: {err}"
+        );
     }
 }

@@ -505,9 +505,13 @@ fn cache_root() -> PathBuf {
     crate::paths::get().image_cache().to_path_buf()
 }
 
-pub fn cache_path(url: &str) -> PathBuf {
+fn cache_path_in(root: &std::path::Path, url: &str) -> PathBuf {
     let hash = blake3::hash(url.as_bytes()).to_hex();
-    cache_root().join(&hash[..2]).join(format!("{hash}.jpg"))
+    root.join(&hash[..2]).join(format!("{hash}.jpg"))
+}
+
+pub fn cache_path(url: &str) -> PathBuf {
+    cache_path_in(&cache_root(), url)
 }
 
 fn cover_art_path(url: &str) -> PathBuf {
@@ -735,17 +739,24 @@ fn finish_ui_refresh() {
 mod tests {
     use super::{
         MAX_RESPONSE_BYTES, MEMORY_CAPACITY_BYTES, REQUIRED_IMAGE_CAPACITY_BYTES,
-        REQUIRED_IMAGE_IDLE_TTL, cache_path, decode_image, required_image_cache,
+        REQUIRED_IMAGE_IDLE_TTL, cache_path_in, decode_image, required_image_cache,
         sanitized_url_for_log,
     };
     use image::ImageEncoder as _;
 
     #[test]
     fn cache_path_is_stable_and_sharded() {
-        let first = cache_path("https://example.com/poster.jpg");
-        let second = cache_path("https://example.com/poster.jpg");
+        let root = std::path::Path::new("cache-test-root");
+        let first = cache_path_in(root, "https://example.com/poster.jpg");
+        let second = cache_path_in(root, "https://example.com/poster.jpg");
         assert_eq!(first, second);
-        assert!(first.parent().and_then(|path| path.file_name()).is_some());
+        let shard = first
+            .parent()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .expect("shard directory");
+        assert_eq!(shard.len(), 2);
+        assert_eq!(first.parent().and_then(|path| path.parent()), Some(root));
     }
 
     #[test]

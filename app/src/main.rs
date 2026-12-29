@@ -377,7 +377,10 @@ async fn finish_startup(
     let local_profiles = profiles::list_profiles()
         .await
         .context("could not load local profiles")?;
-    let active_profile_id = select_startup_profile(&ui, local_profiles, active_profile_id).await?;
+    let active_profile_id = select_startup_profile(&ui, local_profiles.clone(), active_profile_id).await?;
+    if let Some(active) = local_profiles.iter().find(|p| p.id == active_profile_id) {
+        profiles::set_cached_active_role(active.role);
+    }
     core_env::set_active_profile_scope(active_profile_id.as_str());
     config::init_config().await;
     let mut config = config::load_config();
@@ -833,10 +836,21 @@ fn setup_live_profile_switch(
                     secure_settings::activate_profile(target_id.as_str(), None).await
                 {
                     core_env::set_active_profile_scope(previous_id.as_str());
-                    profiles::set_active_profile(&previous_id).await?;
-                    let _ = secure_settings::activate_profile(previous_id.as_str(), None).await;
+                    if let Err(rollback_error) = profiles::set_active_profile(&previous_id).await {
+                        tracing::error!(%rollback_error, "failed to roll back active profile in DB");
+                    }
+                    if let Err(rollback_error) =
+                        secure_settings::activate_profile(previous_id.as_str(), None).await
+                    {
+                        tracing::error!(
+                            %rollback_error,
+                            "failed to restore previous profile credentials; clearing cached session secrets"
+                        );
+                        secure_settings::clear_session_secrets();
+                    }
                     return Err(anyhow::anyhow!(error.to_string()));
                 }
+                profiles::set_cached_active_role(target.role);
                 if let Err(error) = download_manager.pause_profile(previous_id.as_str()).await {
                     tracing::warn!(%error, "could not pause every previous-profile download");
                 }
@@ -1393,8 +1407,26 @@ fn setup_operations(ui: &MainWindow, downloads: Arc<downloads::DownloadManager>)
                         .join(format!("pre-restore-{}.zip", chrono::Utc::now().format("%Y%m%d-%H%M%S")));
                     backup::create_backup(&safety, None).await?;
                     let restored = backup::restore(&path, &expected_checksum).await?;
-                    if let Some(secrets) = secrets {
-                        integrations::restore_secrets(secrets).await?;
+                    if let Some(secrets) = secrets
+                        && let Err(secret_error) = integrations::restore_secrets(secrets).await
+                    {
+                        tracing::error!(
+                            %secret_error,
+                            safety_backup = %safety.display(),
+                            "secret restore failed; attempting database rollback from safety backup"
+                        );
+                        if let Ok(safety_preview) = backup::preview_restore(&safety).await
+                            && let Err(rollback_error) =
+                                backup::restore(&safety, &safety_preview.manifest.payload_checksum)
+                                    .await
+                        {
+                            tracing::error!(
+                                %rollback_error,
+                                safety_backup = %safety.display(),
+                                "database rollback after secret restore failure also failed"
+                            );
+                        }
+                        return Err(secret_error.into());
                     }
                     Ok::<_, anyhow::Error>(restored)
                 }

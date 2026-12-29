@@ -103,16 +103,38 @@ fn lua_thread_main(
     }
 }
 
+const MAX_LUA_INSTRUCTIONS_PER_CALL: u64 = 1_000_000;
+const LUA_INSTRUCTION_SLICE: u32 = 10_000;
+
+struct LuaInstructionBudget(std::sync::atomic::AtomicU64);
+
+fn reset_instruction_budget(lua: &mlua::Lua) {
+    if let Some(budget) = lua.app_data_ref::<LuaInstructionBudget>() {
+        budget.0.store(0, std::sync::atomic::Ordering::Release);
+    }
+}
+
 fn create_sandboxed_lua() -> mlua::Result<mlua::Lua> {
     let lua = mlua::Lua::new();
+    lua.set_app_data(LuaInstructionBudget(std::sync::atomic::AtomicU64::new(0)));
 
-    // Set instruction limit hook as execution watchdog (1M instructions)
+    // Per-call instruction watchdog (resets before each load/event/action call
+    // so healthy plugins do not hit a lifetime cap).
     lua.set_hook(
-        mlua::HookTriggers::new().every_nth_instruction(1_000_000),
-        |_lua, _debug| {
-            Err(mlua::Error::runtime(
-                "plugin exceeded execution limit (possible infinite loop)",
-            ))
+        mlua::HookTriggers::new().every_nth_instruction(LUA_INSTRUCTION_SLICE),
+        |lua, _debug| {
+            if let Some(budget) = lua.app_data_ref::<LuaInstructionBudget>() {
+                let total = budget.0.fetch_add(
+                    u64::from(LUA_INSTRUCTION_SLICE),
+                    std::sync::atomic::Ordering::AcqRel,
+                ) + u64::from(LUA_INSTRUCTION_SLICE);
+                if total >= MAX_LUA_INSTRUCTIONS_PER_CALL {
+                    return Err(mlua::Error::runtime(
+                        "plugin exceeded execution limit (possible infinite loop)",
+                    ));
+                }
+            }
+            Ok(mlua::VmState::Continue)
         },
     );
 
@@ -253,6 +275,7 @@ fn load_plugins(lua: &mlua::Lua, plugin_dir: &Path) {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .into_owned();
+                    reset_instruction_budget(&lua);
                     if let Err(error) = lua.load(&source).set_name(name).exec() {
                         tracing::error!(%error, ?path, "plugin failed to load");
                     }
@@ -266,6 +289,7 @@ fn load_plugins(lua: &mlua::Lua, plugin_dir: &Path) {
 }
 
 fn dispatch_lua_event(lua: &mlua::Lua, event_name: &str, id: &str) {
+    reset_instruction_budget(lua);
     let result: mlua::Result<()> = (|| {
         let callbacks: mlua::Table = lua.named_registry_value("plugin_callbacks")?;
         if let mlua::Value::Function(func) = callbacks.get::<mlua::Value>(id)? {
@@ -286,6 +310,7 @@ fn dispatch_lua_system_event(lua: &mlua::Lua, event_name: &str, data: serde_json
             let lua_data = lua.to_value(&data)?;
             for pair in list.pairs::<mlua::Integer, mlua::Function>() {
                 let (_, func) = pair?;
+                reset_instruction_budget(lua);
                 if let Err(error) = func.call::<()>(lua_data.clone()) {
                     tracing::warn!(%error, event_name, "plugin event handler error");
                 }

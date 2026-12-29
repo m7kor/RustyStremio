@@ -135,7 +135,10 @@ fn submit_search(
         );
         return;
     }
-    if query.len() >= 8 && query[..8].eq_ignore_ascii_case("stremio:") {
+    if query
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("stremio:"))
+    {
         crate::deep_link::handle(
             crate::single_instance::AppCommand::Open(query),
             ui,

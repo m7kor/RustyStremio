@@ -1,7 +1,17 @@
 use serde::{Deserialize, Serialize};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{
+    OnceLock, RwLock,
+    atomic::{AtomicU64, Ordering},
+};
 
 static APP_CONFIG: OnceLock<RwLock<AppConfig>> = OnceLock::new();
+static SAVE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static LAST_WRITTEN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static SAVE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+fn save_lock() -> &'static tokio::sync::Mutex<()> {
+    SAVE_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
 
 /// How long the pointer must rest on a card before its trailer opens.
 ///
@@ -295,17 +305,11 @@ pub fn save_config(config: &AppConfig) {
         *guard = config.clone();
     }
 
+    let sequence = SAVE_SEQUENCE.fetch_add(1, Ordering::AcqRel) + 1;
     let config_cloned = config.clone();
     tokio::spawn(async move {
-        if let Ok(conn) = crate::db::get_conn().await
-            && let Ok(serialized) = serde_json::to_string(&config_cloned)
-        {
-            let _ = conn
-                .execute(
-                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('app_config', ?)",
-                    [serialized],
-                )
-                .await;
+        if let Err(error) = persist_config(sequence, &config_cloned).await {
+            tracing::warn!(%error, sequence, "failed to persist application config");
         }
     });
 }
@@ -316,6 +320,15 @@ pub async fn save_config_async(config: &AppConfig) -> anyhow::Result<()> {
     {
         *guard = config.clone();
     }
+    let sequence = SAVE_SEQUENCE.fetch_add(1, Ordering::AcqRel) + 1;
+    persist_config(sequence, config).await
+}
+
+async fn persist_config(sequence: u64, config: &AppConfig) -> anyhow::Result<()> {
+    let _guard = save_lock().lock().await;
+    if sequence < LAST_WRITTEN_SEQUENCE.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let serialized = serde_json::to_string(config)?;
     let conn = crate::db::get_conn().await?;
     conn.execute(
@@ -323,6 +336,7 @@ pub async fn save_config_async(config: &AppConfig) -> anyhow::Result<()> {
         [serialized],
     )
     .await?;
+    LAST_WRITTEN_SEQUENCE.fetch_max(sequence, Ordering::AcqRel);
     Ok(())
 }
 

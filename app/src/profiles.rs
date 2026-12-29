@@ -92,6 +92,8 @@ pub enum ProfileError {
     InvalidPin,
     #[error("PIN is incorrect")]
     IncorrectPin,
+    #[error("owner PIN is not set; configure an Owner PIN before this action")]
+    OwnerPinNotSet,
     #[error("PIN verification is temporarily rate limited")]
     PinRateLimited(Duration),
     #[error("at least one Owner profile must remain")]
@@ -364,6 +366,28 @@ pub async fn delete_profile(profile_id: &ProfileId) -> Result<(), ProfileError> 
     Ok(())
 }
 
+static ACTIVE_ROLE: std::sync::RwLock<ProfileRole> = std::sync::RwLock::new(ProfileRole::Owner);
+
+pub fn set_cached_active_role(role: ProfileRole) {
+    *ACTIVE_ROLE
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = role;
+}
+
+pub fn cached_active_role() -> ProfileRole {
+    *ACTIVE_ROLE
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub async fn has_any_owner_pin() -> Result<bool, ProfileError> {
+    let has_pin = list_profiles()
+        .await?
+        .into_iter()
+        .any(|profile| profile.role == ProfileRole::Owner && profile.has_pin);
+    Ok(has_pin)
+}
+
 pub async fn authorize_owner_pin(
     pin: &str,
     limiter: &PinAttemptLimiter,
@@ -379,10 +403,7 @@ pub async fn authorize_owner_pin(
         .filter(|profile| profile.has_pin)
         .collect::<Vec<_>>();
     if protected.is_empty() {
-        let owner = owners.first().ok_or(ProfileError::LastOwner)?;
-        set_pin(&owner.id, pin).await?;
-        verify_pin(&owner.id, pin, limiter).await?;
-        return Ok(owner.id.clone());
+        return Err(ProfileError::OwnerPinNotSet);
     }
     let mut rate_limit = None;
     for owner in protected {
@@ -418,12 +439,84 @@ pub async fn set_pin(profile_id: &ProfileId, pin: &str) -> Result<(), ProfileErr
     Ok(())
 }
 
+fn lockout_state_key(profile_id: &ProfileId) -> String {
+    format!("pin_lockout:{}", profile_id.as_str())
+}
+
+fn lockout_delay_secs(count: u32) -> i64 {
+    match count {
+        0..=2 => 0,
+        3 => 1,
+        4 => 5,
+        5 => 30,
+        _ => 300,
+    }
+}
+
+async fn load_persisted_lockout(profile_id: &ProfileId) -> (u32, i64) {
+    let Ok(conn) = crate::db::get_conn().await else {
+        return (0, 0);
+    };
+    let key = lockout_state_key(profile_id);
+    let Ok(mut rows) = conn
+        .query("SELECT value FROM app_state WHERE key = ?", [key])
+        .await
+    else {
+        return (0, 0);
+    };
+    let Ok(Some(row)) = rows.next().await else {
+        return (0, 0);
+    };
+    let Ok(raw) = row.get::<String>(0) else {
+        return (0, 0);
+    };
+    let Some((count_str, retry_str)) = raw.split_once(':') else {
+        return (0, 0);
+    };
+    let count = count_str.parse::<u32>().unwrap_or(0);
+    let retry_at = retry_str.parse::<i64>().unwrap_or(0);
+    (count, retry_at)
+}
+
+async fn save_persisted_lockout(profile_id: &ProfileId, count: u32, retry_at_unix: i64) {
+    if let Ok(conn) = crate::db::get_conn().await {
+        let key = lockout_state_key(profile_id);
+        let value = format!("{count}:{retry_at_unix}");
+        if let Err(error) = conn
+            .execute(
+                "INSERT INTO app_state(key, value) VALUES (?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+            .await
+        {
+            tracing::warn!(%error, "failed to persist PIN lockout state");
+        }
+    }
+}
+
+async fn clear_persisted_lockout(profile_id: &ProfileId) {
+    if let Ok(conn) = crate::db::get_conn().await {
+        let key = lockout_state_key(profile_id);
+        let _ = conn
+            .execute("DELETE FROM app_state WHERE key = ?", [key])
+            .await;
+    }
+}
+
 pub async fn verify_pin(
     profile_id: &ProfileId,
     pin: &str,
     limiter: &PinAttemptLimiter,
 ) -> Result<(), ProfileError> {
     limiter.preflight(profile_id)?;
+    let (persisted_count, persisted_retry_at) = load_persisted_lockout(profile_id).await;
+    let now_unix = chrono::Utc::now().timestamp();
+    if persisted_retry_at > now_unix {
+        return Err(ProfileError::PinRateLimited(Duration::from_secs(
+            (persisted_retry_at - now_unix) as u64,
+        )));
+    }
     validate_pin(pin)?;
     let conn = crate::db::get_conn()
         .await
@@ -449,9 +542,13 @@ pub async fn verify_pin(
         .is_ok()
     {
         limiter.succeeded(profile_id);
+        clear_persisted_lockout(profile_id).await;
         Ok(())
     } else {
         limiter.failed(profile_id);
+        let next_count = persisted_count.saturating_add(1);
+        let next_retry = chrono::Utc::now().timestamp() + lockout_delay_secs(next_count);
+        save_persisted_lockout(profile_id, next_count, next_retry).await;
         Err(ProfileError::IncorrectPin)
     }
 }
