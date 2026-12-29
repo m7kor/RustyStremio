@@ -45,7 +45,7 @@ zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 slint = { version = "1.17.1", default-features = false }
 slint-build = "1.17.1"
 stremio-core = { git = "https://github.com/perpetus/stremio-core.git", rev = "4562b37be8ea788801e12c608a6aa3e43c646123", features = ["derive", "analytics", "env-future-send"] }
-stream-server = { git = "https://github.com/m7kor/stream-server.git", rev = "89383b2cb951518da1049664724be80dc7e3ffe8", package = "server" }
+stream-server = { git = "https://github.com/m7kor/stream-server.git", rev = "8884f42bb51ed4966376cd613856fa4bfe0ed009", package = "server" }
 sys-locale = "0.3.2"
 thiserror = "2.0.20"
 tokio = "1.53.1"

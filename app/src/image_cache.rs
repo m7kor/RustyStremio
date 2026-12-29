@@ -264,6 +264,50 @@ async fn fetch_worker() {
     }
 }
 
+#[derive(Clone, Debug)]
+struct FetchError {
+    kind: FetchFailureKind,
+    message: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FetchFailureKind {
+    NotFound,
+    ClientError,
+    Transient,
+}
+
+impl FetchError {
+    fn not_found(message: String) -> Self {
+        Self {
+            kind: FetchFailureKind::NotFound,
+            message,
+        }
+    }
+
+    fn client(message: String) -> Self {
+        Self {
+            kind: FetchFailureKind::ClientError,
+            message,
+        }
+    }
+
+    fn transient(message: String) -> Self {
+        Self {
+            kind: FetchFailureKind::Transient,
+            message,
+        }
+    }
+}
+
+fn failure_backoff_seconds(kind: FetchFailureKind, attempts: u32) -> u64 {
+    match kind {
+        FetchFailureKind::NotFound => 30 * 60,
+        FetchFailureKind::ClientError => 5 * 60,
+        FetchFailureKind::Transient => 2_u64.saturating_pow(attempts.min(6)).max(2),
+    }
+}
+
 async fn process_fetch(job: FetchJob) {
     let result = match load_from_disk(&job.url).await {
         Some(buffer) => {
@@ -283,7 +327,7 @@ async fn process_fetch(job: FetchJob) {
         Err(error) => {
             crate::performance::counters().record_image_failure();
             let attempts = job.previous_attempts.saturating_add(1);
-            let backoff_seconds = 2_u64.saturating_pow(attempts.min(6)).max(2);
+            let backoff_seconds = failure_backoff_seconds(error.kind, attempts);
             download_state().insert(
                 job.url.clone(),
                 DownloadState::Failed {
@@ -291,12 +335,22 @@ async fn process_fetch(job: FetchJob) {
                     retry_at: Instant::now() + Duration::from_secs(backoff_seconds),
                 },
             );
-            tracing::warn!(
-                url = %sanitized_url_for_log(&job.url),
-                %error,
-                attempts,
-                "image request failed"
-            );
+            if error.kind == FetchFailureKind::NotFound {
+                tracing::debug!(
+                    url = %sanitized_url_for_log(&job.url),
+                    error = %error.message,
+                    backoff_seconds,
+                    "image not found; negative-cached"
+                );
+            } else {
+                tracing::warn!(
+                    url = %sanitized_url_for_log(&job.url),
+                    error = %error.message,
+                    attempts,
+                    backoff_seconds,
+                    "image request failed"
+                );
+            }
         }
     }
 }
@@ -333,16 +387,16 @@ async fn load_from_disk(url: &str) -> Option<ImageEntry> {
 }
 
 #[tracing::instrument(skip_all)]
-async fn download_and_cache(url: &str) -> Result<ImageEntry, String> {
+async fn download_and_cache(url: &str) -> Result<ImageEntry, FetchError> {
     let _permit = network_semaphore()
         .clone()
         .acquire_owned()
         .await
-        .map_err(|_| "image network queue closed".to_owned())?;
+        .map_err(|_| FetchError::transient("image network queue closed".to_owned()))?;
     let bytes = download_with_retry(url).await?;
     crate::performance::counters().record_image_download();
 
-    let (decoded, bytes) = decode(bytes).await?;
+    let (decoded, bytes) = decode(bytes).await.map_err(FetchError::transient)?;
     let path = cache_path(url);
     match tokio::task::spawn_blocking(move || write_cache_file(&path, &bytes)).await {
         Ok(Ok(())) => {}
@@ -352,8 +406,8 @@ async fn download_and_cache(url: &str) -> Result<ImageEntry, String> {
     Ok(decoded)
 }
 
-async fn download_with_retry(url: &str) -> Result<Vec<u8>, String> {
-    let mut last_error = "request was not attempted".to_owned();
+async fn download_with_retry(url: &str) -> Result<Vec<u8>, FetchError> {
+    let mut last_error = FetchError::transient("request was not attempted".to_owned());
 
     for attempt in 0..MAX_RETRY_ATTEMPTS {
         if attempt > 0 {
@@ -363,16 +417,24 @@ async fn download_with_retry(url: &str) -> Result<Vec<u8>, String> {
         let response = match client().get(url).send().await {
             Ok(response) => response,
             Err(error) => {
-                last_error = error.without_url().to_string();
+                last_error = FetchError::transient(error.without_url().to_string());
                 continue;
             }
         };
 
         if !response.status().is_success() {
-            last_error = format!("HTTP {}", response.status());
-            if response.status().is_client_error() {
-                break;
+            let status = response.status();
+            let message = format!("HTTP {status}");
+            if matches!(
+                status,
+                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE
+            ) {
+                return Err(FetchError::not_found(message));
             }
+            if status.is_client_error() {
+                return Err(FetchError::client(message));
+            }
+            last_error = FetchError::transient(message);
             continue;
         }
 
@@ -380,7 +442,9 @@ async fn download_with_retry(url: &str) -> Result<Vec<u8>, String> {
             .content_length()
             .is_some_and(|size| size > MAX_RESPONSE_BYTES as u64)
         {
-            return Err(format!("image exceeds {MAX_RESPONSE_BYTES} byte limit"));
+            return Err(FetchError::client(format!(
+                "image exceeds {MAX_RESPONSE_BYTES} byte limit"
+            )));
         }
         let content_type = response
             .headers()
@@ -389,7 +453,9 @@ async fn download_with_retry(url: &str) -> Result<Vec<u8>, String> {
             .unwrap_or_default()
             .to_ascii_lowercase();
         if content_type.contains("text/html") || content_type.contains("svg") {
-            return Err(format!("unsupported image content type: {content_type}"));
+            return Err(FetchError::client(format!(
+                "unsupported image content type: {content_type}"
+            )));
         }
 
         let mut body = Vec::with_capacity(response.content_length().unwrap_or(0) as usize);
@@ -401,23 +467,28 @@ async fn download_with_retry(url: &str) -> Result<Vec<u8>, String> {
                     body.extend_from_slice(&chunk);
                 }
                 Ok(_) => {
-                    failed = Some(format!("image exceeds {MAX_RESPONSE_BYTES} byte limit"));
+                    failed = Some(FetchError::client(format!(
+                        "image exceeds {MAX_RESPONSE_BYTES} byte limit"
+                    )));
                     break;
                 }
                 Err(error) => {
-                    failed = Some(error.without_url().to_string());
+                    failed = Some(FetchError::transient(error.without_url().to_string()));
                     break;
                 }
             }
         }
         if let Some(error) = failed {
+            if error.kind == FetchFailureKind::ClientError {
+                return Err(error);
+            }
             last_error = error;
             continue;
         }
         if !body.is_empty() {
             return Ok(body);
         }
-        last_error = "empty image response".to_owned();
+        last_error = FetchError::transient("empty image response".to_owned());
     }
 
     Err(last_error)
@@ -814,5 +885,18 @@ mod tests {
 
         assert_eq!(logged, "https://example.com/<redacted>");
         assert!(!logged.contains("secret") && !logged.contains("private"));
+    }
+
+    #[test]
+    fn negative_cache_backoff_separates_404_client_and_transient_errors() {
+        use super::{FetchFailureKind, failure_backoff_seconds};
+        assert_eq!(failure_backoff_seconds(FetchFailureKind::NotFound, 1), 1800);
+        assert_eq!(
+            failure_backoff_seconds(FetchFailureKind::ClientError, 1),
+            300
+        );
+        assert_eq!(failure_backoff_seconds(FetchFailureKind::Transient, 1), 2);
+        assert_eq!(failure_backoff_seconds(FetchFailureKind::Transient, 4), 16);
+        assert_eq!(failure_backoff_seconds(FetchFailureKind::Transient, 9), 64);
     }
 }
