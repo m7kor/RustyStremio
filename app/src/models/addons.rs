@@ -271,9 +271,15 @@ pub fn setup(
             tokio::spawn(async move {
                 match Url::parse(&manifest_url) {
                     Ok(url) => {
-                        let request = http::Request::get(url.as_str())
-                            .body(())
-                            .expect("request builder failed");
+                        let Ok(request) = http::Request::get(url.as_str()).body(()) else {
+                            let ui_weak = ui_weak.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = ui_weak.upgrade() {
+                                    ui.set_loading(false);
+                                }
+                            });
+                            return;
+                        };
                         match DesktopEnv::fetch::<(), stremio_core::types::addon::Manifest>(request)
                             .await
                         {

@@ -154,39 +154,72 @@ fn project_subtitle_style_to_ui(ui: &MainWindow, style: &crate::subtitle_sync::S
     ui.set_player_subtitle_override_ass(clean.override_ass);
 }
 
+fn active_external_subtitle_url(state: &PlaybackState, session: &SessionState) -> Option<String> {
+    let active_url = state
+        .active_subtitle_track
+        .as_deref()
+        .and_then(|active_id| {
+            state
+                .subtitle_tracks
+                .iter()
+                .find(|track| track.id == active_id && track.external)
+                .and_then(|track| track.source_url.as_deref())
+                .filter(|url| !url.trim().is_empty())
+                .map(ToOwned::to_owned)
+        });
+    active_url.or_else(|| {
+        let active_origin = core_env::embedded_server_origin();
+        session
+            .subtitle_catalog
+            .first()
+            .map(|sub| rewrite_loopback_subtitle_url(&sub.url, active_origin))
+    })
+}
+
+fn select_subtitle_sync_pair(
+    state: &PlaybackState,
+    session: &SessionState,
+) -> Option<(String, String)> {
+    let active_origin = core_env::embedded_server_origin();
+    let target = active_external_subtitle_url(state, session)?;
+    let reference = session
+        .subtitle_catalog
+        .iter()
+        .filter(|sub| sub.origin == STREAM_SUBTITLE_ORIGIN)
+        .chain(
+            session
+                .subtitle_catalog
+                .iter()
+                .filter(|sub| sub.origin != STREAM_SUBTITLE_ORIGIN),
+        )
+        .map(|sub| rewrite_loopback_subtitle_url(&sub.url, active_origin))
+        .find(|url| url != &target)?;
+    Some((target, reference))
+}
+
 fn schedule_subtitle_auto_sync(
     session: Arc<Mutex<SessionState>>,
+    state_slot: SharedPlaybackState,
     controller: PlaybackController,
     core: Arc<Runtime<DesktopEnv, AppModel>>,
     weak: slint::Weak<MainWindow>,
     force_once: bool,
 ) {
+    let state_snapshot = read_state(&state_slot).clone();
     let (generation, recheck, target_and_ref) = {
         let mut guard = lock_session(&session);
         if let Some(task) = guard.subtitle_sync_task.take() {
             task.abort();
         }
-        let target = guard.loaded_subtitle_urls.iter().next().cloned();
-        let reference = guard
-            .loaded_subtitle_urls
-            .iter()
-            .nth(1)
-            .cloned()
-            .or_else(|| {
-                guard
-                    .subtitle_catalog
-                    .iter()
-                    .find(|sub| target.as_deref() != Some(sub.url.as_str()))
-                    .map(|sub| sub.url.clone())
-            });
+        let pair = select_subtitle_sync_pair(&state_snapshot, &guard);
         (
             guard.playback_generation,
             guard.subtitle_sync.recheck_every_3m,
-            (target, reference),
+            pair,
         )
     };
 
-    let (Some(target_url), Some(reference_url)) = target_and_ref else {
+    let Some((target_url, reference_url)) = target_and_ref else {
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.set_player_subtitle_sync_status("No reference track available".into());
@@ -521,6 +554,55 @@ mod tests {
         assert_eq!(
             super::rewrite_loopback_subtitle_url(remote, Some("http://127.0.0.1:54321")),
             remote
+        );
+    }
+
+    #[test]
+    fn active_subtitle_selection_is_deterministic_and_prefers_stream_reference() {
+        let mut session = SessionState::default();
+        session.subtitle_catalog.push(ExternalSubtitle {
+            url: "https://addon.example/one.srt".to_owned(),
+            title: None,
+            language: Some("ara".to_owned()),
+            origin: "SubDL".to_owned(),
+        });
+        session.subtitle_catalog.push(ExternalSubtitle {
+            url: "https://stream.example/ref.srt".to_owned(),
+            title: None,
+            language: Some("eng".to_owned()),
+            origin: super::STREAM_SUBTITLE_ORIGIN.to_owned(),
+        });
+        session.subtitle_catalog.push(ExternalSubtitle {
+            url: "https://addon.example/two.srt".to_owned(),
+            title: None,
+            language: Some("ara".to_owned()),
+            origin: "OpenSubtitles".to_owned(),
+        });
+
+        let state = PlaybackState {
+            active_subtitle_track: Some("3".to_owned()),
+            subtitle_tracks: std::sync::Arc::from([playback_mpv::SubtitleTrack {
+                id: "3".to_owned(),
+                title: None,
+                language: Some("ara".to_owned()),
+                codec: None,
+                selected: true,
+                external: true,
+                source_url: Some("https://addon.example/two.srt".to_owned()),
+            }]),
+            ..PlaybackState::default()
+        };
+
+        assert_eq!(
+            super::active_external_subtitle_url(&state, &session).as_deref(),
+            Some("https://addon.example/two.srt")
+        );
+        assert_eq!(
+            super::select_subtitle_sync_pair(&state, &session),
+            Some((
+                "https://addon.example/two.srt".to_owned(),
+                "https://stream.example/ref.srt".to_owned()
+            ))
         );
     }
 }
@@ -1818,11 +1900,9 @@ impl NativePlaybackBridge {
     }
 
     pub fn current_external_subtitle(&self) -> Option<String> {
-        lock_session(&self.session)
-            .loaded_subtitle_urls
-            .iter()
-            .next()
-            .cloned()
+        let state = read_state(&self.state).clone();
+        let session = lock_session(&self.session);
+        active_external_subtitle_url(&state, &session)
     }
 
     pub(crate) fn load_dropped_subtitle(
@@ -2718,6 +2798,7 @@ impl NativePlaybackBridge {
         ui.on_player_toggle_subtitle_auto_sync({
             let controller = self.controller.clone();
             let session = self.session.clone();
+            let state = self.state.clone();
             let core = core.clone();
             let weak = ui.as_weak();
             move |enabled| {
@@ -2738,6 +2819,7 @@ impl NativePlaybackBridge {
                 if enabled {
                     schedule_subtitle_auto_sync(
                         session.clone(),
+                        state.clone(),
                         controller.clone(),
                         core.clone(),
                         weak.clone(),
@@ -2752,6 +2834,7 @@ impl NativePlaybackBridge {
         ui.on_player_toggle_subtitle_sync_recheck({
             let controller = self.controller.clone();
             let session = self.session.clone();
+            let state = self.state.clone();
             let core = core.clone();
             let weak = ui.as_weak();
             move |enabled| {
@@ -2764,6 +2847,7 @@ impl NativePlaybackBridge {
                 if auto_active {
                     schedule_subtitle_auto_sync(
                         session.clone(),
+                        state.clone(),
                         controller.clone(),
                         core.clone(),
                         weak.clone(),
@@ -2776,6 +2860,7 @@ impl NativePlaybackBridge {
         ui.on_player_run_subtitle_sync_now({
             let controller = self.controller.clone();
             let session = self.session.clone();
+            let state = self.state.clone();
             let core = core.clone();
             let weak = ui.as_weak();
             move || {
@@ -2785,6 +2870,7 @@ impl NativePlaybackBridge {
                 }
                 schedule_subtitle_auto_sync(
                     session.clone(),
+                    state.clone(),
                     controller.clone(),
                     core.clone(),
                     weak.clone(),
@@ -3114,12 +3200,13 @@ impl NativePlaybackBridge {
 
         ui.on_player_download_subs({
             let session = self.session.clone();
+            let state = self.state.clone();
             move || {
-                let subtitle_url = lock_session(&session)
-                    .loaded_subtitle_urls
-                    .iter()
-                    .next()
-                    .cloned();
+                let snapshot = read_state(&state).clone();
+                let subtitle_url = {
+                    let guard = lock_session(&session);
+                    active_external_subtitle_url(&snapshot, &guard)
+                };
                 let Some(subtitle_url) = subtitle_url else {
                     tracing::warn!("no downloadable external subtitle is loaded");
                     return;
@@ -3134,6 +3221,7 @@ impl NativePlaybackBridge {
             let core = core.clone();
             let weak = ui.as_weak();
             let session = self.session.clone();
+            let state = self.state.clone();
             let controller = self.controller.clone();
             move || {
                 let preferred_player = core
@@ -3146,12 +3234,13 @@ impl NativePlaybackBridge {
                     show_player_error(&weak, reason.to_owned());
                     return;
                 }
+                let snapshot = read_state(&state).clone();
                 let (url, start_secs, sub_url) = {
                     let guard = lock_session(&session);
                     (
                         guard.url.clone(),
                         guard.last_time as f64,
-                        guard.loaded_subtitle_urls.iter().next().cloned(),
+                        active_external_subtitle_url(&snapshot, &guard),
                     )
                 };
                 let Some(url) = url else {
@@ -4133,6 +4222,7 @@ fn handle_event(
                 if auto_sync {
                     schedule_subtitle_auto_sync(
                         session.clone(),
+                        state_slot.clone(),
                         controller.clone(),
                         core.clone(),
                         ui.clone(),

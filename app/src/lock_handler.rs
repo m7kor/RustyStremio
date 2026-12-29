@@ -214,9 +214,14 @@ fn find_database_lock_owners(database_path: &Path) -> Vec<LockingProcess> {
 
 fn force_terminate_process(pid: u32) -> bool {
     #[cfg(windows)]
-    let status = Command::new("taskkill")
-        .args(["/F", "/PID", &pid.to_string()])
-        .status();
+    let status = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+    };
 
     #[cfg(not(windows))]
     let status = Command::new("kill")
