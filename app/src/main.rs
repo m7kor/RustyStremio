@@ -377,7 +377,8 @@ async fn finish_startup(
     let local_profiles = profiles::list_profiles()
         .await
         .context("could not load local profiles")?;
-    let active_profile_id = select_startup_profile(&ui, local_profiles.clone(), active_profile_id).await?;
+    let active_profile_id =
+        select_startup_profile(&ui, local_profiles.clone(), active_profile_id).await?;
     if let Some(active) = local_profiles.iter().find(|p| p.id == active_profile_id) {
         profiles::set_cached_active_role(active.role);
     }
@@ -753,11 +754,8 @@ async fn finish_startup(
     }
     ui.set_loading(false);
     callbacks::trigger_initial_load(&runtime);
-    let external_link_confirm = deep_link::install_external_link_confirmation(
-        &ui,
-        runtime.clone(),
-        navigation.clone(),
-    );
+    let external_link_confirm =
+        deep_link::install_external_link_confirmation(&ui, runtime.clone(), navigation.clone());
     let command_task = deep_link::start_command_receiver(
         commands,
         ui.as_weak(),
@@ -766,13 +764,7 @@ async fn finish_startup(
         external_link_confirm.clone(),
     );
     if let Some(command) = initial_command {
-        deep_link::handle_external(
-            command,
-            &ui,
-            &runtime,
-            &navigation,
-            &external_link_confirm,
-        );
+        deep_link::handle_external(command, &ui, &runtime, &navigation, &external_link_confirm);
     }
     tracing::info!("background application startup completed");
     Ok(AppSession {

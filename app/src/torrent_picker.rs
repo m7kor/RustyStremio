@@ -1179,21 +1179,20 @@ fn begin_session(
         if let Some(prev) = state.cancel.take() {
             prev.cancel();
         }
-        let prev_cleanup = if !state.player_playlist_active
-            && should_remove_on_cancel(state.existed_before)
-        {
-            match (state.server_url.take(), state.info_hash_hex.take()) {
-                (Some(prev_server), Some(prev_hash))
-                    if info_hash_hex.is_empty()
-                        || !prev_hash.eq_ignore_ascii_case(info_hash_hex) =>
-                {
-                    Some((prev_server, prev_hash))
+        let prev_cleanup =
+            if !state.player_playlist_active && should_remove_on_cancel(state.existed_before) {
+                match (state.server_url.take(), state.info_hash_hex.take()) {
+                    (Some(prev_server), Some(prev_hash))
+                        if info_hash_hex.is_empty()
+                            || !prev_hash.eq_ignore_ascii_case(info_hash_hex) =>
+                    {
+                        Some((prev_server, prev_hash))
+                    }
+                    _ => None,
                 }
-                _ => None,
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
         let next_gen = state.generation.wrapping_add(1);
         *state = TorrentPageSession {
             generation: next_gen,
@@ -2011,17 +2010,16 @@ mod tests {
         assert_eq!(extract_magnet_from_text("مرحبا"), None);
         assert_eq!(extract_magnet_from_text("مسلسل الاختيار"), None);
         assert_eq!(
-            extract_magnet_from_text("MAGNET:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"),
+            extract_magnet_from_text(
+                "MAGNET:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+            ),
             Some("MAGNET:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned())
         );
         assert_eq!(
             clean_torrent_title("فيلم تجريبي.mkv"),
             ("فيلم تجريبي".to_owned(), None)
         );
-        assert_eq!(
-            clean_torrent_title("أب.mkv"),
-            ("أب".to_owned(), None)
-        );
+        assert_eq!(clean_torrent_title("أب.mkv"), ("أب".to_owned(), None));
     }
 
     #[test]

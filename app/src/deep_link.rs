@@ -227,7 +227,6 @@ fn dispatch_deep_link(
     runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
     navigation: &NavigationController,
 ) {
-
     match deep_link {
         DeepLink::Activate => show_window(ui),
         DeepLink::Tab(tab) => {
