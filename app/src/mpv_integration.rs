@@ -921,6 +921,14 @@ fn send_external_subtitles(
             "capped external addon subtitles for this playback burst"
         );
     }
+    if !subtitles.is_empty() {
+        tracing::info!(
+            count = subtitles.len(),
+            capped,
+            preferred_lang = ?preferred_lang,
+            "sending external addon subtitles to MPV"
+        );
+    }
     // Recorded here rather than at the call sites: subtitles reach MPV both
     // from `sync_player` and from the file-loaded handler, and only tracks whose
     // origin was registered can show their add-on name in the menu.
@@ -5155,6 +5163,11 @@ fn apply_state_to_ui(
     let subtitle_tracks_changed =
         previous.is_none_or(|previous| previous.subtitle_tracks != state.subtitle_tracks);
     if subtitle_tracks_changed {
+        tracing::info!(
+            subtitle_track_count = state.subtitle_tracks.len(),
+            active_subtitle_track = ?state.active_subtitle_track,
+            "projected MPV subtitle tracks to UI"
+        );
         let subtitle_labels = state
             .subtitle_tracks
             .iter()

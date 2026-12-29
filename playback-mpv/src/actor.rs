@@ -2003,7 +2003,13 @@ fn drain_events(
                             request_id: event.reply_userdata - ADD_SUBTITLE_TRACKED_REPLY_BASE,
                             message: error,
                         });
-                    } else if !is_addon {
+                    } else if is_addon {
+                        tracing::warn!(
+                            reply_id = event.reply_userdata,
+                            %error,
+                            "addon subtitle sub-add command failed"
+                        );
+                    } else {
                         sink(PlaybackEvent::Warning(error));
                     }
                 }
