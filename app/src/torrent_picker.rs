@@ -622,10 +622,48 @@ fn decode_info_hash(hex_str: &str) -> Option<[u8; 20]> {
     }
 }
 
+fn with_server_auth(req: reqwest::RequestBuilder, url: &str) -> reqwest::RequestBuilder {
+    if let Some(token) = core_env::embedded_server_token_for(url) {
+        req.header("x-stremio-token", token)
+    } else {
+        req
+    }
+}
+
+fn format_create_http_error(status: reqwest::StatusCode, body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        format!("Streaming server rejected request (HTTP {status})")
+    } else {
+        let snippet: String = trimmed.chars().take(240).collect();
+        format!("Streaming server rejected request (HTTP {status}): {snippet}")
+    }
+}
+
 async fn remove_torrent(server_url: String, info_hash_hex: String) {
     let remove_url = format!("{server_url}/{info_hash_hex}/remove");
-    let _ = http_client().get(&remove_url).send().await;
-    tracing::info!(info_hash = %info_hash_hex, "removed torrent from streaming server");
+    match with_server_auth(http_client().get(&remove_url), &remove_url)
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            tracing::info!(info_hash = %info_hash_hex, "removed torrent from streaming server");
+        }
+        Ok(resp) => {
+            tracing::warn!(
+                info_hash = %info_hash_hex,
+                status = %resp.status(),
+                "streaming server rejected torrent removal"
+            );
+        }
+        Err(error) => {
+            tracing::warn!(
+                info_hash = %info_hash_hex,
+                %error,
+                "failed to reach streaming server for torrent removal"
+            );
+        }
+    }
 }
 
 async fn remove_torrent_if_new(
@@ -1319,7 +1357,7 @@ pub fn open_magnet(
         let create_url = format!("{server_url}/create");
         let create_resp = tokio::select! {
             _ = cancel.cancelled() => return,
-            resp = client.post(&create_url).json(&create_body).send() => resp,
+            resp = with_server_auth(client.post(&create_url), &create_url).json(&create_body).send() => resp,
         };
         let stats = match parse_create_response(create_resp, &ui_weak, generation).await {
             Some(stats) => stats,
@@ -1361,8 +1399,8 @@ pub fn open_torrent_file(
     let navigation = navigation.clone();
     tokio::spawn(async move {
         let client = http_client();
-        let existing_list = client
-            .get(format!("{server_url}/list"))
+        let list_url = format!("{server_url}/list");
+        let existing_list = with_server_auth(client.get(&list_url), &list_url)
             .send()
             .await
             .ok()
@@ -1378,7 +1416,7 @@ pub fn open_torrent_file(
         let create_url = format!("{server_url}/create");
         let create_resp = tokio::select! {
             _ = cancel.cancelled() => return,
-            resp = client.post(&create_url).json(&create_body).send() => resp,
+            resp = with_server_auth(client.post(&create_url), &create_url).json(&create_body).send() => resp,
         };
         let stats = match parse_create_response(create_resp, &ui_weak, generation).await {
             Some(stats) => stats,
@@ -1463,8 +1501,7 @@ async fn check_exists(
     info_hash_hex: &str,
 ) -> Option<bool> {
     let list_url = format!("{server_url}/list");
-    let resp = client
-        .get(&list_url)
+    let resp = with_server_auth(client.get(&list_url), &list_url)
         .send()
         .await
         .ok()
@@ -1481,17 +1518,25 @@ async fn parse_create_response(
     generation: u64,
 ) -> Option<EngineStatsResponse> {
     let stats = match resp {
-        Ok(resp) => match resp.json::<EngineStatsResponse>().await {
-            Ok(stats) => stats,
-            Err(error) => {
-                show_error(
-                    ui_weak,
-                    generation,
-                    format!("Could not parse torrent response: {error}"),
-                );
+        Ok(resp) => {
+            let status = resp.status();
+            if !status.is_success() {
+                let body = resp.text().await.unwrap_or_default();
+                show_error(ui_weak, generation, format_create_http_error(status, &body));
                 return None;
             }
-        },
+            match resp.json::<EngineStatsResponse>().await {
+                Ok(stats) => stats,
+                Err(error) => {
+                    show_error(
+                        ui_weak,
+                        generation,
+                        format!("Could not parse torrent response: {error}"),
+                    );
+                    return None;
+                }
+            }
+        }
         Err(error) => {
             show_error(
                 ui_weak,
@@ -1549,7 +1594,7 @@ async fn await_and_populate(
         }
         let polled = tokio::select! {
             _ = cancel.cancelled() => return,
-            resp = client.get(&stats_url).send() => resp,
+            resp = with_server_auth(client.get(&stats_url), &stats_url).send() => resp,
         };
         if let Ok(resp) = polled
             && let Ok(next_stats) = resp.json::<EngineStatsResponse>().await
@@ -1808,7 +1853,10 @@ async fn await_and_populate(
         if lock_state().generation != generation {
             return;
         }
-        let Ok(resp) = client.get(&stats_url).send().await else {
+        let Ok(resp) = with_server_auth(client.get(&stats_url), &stats_url)
+            .send()
+            .await
+        else {
             continue;
         };
         let Ok(next_stats) = resp.json::<EngineStatsResponse>().await else {
@@ -2116,6 +2164,16 @@ mod tests {
         };
         assert!(update_entries_progress(&mut entries, &changed));
         assert!((entries[0].progress - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn format_create_http_error_surfaces_status_and_body_snippet() {
+        use super::format_create_http_error;
+        let msg = format_create_http_error(reqwest::StatusCode::FORBIDDEN, "Missing auth token");
+        assert!(msg.contains("403"));
+        assert!(msg.contains("Missing auth token"));
+        let empty = format_create_http_error(reqwest::StatusCode::UNAUTHORIZED, "   ");
+        assert!(empty.contains("401"));
     }
 
     #[test]

@@ -115,7 +115,7 @@ pub fn set_embedded_server_auth(base_url: &str, token: String) {
     }
 }
 
-fn embedded_server_token_for(url_str: &str) -> Option<&'static str> {
+pub fn embedded_server_token_for(url_str: &str) -> Option<&'static str> {
     let (expected_origin, token) = EMBEDDED_SERVER_AUTH.get()?;
     let parsed = url::Url::parse(url_str).ok()?;
     (parsed.origin().ascii_serialization() == *expected_origin).then_some(token.as_str())
