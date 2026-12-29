@@ -40,22 +40,6 @@ pub(crate) fn open_safe_http_url(raw: &str) -> Result<(), String> {
     open::that(trimmed).map_err(|error| error.to_string())
 }
 
-#[cfg(test)]
-mod safe_url_tests {
-    use super::is_safe_http_url;
-
-    #[test]
-    fn allows_only_http_and_https_external_urls() {
-        assert!(is_safe_http_url("https://example.com/watch"));
-        assert!(is_safe_http_url("http://127.0.0.1:11470/abc/0"));
-        assert!(!is_safe_http_url("file:///C:/Windows/System32/calc.exe"));
-        assert!(!is_safe_http_url("file://localhost/etc/passwd"));
-        assert!(!is_safe_http_url("javascript:alert(1)"));
-        assert!(!is_safe_http_url("cmd://run"));
-        assert!(!is_safe_http_url("not-a-url"));
-    }
-}
-
 pub fn setup_ui_callbacks(
     ui: &MainWindow,
     runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
@@ -571,4 +555,20 @@ pub fn trigger_initial_load(runtime: &Arc<Runtime<DesktopEnv, AppModel>>) {
             )),
         });
     });
+}
+
+#[cfg(test)]
+mod safe_url_tests {
+    use super::is_safe_http_url;
+
+    #[test]
+    fn allows_only_http_and_https_external_urls() {
+        assert!(is_safe_http_url("https://example.com/watch"));
+        assert!(is_safe_http_url("http://127.0.0.1:11470/abc/0"));
+        assert!(!is_safe_http_url("file:///C:/Windows/System32/calc.exe"));
+        assert!(!is_safe_http_url("file://localhost/etc/passwd"));
+        assert!(!is_safe_http_url("javascript:alert(1)"));
+        assert!(!is_safe_http_url("cmd://run"));
+        assert!(!is_safe_http_url("not-a-url"));
+    }
 }
