@@ -23,6 +23,39 @@ use stremio_core::{
     },
 };
 
+/// Returns `true` only for valid `http://` or `https://` URLs.
+pub(crate) fn is_safe_http_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https")
+}
+
+/// Opens an external URL in the OS handler only if its scheme is `http`/`https`.
+pub(crate) fn open_safe_http_url(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if !is_safe_http_url(trimmed) {
+        return Err(format!("refused unsafe external URL scheme: {trimmed}"));
+    }
+    open::that(trimmed).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod safe_url_tests {
+    use super::is_safe_http_url;
+
+    #[test]
+    fn allows_only_http_and_https_external_urls() {
+        assert!(is_safe_http_url("https://example.com/watch"));
+        assert!(is_safe_http_url("http://127.0.0.1:11470/abc/0"));
+        assert!(!is_safe_http_url("file:///C:/Windows/System32/calc.exe"));
+        assert!(!is_safe_http_url("file://localhost/etc/passwd"));
+        assert!(!is_safe_http_url("javascript:alert(1)"));
+        assert!(!is_safe_http_url("cmd://run"));
+        assert!(!is_safe_http_url("not-a-url"));
+    }
+}
+
 pub fn setup_ui_callbacks(
     ui: &MainWindow,
     runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
@@ -396,7 +429,7 @@ pub fn setup_ui_callbacks(
 
     ui.on_open_external_url(|url| {
         let url = url.to_string();
-        if let Err(error) = open::that(&url) {
+        if let Err(error) = open_safe_http_url(&url) {
             tracing::error!(%error, %url, "failed to open external url");
         }
     });

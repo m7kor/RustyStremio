@@ -37,7 +37,7 @@ pub fn setup(ui: &MainWindow, runtime: &Arc<Runtime<DesktopEnv, AppModel>>) {
                 ui.invoke_tab_changed(3);
                 ui.invoke_open_addon_details(url);
             } else if !url.is_empty()
-                && let Err(error) = open::that(url.as_str())
+                && let Err(error) = crate::callbacks::open_safe_http_url(url.as_str())
             {
                 tracing::warn!(%error, %url, "failed to open event URL");
             }

@@ -446,12 +446,19 @@ async fn finish_startup(
         navigation.dispatch_and_project(&ui, NavigationIntent::SelectTab(active_tab));
     }
 
+    let server_auth_token = {
+        use rand::RngExt;
+        let mut bytes = [0u8; 32];
+        rand::rng().fill(&mut bytes);
+        hex::encode(bytes)
+    };
     let server_cfg = stream_server::ServerConfig {
         http_addr: std::net::SocketAddr::from(([127, 0, 0, 1], config.torrent_port)),
         config_dir: Some(paths::get().streaming_server().to_path_buf()),
         cache_dir: Some(paths::get().streaming_server_cache().to_path_buf()),
         print_startup: true,
         init_logging: false,
+        auth_token: Some(server_auth_token),
         ..stream_server::ServerConfig::embedded()
     };
     tracing::info!("launching stream-server engine");

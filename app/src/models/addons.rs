@@ -504,13 +504,17 @@ pub fn setup(
             tracing::warn!("refused invalid addon configuration URL");
             return;
         };
-        if configuration_url.scheme() != "https"
-            && configuration_url.host_str() != Some("localhost")
-        {
+        let is_https = configuration_url.scheme() == "https";
+        let is_local_http = configuration_url.scheme() == "http"
+            && matches!(
+                configuration_url.host_str(),
+                Some("localhost" | "127.0.0.1")
+            );
+        if !is_https && !is_local_http {
             tracing::warn!("refused untrusted addon configuration URL");
             return;
         }
-        if let Err(error) = open::that(configuration_url.as_str()) {
+        if let Err(error) = crate::callbacks::open_safe_http_url(configuration_url.as_str()) {
             tracing::error!(%error, "failed to open addon configuration");
         }
     });
@@ -537,7 +541,7 @@ pub fn setup(
         share_url
             .query_pairs_mut()
             .append_pair("url", transport_url.as_str());
-        if let Err(error) = open::that(share_url.as_str()) {
+        if let Err(error) = crate::callbacks::open_safe_http_url(share_url.as_str()) {
             tracing::warn!(%error, %platform, "failed to open addon share URL");
         }
     });

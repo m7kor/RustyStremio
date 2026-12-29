@@ -522,7 +522,7 @@ pub fn setup(
             return;
         };
         url.query_pairs_mut().append_pair("url", share_url.as_str());
-        if let Err(error) = open::that(url.as_str()) {
+        if let Err(error) = crate::callbacks::open_safe_http_url(url.as_str()) {
             tracing::warn!(%error, %platform, "failed to open details share URL");
         }
     });

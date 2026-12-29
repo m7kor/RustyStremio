@@ -590,7 +590,7 @@ dependencies = [
 [[package]]
 name = "async-rar"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=ac79fd8f0ab38194b17ea6ca2a5541903f13e40b#ac79fd8f0ab38194b17ea6ca2a5541903f13e40b"
+source = "git+https://github.com/m7kor/stream-server.git?rev=69defd9029a0788bb386081a8a2ce0ada3faa6eb#69defd9029a0788bb386081a8a2ce0ada3faa6eb"
 dependencies = [
  "autocxx",
  "autocxx-build",
@@ -615,7 +615,7 @@ dependencies = [
 [[package]]
 name = "async-sevenz"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=ac79fd8f0ab38194b17ea6ca2a5541903f13e40b#ac79fd8f0ab38194b17ea6ca2a5541903f13e40b"
+source = "git+https://github.com/m7kor/stream-server.git?rev=69defd9029a0788bb386081a8a2ce0ada3faa6eb#69defd9029a0788bb386081a8a2ce0ada3faa6eb"
 dependencies = [
  "autocxx",
  "autocxx-build",
@@ -921,9 +921,9 @@ dependencies = [
 
 [[package]]
 name = "aws-lc-rs"
-version = "1.17.3"
+version = "1.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00bdb5da18dac48ca2cc7cd4a98e533e8635a58e2361d13a1a4ee3888e0d72f1"
+checksum = "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
 dependencies = [
  "aws-lc-sys",
  "zeroize",
@@ -931,14 +931,13 @@ dependencies = [
 
 [[package]]
 name = "aws-lc-sys"
-version = "0.43.0"
+version = "0.48.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43103168cc76fe62678a375e722fc9cb3a0146159ac5828bc4f0dfd755c2224c"
+checksum = "82ec955e13eec806cd038e664fd67b891ed5df90d973b525ce6b61464f0e2563"
 dependencies = [
  "cc",
  "cmake",
  "dunce",
- "fs_extra",
  "pkg-config",
 ]
 
@@ -2878,7 +2877,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 [[package]]
 name = "enginefs"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=ac79fd8f0ab38194b17ea6ca2a5541903f13e40b#ac79fd8f0ab38194b17ea6ca2a5541903f13e40b"
+source = "git+https://github.com/m7kor/stream-server.git?rev=69defd9029a0788bb386081a8a2ce0ada3faa6eb#69defd9029a0788bb386081a8a2ce0ada3faa6eb"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3399,12 +3398,6 @@ dependencies = [
  "autocfg",
  "tokio",
 ]
-
-[[package]]
-name = "fs_extra"
-version = "1.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
 name = "fsevent-sys"
@@ -5572,7 +5565,7 @@ dependencies = [
 [[package]]
 name = "libtorrent-sys"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=ac79fd8f0ab38194b17ea6ca2a5541903f13e40b#ac79fd8f0ab38194b17ea6ca2a5541903f13e40b"
+source = "git+https://github.com/m7kor/stream-server.git?rev=69defd9029a0788bb386081a8a2ce0ada3faa6eb#69defd9029a0788bb386081a8a2ce0ada3faa6eb"
 dependencies = [
  "cxx",
  "cxx-build",
@@ -8702,9 +8695,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.43"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0283386ce02abc0151e1761d08802dfe86c173b0b494af5cbc086574e453da06"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
  "log",
@@ -8767,9 +8760,9 @@ checksum = "f87165f0995f63a9fbeea62b64d10b4d9d8e78ec6d7d51fb2125fda7bb36788f"
 
 [[package]]
 name = "rustls-webpki"
-version = "0.103.13"
+version = "0.103.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61c429a8649f110dddef65e2a5ad240f747e85f7758a6bccc7e5777bd33f756e"
+checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
 dependencies = [
  "aws-lc-rs",
  "ring",
@@ -9001,9 +8994,9 @@ dependencies = [
 
 [[package]]
 name = "serde_bencode"
-version = "0.2.4"
+version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a70dfc7b7438b99896e7f8992363ab8e2c4ba26aa5ec675d32d1c3c2c33d413e"
+checksum = "b10865519581b717f198a89998b9aa53fc1d9834f50facb4f327bb5947deba29"
 dependencies = [
  "serde",
  "serde_bytes",
@@ -9149,7 +9142,7 @@ dependencies = [
 [[package]]
 name = "server"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=ac79fd8f0ab38194b17ea6ca2a5541903f13e40b#ac79fd8f0ab38194b17ea6ca2a5541903f13e40b"
+source = "git+https://github.com/m7kor/stream-server.git?rev=69defd9029a0788bb386081a8a2ce0ada3faa6eb#69defd9029a0788bb386081a8a2ce0ada3faa6eb"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -9235,7 +9228,7 @@ dependencies = [
 [[package]]
 name = "settings-gui"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=ac79fd8f0ab38194b17ea6ca2a5541903f13e40b#ac79fd8f0ab38194b17ea6ca2a5541903f13e40b"
+source = "git+https://github.com/m7kor/stream-server.git?rev=69defd9029a0788bb386081a8a2ce0ada3faa6eb#69defd9029a0788bb386081a8a2ce0ada3faa6eb"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -11228,7 +11221,7 @@ version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8464ec13c3691491391d9fce00f6416c9a48e46972f72d7865688be2080192c9"
 dependencies = [
- "rand 0.9.5",
+ "rand 0.10.5",
 ]
 
 [[package]]

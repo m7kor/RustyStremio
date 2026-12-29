@@ -1857,6 +1857,29 @@ impl NativePlaybackBridge {
         self.select_episode_season(player, streams, season, ui);
     }
 
+    fn parental_block_message(player: &Player) -> Option<&'static str> {
+        let active_role = crate::profiles::cached_active_role();
+        if active_role != crate::profiles::ProfileRole::Kids {
+            return None;
+        }
+        let content_rating = player
+            .meta_item
+            .as_ref()
+            .and_then(|resource| resource.content.as_ref().and_then(Loadable::ready))
+            .and_then(|meta| {
+                meta.preview.links.iter().find_map(|link| {
+                    let cat = link.category.to_ascii_lowercase();
+                    (cat == "certification" || cat == "rating" || cat == "content_rating")
+                        .then_some(link.name.as_str())
+                })
+            });
+        (crate::profiles::parental_decision(active_role, content_rating)
+            == crate::profiles::ParentalDecision::RequireOwnerPin)
+            .then_some(
+                "Parental control: this title requires an Owner profile or verified family rating.",
+            )
+    }
+
     #[tracing::instrument(skip_all)]
     #[cfg_attr(feature = "profiling", hotpath::measure)]
     pub fn sync_player(
@@ -1901,28 +1924,16 @@ impl NativePlaybackBridge {
             return;
         };
 
-        let active_role = crate::profiles::cached_active_role();
-        if active_role == crate::profiles::ProfileRole::Kids {
-            let content_rating = player
-                .meta_item
-                .as_ref()
-                .and_then(|resource| resource.content.as_ref().and_then(Loadable::ready))
-                .and_then(|meta| {
-                    meta.preview.links.iter().find_map(|link| {
-                        let cat = link.category.to_ascii_lowercase();
-                        (cat == "certification" || cat == "rating" || cat == "content_rating")
-                            .then_some(link.name.as_str())
-                    })
-                });
-            if crate::profiles::parental_decision(active_role, content_rating)
-                == crate::profiles::ParentalDecision::RequireOwnerPin
-            {
-                show_player_error(
-                    ui,
-                    "Parental control: this title requires an Owner profile or verified family rating.".to_owned(),
-                );
-                return;
-            }
+        if !crate::callbacks::is_safe_http_url(&url) {
+            show_player_error(
+                ui,
+                "Refused stream URL with an unsupported scheme.".to_owned(),
+            );
+            return;
+        }
+        if let Some(reason) = Self::parental_block_message(player) {
+            show_player_error(ui, reason.to_owned());
+            return;
         }
 
         let resume_at = resume_time(player);
@@ -2577,21 +2588,29 @@ impl NativePlaybackBridge {
                     tracing::warn!("no downloadable external subtitle is loaded");
                     return;
                 };
-                if let Err(error) = open::that(&subtitle_url) {
+                if let Err(error) = crate::callbacks::open_safe_http_url(&subtitle_url) {
                     tracing::error!(%error, %subtitle_url, "failed to open subtitle URL");
                 }
             }
         });
 
         ui.on_player_open_external_player({
+            let core = core.clone();
+            let weak = ui.as_weak();
             let session = self.session.clone();
             move || {
+                if let Ok(model) = core.model()
+                    && let Some(reason) = Self::parental_block_message(&model.player)
+                {
+                    show_player_error(&weak, reason.to_owned());
+                    return;
+                }
                 let url = lock_session(&session).url.clone();
                 let Some(url) = url else {
                     tracing::warn!("cannot open an external player before a stream is loaded");
                     return;
                 };
-                if let Err(error) = open::that(&url) {
+                if let Err(error) = crate::callbacks::open_safe_http_url(&url) {
                     tracing::error!(%error, %url, "failed to open stream in an external player");
                 }
             }
@@ -2632,14 +2651,22 @@ impl NativePlaybackBridge {
         });
 
         ui.on_player_download_video({
+            let core = core.clone();
+            let weak = ui.as_weak();
             let session = self.session.clone();
             move || {
+                if let Ok(model) = core.model()
+                    && let Some(reason) = Self::parental_block_message(&model.player)
+                {
+                    show_player_error(&weak, reason.to_owned());
+                    return;
+                }
                 let url = lock_session(&session).url.clone();
                 let Some(url) = url else {
                     tracing::warn!("cannot download video before a stream is loaded");
                     return;
                 };
-                if let Err(error) = open::that(&url) {
+                if let Err(error) = crate::callbacks::open_safe_http_url(&url) {
                     tracing::error!(%error, %url, "failed to open video download URL");
                 }
             }

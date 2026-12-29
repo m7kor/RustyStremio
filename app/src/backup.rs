@@ -157,6 +157,10 @@ pub async fn restore(path: &Path, expected_checksum: &str) -> Result<RestorePrev
         .transaction()
         .await
         .map_err(|_| BackupError::Database)?;
+    // Backups redact `pin_hash` from plaintext `database.json` for safety.
+    // Preserve live PIN hashes across restore inside the same atomic
+    // transaction so restoring a backup never disables owner/profile locks.
+    let preserved_pin_hashes = load_existing_pin_hashes(&transaction).await?;
     for table in EXPORT_TABLES.iter().rev() {
         transaction
             .execute(&format!("DELETE FROM {table}"), ())
@@ -167,6 +171,7 @@ pub async fn restore(path: &Path, expected_checksum: &str) -> Result<RestorePrev
         let rows = payload.tables.remove(table).unwrap_or_default();
         restore_table(&transaction, table, rows).await?;
     }
+    restore_preserved_pin_hashes(&transaction, &preserved_pin_hashes).await?;
     transaction
         .commit()
         .await
@@ -280,6 +285,67 @@ fn redact_pin_hashes(payload: &mut DatabasePayload) {
         for row in rows {
             if let Some(cell) = row.get_mut(pin_idx) {
                 *cell = serde_json::Value::Null;
+            }
+        }
+    }
+}
+
+async fn load_existing_pin_hashes(
+    transaction: &turso::transaction::Transaction<'_>,
+) -> Result<BTreeMap<String, String>, BackupError> {
+    let mut cursor = transaction
+        .query(
+            "SELECT id, pin_hash FROM local_profiles WHERE pin_hash IS NOT NULL",
+            (),
+        )
+        .await
+        .map_err(|_| BackupError::Database)?;
+    let mut map = BTreeMap::new();
+    while let Some(row) = cursor.next().await.map_err(|_| BackupError::Database)? {
+        if let (Ok(id), Ok(pin_hash)) = (row.get::<String>(0), row.get::<String>(1)) {
+            map.insert(id, pin_hash);
+        }
+    }
+    Ok(map)
+}
+
+async fn restore_preserved_pin_hashes(
+    transaction: &turso::transaction::Transaction<'_>,
+    preserved: &BTreeMap<String, String>,
+) -> Result<(), BackupError> {
+    for (id, pin_hash) in preserved {
+        transaction
+            .execute(
+                "UPDATE local_profiles SET pin_hash = ? WHERE id = ? AND pin_hash IS NULL",
+                vec![
+                    turso::Value::Text(pin_hash.clone()),
+                    turso::Value::Text(id.clone()),
+                ],
+            )
+            .await
+            .map_err(|_| BackupError::Database)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn apply_preserved_pin_hashes(payload: &mut DatabasePayload, preserved: &BTreeMap<String, String>) {
+    let columns = table_columns("local_profiles");
+    let Some(id_idx) = columns.iter().position(|col| *col == "id") else {
+        return;
+    };
+    let Some(pin_idx) = columns.iter().position(|col| *col == "pin_hash") else {
+        return;
+    };
+    if let Some(rows) = payload.tables.get_mut("local_profiles") {
+        for row in rows {
+            let Some(id) = row.get(id_idx).and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if let (Some(existing_hash), Some(cell)) = (preserved.get(id), row.get_mut(pin_idx))
+                && cell.is_null()
+            {
+                *cell = serde_json::Value::String(existing_hash.clone());
             }
         }
     }
@@ -603,6 +669,17 @@ mod tests {
         assert_eq!(
             payload.tables["local_profiles"][0][1],
             serde_json::json!("Owner")
+        );
+
+        let mut preserved = BTreeMap::new();
+        preserved.insert(
+            "profile-1".to_owned(),
+            "$argon2id$v=19$m=19456,t=2,p=1$fakehash".to_owned(),
+        );
+        apply_preserved_pin_hashes(&mut payload, &preserved);
+        assert_eq!(
+            payload.tables["local_profiles"][0][4],
+            serde_json::json!("$argon2id$v=19$m=19456,t=2,p=1$fakehash")
         );
     }
 }
