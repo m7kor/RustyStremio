@@ -194,7 +194,7 @@ async fn run_migrations(conn: &mut Connection) -> anyhow::Result<()> {
         // `download_resume_metadata`). Keep those tables and the version row
         // untouched and proceed as long as every core table we read/write is
         // still present.
-        verify_required_core_tables(&conn, current_version).await?;
+        verify_required_core_tables(conn, current_version).await?;
         tracing::warn!(
             current_version,
             supported_version = LATEST_SCHEMA_VERSION,
