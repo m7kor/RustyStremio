@@ -94,7 +94,7 @@ impl MediaSession {
         // so cover preparation is dispatched through this handle instead.
         let runtime = tokio::runtime::Handle::try_current().ok();
 
-        std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("media-session".to_owned())
             .spawn(move || {
                 let mut worker = Worker::new(on_event, commands_clone, runtime);
@@ -105,7 +105,9 @@ impl MediaSession {
                 // which detaches SMTC and restores the execution state where it
                 // was set.
             })
-            .expect("spawn media-session thread");
+        {
+            tracing::warn!(%error, "failed to spawn media-session thread; OS media controls disabled");
+        }
 
         Self { commands }
     }
@@ -268,9 +270,11 @@ impl Worker {
         let Some(url) = cover_url else {
             return None;
         };
-        if let Some(local) = url.strip_prefix("file://") {
-            let clean = local.strip_prefix('/').unwrap_or(local);
-            return Some(path_to_file_url(std::path::Path::new(clean)));
+        if url.starts_with("file://") {
+            let local_path = url::Url::parse(url)
+                .ok()
+                .and_then(|parsed| parsed.to_file_path().ok())?;
+            return Some(path_to_file_url(&local_path));
         }
 
         let candidates: Vec<String> = std::iter::once(url.clone())
@@ -416,14 +420,15 @@ fn path_to_file_url(path: &std::path::Path) -> String {
         path.to_path_buf()
     };
 
-    let path_str = abs_path.to_string_lossy();
-    if cfg!(target_os = "windows") {
-        let clean_path = path_str.strip_prefix(r"\\?\").unwrap_or(&path_str);
-        let win_path = clean_path.replace('/', r"\");
-        format!("file://{}", win_path)
+    let clean_path = if cfg!(target_os = "windows") {
+        let s = abs_path.to_string_lossy();
+        std::path::PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
     } else {
-        format!("file://{}", path_str)
-    }
+        abs_path
+    };
+    url::Url::from_file_path(&clean_path)
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| format!("file://{}", clean_path.to_string_lossy()))
 }
 
 /// Translate an OS control event into the player's existing callbacks, which

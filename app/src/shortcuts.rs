@@ -554,8 +554,16 @@ fn invoke_action(ui: &MainWindow, action: HotkeyAction, last_subtitle_index: &mu
             if active >= 0 {
                 *last_subtitle_index = active;
                 ui.invoke_player_change_subtitle(-1);
-            } else if ui.get_player_subtitles_tracks().row_count() > 0 {
-                ui.invoke_player_change_subtitle(*last_subtitle_index);
+            } else {
+                let count = ui.get_player_subtitles_tracks().row_count() as i32;
+                if count > 0 {
+                    let target = if *last_subtitle_index >= 0 && *last_subtitle_index < count {
+                        *last_subtitle_index
+                    } else {
+                        0
+                    };
+                    ui.invoke_player_change_subtitle(target);
+                }
             }
         }
         HotkeyAction::OpenSubtitles => toggle_menu(ui, MenuKind::Subtitles),
@@ -586,7 +594,9 @@ fn invoke_action(ui: &MainWindow, action: HotkeyAction, last_subtitle_index: &mu
             }
         }
     }
-    ui.invoke_player_activity();
+    if ui.get_show_player() {
+        ui.invoke_player_activity();
+    }
 }
 
 fn adjust_subtitle_size(ui: &MainWindow, direction: i8) {
@@ -801,7 +811,11 @@ pub fn install_platform_shortcuts(ui: &MainWindow, media_session: Arc<MediaSessi
             winit::event::WindowEvent::Occluded(true)
                 if ui.get_show_player()
                     && ui.get_settings_pause_on_minimize()
-                    && !ui.get_player_paused() =>
+                    && !ui.get_player_paused()
+                    && window
+                        .with_winit_window(|w| w.is_minimized())
+                        .flatten()
+                        .unwrap_or(false) =>
             {
                 ui.invoke_player_toggle_pause();
                 EventResult::Propagate
@@ -997,7 +1011,9 @@ fn handle_media_key(ui: &MainWindow, event: &winit::event::KeyEvent) -> bool {
         }
         _ => return false,
     }
-    ui.invoke_player_activity();
+    if ui.get_show_player() {
+        ui.invoke_player_activity();
+    }
     true
 }
 

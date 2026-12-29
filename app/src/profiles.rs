@@ -125,15 +125,16 @@ struct FailedAttempts {
 
 impl PinAttemptLimiter {
     fn preflight(&self, profile_id: &ProfileId) -> Result<(), ProfileError> {
-        let attempts = self
+        let mut attempts = self
             .attempts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(failed) = attempts.get(profile_id) {
-            let now = std::time::Instant::now();
-            if failed.retry_at > now {
-                return Err(ProfileError::PinRateLimited(failed.retry_at - now));
-            }
+        let now = std::time::Instant::now();
+        attempts.retain(|_, failed| failed.retry_at > now);
+        if let Some(failed) = attempts.get(profile_id)
+            && failed.retry_at > now
+        {
+            return Err(ProfileError::PinRateLimited(failed.retry_at - now));
         }
         Ok(())
     }
@@ -362,6 +363,10 @@ pub async fn delete_profile(profile_id: &ProfileId) -> Result<(), ProfileError> 
             [profile_id.as_str()],
         )
         .await?;
+    let lockout_key = lockout_state_key(profile_id);
+    transaction
+        .execute("DELETE FROM app_state WHERE key = ?", [lockout_key])
+        .await?;
     transaction.commit().await?;
     Ok(())
 }
@@ -419,11 +424,16 @@ pub async fn authorize_owner_pin(
 
 pub async fn set_pin(profile_id: &ProfileId, pin: &str) -> Result<(), ProfileError> {
     validate_pin(pin)?;
-    let salt = SaltString::generate(&mut OsRng);
-    let hash = Argon2::default()
-        .hash_password(pin.as_bytes(), &salt)
-        .map_err(|_| ProfileError::InvalidPin)?
-        .to_string();
+    let pin_bytes = pin.as_bytes().to_vec();
+    let hash = tokio::task::spawn_blocking(move || {
+        let salt = SaltString::generate(&mut OsRng);
+        Argon2::default()
+            .hash_password(&pin_bytes, &salt)
+            .map(|h| h.to_string())
+            .map_err(|_| ProfileError::InvalidPin)
+    })
+    .await
+    .map_err(|_| ProfileError::InvalidPin)??;
     let conn = crate::db::get_conn()
         .await
         .map_err(|error| ProfileError::Database(error.to_string()))?;
@@ -436,6 +446,7 @@ pub async fn set_pin(profile_id: &ProfileId, pin: &str) -> Result<(), ProfileErr
     if changed == 0 {
         return Err(ProfileError::NotFound);
     }
+    clear_persisted_lockout(profile_id).await;
     Ok(())
 }
 
@@ -536,11 +547,19 @@ pub async fn verify_pin(
         .ok_or(ProfileError::IncorrectPin)?;
     drop(rows);
     drop(conn);
-    let parsed = PasswordHash::new(&hash).map_err(|_| ProfileError::IncorrectPin)?;
-    if Argon2::default()
-        .verify_password(pin.as_bytes(), &parsed)
-        .is_ok()
-    {
+    let pin_bytes = pin.as_bytes().to_vec();
+    let hash_owned = hash.clone();
+    let verified = tokio::task::spawn_blocking(move || {
+        let Ok(parsed) = PasswordHash::new(&hash_owned) else {
+            return false;
+        };
+        Argon2::default()
+            .verify_password(&pin_bytes, &parsed)
+            .is_ok()
+    })
+    .await
+    .unwrap_or(false);
+    if verified {
         limiter.succeeded(profile_id);
         clear_persisted_lockout(profile_id).await;
         Ok(())

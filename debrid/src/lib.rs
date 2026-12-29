@@ -177,10 +177,18 @@ impl HttpDebridProvider {
                 Err(DebridError::Unavailable)
             }
             status if !status.is_success() => Err(DebridError::InvalidResponse),
-            _ => response
-                .json()
-                .await
-                .map_err(|_| DebridError::InvalidResponse),
+            _ => {
+                const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+                let mut body = Vec::new();
+                let mut response = response;
+                while let Some(chunk) = response.chunk().await.map_err(map_transport_error)? {
+                    if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                        return Err(DebridError::InvalidResponse);
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                serde_json::from_slice(&body).map_err(|_| DebridError::InvalidResponse)
+            }
         }
     }
 
@@ -258,7 +266,7 @@ impl DebridProvider for HttpDebridProvider {
             ProviderKind::AllDebrid => ("/link/unlock", "link"),
             ProviderKind::Premiumize => ("/transfer/directdl", "src"),
             ProviderKind::DebridLink => ("/downloader/add", "url"),
-            ProviderKind::TorBox => ("/torrents/requestdl", "token"),
+            ProviderKind::TorBox => return Err(DebridError::Unsupported),
         };
         let value = self
             .send(
@@ -353,7 +361,10 @@ fn parse_resolved_link(value: &serde_json::Value) -> Option<ResolvedLink> {
     let url = ["download", "link", "url", "direct_link"]
         .into_iter()
         .find_map(|key| data.get(key).and_then(serde_json::Value::as_str))?;
-    url::Url::parse(url).ok()?;
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
     Some(ResolvedLink {
         url: url.to_owned(),
         filename: data

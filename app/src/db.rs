@@ -189,6 +189,11 @@ async fn run_migrations(conn: &mut Connection) -> anyhow::Result<()> {
         .transpose()?
         .unwrap_or_default();
     drop(rows);
+    if current_version > LATEST_SCHEMA_VERSION {
+        return Err(anyhow::anyhow!(
+            "database schema version {current_version} is newer than supported version {LATEST_SCHEMA_VERSION}"
+        ));
+    }
 
     for version in (current_version + 1)..=LATEST_SCHEMA_VERSION {
         let transaction = conn.transaction().await?;
@@ -484,18 +489,26 @@ pub async fn insert_log(level: &str, message: &str) -> anyhow::Result<()> {
     drop(conn);
     let previous_insert_count = LOG_INSERTS_SINCE_CLEANUP.fetch_add(1, Ordering::Relaxed);
     if previous_insert_count % LOG_CLEANUP_INTERVAL == LOG_CLEANUP_INTERVAL - 1 {
-        // Retention maintenance is best-effort and must not add a large DELETE
-        // to the latency of the log write that happened to cross the threshold.
-        tokio::spawn(async move {
-            let result = async {
-                let conn = get_conn().await?;
-                prune_logs(&conn).await
-            }
-            .await;
-            if let Err(error) = result {
-                tracing::warn!(%error, "background log retention maintenance failed");
-            }
-        });
+        static LOG_PRUNE_IN_FLIGHT: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if LOG_PRUNE_IN_FLIGHT
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            // Retention maintenance is best-effort and single-flight so large
+            // DELETEs never pile up across concurrent log writes.
+            tokio::spawn(async move {
+                let result = async {
+                    let conn = get_conn().await?;
+                    prune_logs(&conn).await
+                }
+                .await;
+                LOG_PRUNE_IN_FLIGHT.store(false, Ordering::Release);
+                if let Err(error) = result {
+                    tracing::warn!(%error, "background log retention maintenance failed");
+                }
+            });
+        }
     }
     Ok(())
 }

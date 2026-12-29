@@ -328,7 +328,13 @@ impl Updater {
         let result = match staged {
             Ok(installer) => match verify_staged_installer_checksum(&installer, &release_tag).await
             {
-                Ok(()) => self.installer_request.queue(installer),
+                Ok(()) => match self.installer_request.queue(installer.clone()) {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        let _ = std::fs::remove_file(&installer);
+                        Err(error)
+                    }
+                },
                 Err(error) => {
                     let _ = std::fs::remove_file(&installer);
                     Err(error)
@@ -395,7 +401,17 @@ fn latest_stable_release(
 }
 
 fn is_stable(version: &str) -> bool {
-    !version.trim().trim_start_matches(['v', 'V']).contains('-')
+    let trimmed = version.trim().trim_start_matches(['v', 'V']);
+    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let mut parts = without_build.split('.');
+    let major = parts.next().and_then(|p| p.parse::<u64>().ok());
+    let minor = parts.next().and_then(|p| p.parse::<u64>().ok());
+    let patch_part = parts.next();
+    let patch = patch_part.and_then(|p| p.parse::<u64>().ok());
+    if let (Some(_), Some(_), Some(_), None) = (major, minor, patch, parts.next()) {
+        return true;
+    }
+    false
 }
 
 #[cfg(target_os = "windows")]

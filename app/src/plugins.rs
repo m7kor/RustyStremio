@@ -33,12 +33,15 @@ impl PluginManager {
             label = "plugins_events"
         );
 
-        std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("lua-plugins".into())
             .spawn(move || {
                 lua_thread_main(rx, ui_weak, plugin_dir);
             })
-            .expect("failed to spawn lua-plugins thread");
+        {
+            tracing::error!(%error, "failed to spawn lua-plugins thread");
+            return None;
+        }
 
         tracing::info!("plugin runtime started");
         Some(Self { event_tx: tx })
@@ -92,7 +95,7 @@ fn lua_thread_main(
             }
             LuaEvent::Reload => {
                 tracing::info!("reloading plugins");
-                clear_plugin_state(&lua);
+                clear_plugin_state(&lua, &ui_weak);
                 load_plugins(&lua, &plugin_dir);
             }
             LuaEvent::Shutdown => {
@@ -116,6 +119,7 @@ fn reset_instruction_budget(lua: &mlua::Lua) {
 
 fn create_sandboxed_lua() -> mlua::Result<mlua::Lua> {
     let lua = mlua::Lua::new();
+    let _ = lua.set_memory_limit(16 * 1024 * 1024);
     lua.set_app_data(LuaInstructionBudget(std::sync::atomic::AtomicU64::new(0)));
 
     // Per-call instruction watchdog (resets before each load/event/action call
@@ -267,7 +271,15 @@ fn load_plugins(lua: &mlua::Lua, plugin_dir: &Path) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().is_some_and(|ext| ext == "lua") {
+            const MAX_PLUGIN_BYTES: u64 = 1024 * 1024;
             tracing::info!(?path, "loading plugin");
+            let file_len = std::fs::metadata(&path)
+                .map(|m| m.len())
+                .unwrap_or(u64::MAX);
+            if file_len > MAX_PLUGIN_BYTES {
+                tracing::warn!(?path, file_len, "skipping oversized plugin file");
+                continue;
+            }
             match std::fs::read_to_string(&path) {
                 Ok(source) => {
                     let name = path
@@ -275,8 +287,13 @@ fn load_plugins(lua: &mlua::Lua, plugin_dir: &Path) {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .into_owned();
-                    reset_instruction_budget(&lua);
-                    if let Err(error) = lua.load(&source).set_name(name).exec() {
+                    reset_instruction_budget(lua);
+                    if let Err(error) = lua
+                        .load(&source)
+                        .set_mode(mlua::ChunkMode::Text)
+                        .set_name(name)
+                        .exec()
+                    {
                         tracing::error!(%error, ?path, "plugin failed to load");
                     }
                 }
@@ -324,9 +341,21 @@ fn dispatch_lua_system_event(lua: &mlua::Lua, event_name: &str, data: serde_json
     }
 }
 
-fn clear_plugin_state(lua: &mlua::Lua) {
-    let _ = lua.set_named_registry_value("plugin_callbacks", lua.create_table().unwrap());
-    let _ = lua.set_named_registry_value("event_handlers", lua.create_table().unwrap());
+fn clear_plugin_state(lua: &mlua::Lua, ui_weak: &slint::Weak<MainWindow>) {
+    if let Ok(table) = lua.create_table() {
+        let _ = lua.set_named_registry_value("plugin_callbacks", table);
+    }
+    if let Ok(table) = lua.create_table() {
+        let _ = lua.set_named_registry_value("event_handlers", table);
+    }
+    let ui = ui_weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui.upgrade() {
+            let empty: Vec<crate::PluginAction> = Vec::new();
+            let model = std::rc::Rc::new(slint::VecModel::from(empty));
+            ui.set_plugin_actions(slint::ModelRc::from(model));
+        }
+    });
 }
 
 fn has_lua_files(dir: &Path) -> bool {

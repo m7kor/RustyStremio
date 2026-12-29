@@ -864,6 +864,7 @@ export component MainWindow inherits Window {
     in-out property <bool> settings-streaming-dht: true;
     in-out property <bool> settings-streaming-pex: true;
     in-out property <bool> settings-streaming-lsd: true;
+    in-out property <string> settings-proxy-private-allowlist: "";
     in-out property <string> settings-streaming-remote-url: "";
     in-out property <string> settings-streaming-logs-text: @tr("No logs loaded. Click Refresh.");
     in property <IconData> refresh-icon;
@@ -873,6 +874,7 @@ export component MainWindow inherits Window {
     callback settings-change-dht-enabled(bool);
     callback settings-change-pex-enabled(bool);
     callback settings-change-lsd-enabled(bool);
+    callback settings-change-proxy-private-allowlist(string);
     callback settings-refresh-logs();
     callback settings-open-logs-folder();
     callback settings-export-data();
@@ -2049,6 +2051,7 @@ export component MainWindow inherits Window {
                         streaming-dht: settings-streaming-dht;
                         streaming-pex: settings-streaming-pex;
                         streaming-lsd: settings-streaming-lsd;
+                        proxy-private-allowlist: settings-proxy-private-allowlist;
                         streaming-remote-url: settings-streaming-remote-url;
                         streaming-logs-text: settings-streaming-logs-text;
                         streaming-server-urls: settings-streaming-server-urls;
@@ -2103,6 +2106,7 @@ export component MainWindow inherits Window {
                         change-dht-enabled(val) => { settings-change-dht-enabled(val); }
                         change-pex-enabled(val) => { settings-change-pex-enabled(val); }
                         change-lsd-enabled(val) => { settings-change-lsd-enabled(val); }
+                        change-proxy-private-allowlist(val) => { settings-change-proxy-private-allowlist(val); }
                         refresh-logs => { settings-refresh-logs(); }
                         open-logs-folder => { settings-open-logs-folder(); }
                         export-data => { settings-export-data(); }

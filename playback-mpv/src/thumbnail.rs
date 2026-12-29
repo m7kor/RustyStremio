@@ -246,10 +246,6 @@ impl ThumbnailRuntime {
         client.initialize()?;
 
         let shared = Arc::new(SharedMailbox::default());
-        client.set_wakeup_callback(
-            Some(wakeup_thumbnail),
-            Arc::as_ptr(&shared).cast_mut().cast::<c_void>(),
-        );
         let controller = ThumbnailController {
             shared: shared.clone(),
         };
@@ -257,6 +253,12 @@ impl ThumbnailRuntime {
         let worker = thread::Builder::new()
             .name("mpv-thumbnail".to_owned())
             .spawn(move || {
+                // Register wakeup callback inside the worker thread so a failed
+                // spawn can never leave libmpv holding a dangling raw pointer.
+                client.set_wakeup_callback(
+                    Some(wakeup_thumbnail),
+                    Arc::as_ptr(&shared).cast_mut().cast::<c_void>(),
+                );
                 worker_main(client, shared, config, sink, started_at.elapsed());
             })
             .map_err(|error| MpvError::InvalidNode(format!("could not start worker: {error}")))?;

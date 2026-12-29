@@ -580,10 +580,6 @@ impl PlaybackRuntime {
 
         let (sender, receiver) = mpsc::sync_channel(1024);
         let wake = Arc::new(ActorWake::default());
-        client.set_wakeup_callback(
-            Some(wakeup_actor),
-            Arc::as_ptr(&wake).cast_mut().cast::<c_void>(),
-        );
         let controller = PlaybackController {
             sender,
             wake: wake.clone(),
@@ -593,7 +589,15 @@ impl PlaybackRuntime {
         wake.signal();
         let actor = thread::Builder::new()
             .name("mpv-player".to_owned())
-            .spawn(move || actor_loop(client, receiver, sink, wake, spatial_audio))
+            .spawn(move || {
+                // Register wakeup callback inside the worker thread so a failed
+                // spawn can never leave libmpv holding a dangling raw pointer.
+                client.set_wakeup_callback(
+                    Some(wakeup_actor),
+                    Arc::as_ptr(&wake).cast_mut().cast::<c_void>(),
+                );
+                actor_loop(client, receiver, sink, wake, spatial_audio);
+            })
             .map_err(|_| MpvError::ActorPanicked)?;
 
         Ok(Self {
@@ -1532,14 +1536,16 @@ impl AddonSubtitleQueue {
             let seq = self.next_seq;
             self.next_seq = self.next_seq.wrapping_add(1) % (ADD_SUBTITLE_ADDON_REPLY_BASE - 1);
             let reply_id = ADD_SUBTITLE_ADDON_REPLY_BASE + seq;
-            if client
-                .command_async(
-                    reply_id,
-                    &["sub-add", &item.url, item.mode, &item.title, &item.language],
-                )
-                .is_ok()
-            {
-                self.in_flight.insert(reply_id);
+            match client.command_async(
+                reply_id,
+                &["sub-add", &item.url, item.mode, &item.title, &item.language],
+            ) {
+                Ok(()) => {
+                    self.in_flight.insert(reply_id);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, title = %item.title, "failed to enqueue addon subtitle");
+                }
             }
         }
     }
@@ -2027,10 +2033,14 @@ fn drain_events(
                 // SAFETY: mpv guarantees the data pointer is a valid
                 // MpvEventClientMessage for CLIENT_MESSAGE events.
                 let msg = unsafe { &*(event.data as *const MpvEventClientMessage) };
-                let mut args = Vec::with_capacity(msg.num_args as usize);
-                for i in 0..msg.num_args as isize {
-                    // SAFETY: args array has num_args valid C string pointers.
-                    let ptr = unsafe { *msg.args.offset(i) };
+                if msg.num_args < 0 || msg.args.is_null() {
+                    continue;
+                }
+                let count = (msg.num_args as usize).min(1024);
+                let mut args = Vec::with_capacity(count);
+                for i in 0..count {
+                    // SAFETY: `msg.args` is non-null and has at least `count` valid pointers.
+                    let ptr = unsafe { *msg.args.add(i) };
                     if !ptr.is_null() {
                         let s = unsafe { CStr::from_ptr(ptr) }
                             .to_string_lossy()

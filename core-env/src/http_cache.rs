@@ -121,6 +121,7 @@ struct NetworkResponse {
     no_store: bool,
     no_cache: bool,
     vary_star: bool,
+    retry_after: Option<std::time::Duration>,
 }
 
 pub(crate) async fn fetch<OUT>(
@@ -267,6 +268,13 @@ async fn send_request_with_retry(
                 }
                 retries += 1;
                 log_catalog_retry(request, retries, Some(response.status), None);
+                tokio::time::sleep(
+                    response
+                        .retry_after
+                        .unwrap_or_else(|| catalog_retry_delay(retries)),
+                )
+                .await;
+                continue;
             }
             Ok(response) => return Ok(response),
             Err(error) if retries < max_retries => {
@@ -361,20 +369,53 @@ async fn send_request(
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
         .any(|value| value.trim() == "*");
-    let body = response
-        .bytes()
+    let retry_after = headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .map(|secs| std::time::Duration::from_secs(secs.min(60)));
+    let no_store = directive_present(&cache_control, "no-store");
+    let max_body_bytes = if no_store {
+        MAX_ENTRY_BYTES * 2
+    } else {
+        MAX_ENTRY_BYTES
+    };
+    let mut body = Vec::new();
+    let mut response = response;
+    let mut exceeded_limit = false;
+    while let Some(chunk) = response
+        .chunk()
         .await
         .map_err(|error| EnvError::Fetch(error.without_url().to_string()))?
-        .to_vec();
+    {
+        if body.len().saturating_add(chunk.len()) > max_body_bytes {
+            exceeded_limit = true;
+            if !no_store {
+                // Keep streaming only if the caller actually needs the payload;
+                // cap hard at 32 MiB to prevent unbounded memory consumption.
+                if body.len().saturating_add(chunk.len()) > 32 * 1024 * 1024 {
+                    return Err(EnvError::Fetch(
+                        "HTTP response exceeded maximum allowed size".to_owned(),
+                    ));
+                }
+            } else {
+                return Err(EnvError::Fetch(
+                    "HTTP response exceeded maximum allowed size".to_owned(),
+                ));
+            }
+        }
+        body.extend_from_slice(&chunk);
+    }
 
     Ok(NetworkResponse {
         status: status.as_u16(),
         body,
         etag,
         last_modified,
-        no_store: directive_present(&cache_control, "no-store"),
+        no_store: no_store || exceeded_limit,
         no_cache: directive_present(&cache_control, "no-cache"),
         vary_star,
+        retry_after,
     })
 }
 

@@ -15,7 +15,7 @@ pub struct CredentialRef(String);
 impl CredentialRef {
     pub fn new(value: impl Into<String>) -> Result<Self, CredentialError> {
         let value = value.into();
-        if value.trim().is_empty() || value.len() > 240 {
+        if value.trim().is_empty() || value.len() > 240 || value.contains("..") {
             return Err(CredentialError::InvalidReference);
         }
         if !value

@@ -879,6 +879,7 @@ pub fn setup(
         let db_lsd = db_settings
             .get("bt_enable_lsd")
             .map(|value| value == "true");
+        let db_proxy_allowlist = db_settings.get("proxy_private_allowlist").cloned();
 
         if let Ok(snapshot) = conn_init.get_settings_snapshot().await {
             let mut settings = snapshot.settings;
@@ -925,6 +926,19 @@ pub fn setup(
                 missing_settings.push(("bt_enable_lsd", lsd_value.as_str()));
             }
 
+            if let Some(allowlist) = db_proxy_allowlist {
+                if settings.proxy_private_allowlist != allowlist {
+                    settings.proxy_private_allowlist = allowlist;
+                    dirty = true;
+                }
+            } else if !settings.proxy_private_allowlist.is_empty() {
+                let _ = crate::db::set_setting(
+                    "proxy_private_allowlist",
+                    &settings.proxy_private_allowlist,
+                )
+                .await;
+            }
+
             if !missing_settings.is_empty() {
                 let _ = crate::db::set_settings(&missing_settings).await;
             }
@@ -941,6 +955,7 @@ pub fn setup(
             let dht = settings.bt_enable_dht;
             let pex = settings.bt_enable_pex;
             let lsd = settings.bt_enable_lsd;
+            let proxy_allowlist = settings.proxy_private_allowlist.clone();
             let max_conn = settings.bt_max_connections;
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
@@ -949,6 +964,7 @@ pub fn setup(
                     ui.set_settings_streaming_dht(dht);
                     ui.set_settings_streaming_pex(pex);
                     ui.set_settings_streaming_lsd(lsd);
+                    ui.set_settings_proxy_private_allowlist(proxy_allowlist.into());
                     ui.set_settings_server_version(server_version.into());
 
                     let profile_str = if max_conn >= 200 {
@@ -1598,6 +1614,28 @@ pub fn setup(
                     settings.bt_enable_lsd = enabled;
                     let _ = conn.apply_settings(settings).await;
                 }
+            });
+        }
+    });
+
+    ui.on_settings_change_proxy_private_allowlist({
+        let conn = connector.clone();
+        let ui_weak = ui.as_weak();
+        move |raw| {
+            let trimmed = raw.trim().to_owned();
+            let conn = conn.clone();
+            let ui_weak = ui_weak.clone();
+            tokio::spawn(async move {
+                let _ = crate::db::set_setting("proxy_private_allowlist", &trimmed).await;
+                if let Ok(mut settings) = conn.get_settings().await {
+                    settings.proxy_private_allowlist = trimmed.clone();
+                    let _ = conn.apply_settings(settings).await;
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_settings_proxy_private_allowlist(trimmed.into());
+                    }
+                });
             });
         }
     });

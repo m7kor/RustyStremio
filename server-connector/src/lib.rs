@@ -64,6 +64,8 @@ pub struct SettingsPayload {
     pub bt_validate_https_trackers: bool,
     #[serde(rename = "btSsrfMitigation", default)]
     pub bt_ssrf_mitigation: bool,
+    #[serde(rename = "proxyPrivateAllowlist", default)]
+    pub proxy_private_allowlist: String,
     #[serde(rename = "autoUpdateEnabled", default)]
     pub auto_update_enabled: bool,
     #[serde(rename = "updateChannel", default)]
@@ -149,8 +151,8 @@ fn in_process_router() -> Result<axum::Router> {
 
 pub struct AppServerConnector {
     server_url: String,
-    #[allow(unused)]
     http_client: reqwest::Client,
+    auth_token: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -164,10 +166,21 @@ pub struct SettingsSnapshot {
 
 impl AppServerConnector {
     pub fn new(server_url: String) -> Self {
+        let http_client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_default();
         Self {
             server_url: server_url.trim_end_matches('/').to_string(),
-            http_client: reqwest::Client::new(),
+            http_client,
+            auth_token: None,
         }
+    }
+
+    pub fn with_auth_token(mut self, token: String) -> Self {
+        self.auth_token = Some(token);
+        self
     }
 
     pub async fn get_settings_snapshot(&self) -> Result<SettingsSnapshot> {
@@ -214,10 +227,13 @@ impl AppServerConnector {
                 .oneshot(req)
                 .await
                 .map_err(|e| anyhow::anyhow!("Router dispatch failed: {e}"))?;
-
-            let body_data = axum::body::to_bytes(response.into_body(), usize::MAX)
+            let status = response.status();
+            let body_data = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
                 .await
                 .map_err(|e| anyhow::anyhow!("Failed to read response body: {e}"))?;
+            if !status.is_success() {
+                anyhow::bail!("in-process server returned HTTP {status}");
+            }
 
             let result: OUT = serde_json::from_slice(&body_data)?;
             Ok(result)
@@ -240,6 +256,9 @@ impl AppServerConnector {
     {
         let url = format!("{}{}", self.server_url, path);
         let mut builder = self.http_client.request(method, &url);
+        if let Some(ref token) = self.auth_token {
+            builder = builder.header("x-stremio-token", token);
+        }
 
         if let Some(b) = body {
             builder = builder.json(&b);
@@ -336,10 +355,13 @@ impl ServerConnector for AppServerConnector {
                     .oneshot(req)
                     .await
                     .map_err(|e| anyhow::anyhow!("Router dispatch failed: {e}"))?;
-
-                let body_data = axum::body::to_bytes(response.into_body(), usize::MAX)
+                let status = response.status();
+                let body_data = axum::body::to_bytes(response.into_body(), 64 * 1024 * 1024)
                     .await
                     .map_err(|e| anyhow::anyhow!("Failed to read response body: {e}"))?;
+                if !status.is_success() {
+                    anyhow::bail!("diagnostics export returned HTTP {status}");
+                }
 
                 Ok(body_data.to_vec())
             }
@@ -349,12 +371,11 @@ impl ServerConnector for AppServerConnector {
             }
         } else {
             let url = format!("{}/diagnostics/export", self.server_url);
-            let resp = self
-                .http_client
-                .get(&url)
-                .send()
-                .await?
-                .error_for_status()?;
+            let mut req = self.http_client.get(&url);
+            if let Some(ref token) = self.auth_token {
+                req = req.header("x-stremio-token", token);
+            }
+            let resp = req.send().await?.error_for_status()?;
             let bytes = resp.bytes().await?;
             Ok(bytes.to_vec())
         }

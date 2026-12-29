@@ -227,16 +227,8 @@ pub fn setup_ui_callbacks(
             tokio::spawn(async move {
                 match job(&job_id).await {
                     Ok(job) => {
-                        let target = if job.destination.exists() {
-                            job.destination
-                        } else {
-                            job.destination
-                                .parent()
-                                .map(Path::to_path_buf)
-                                .unwrap_or(job.destination)
-                        };
-                        if let Err(error) = open::that_detached(target) {
-                            set_downloads_error(&weak, error.to_string());
+                        if let Err(error) = reveal_in_file_manager(&job.destination) {
+                            set_downloads_error(&weak, error);
                         }
                     }
                     Err(error) => {
@@ -380,6 +372,23 @@ fn enqueue_player_source(
     });
 }
 
+fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        if path.exists() {
+            std::process::Command::new("explorer.exe")
+                .arg(format!("/select,{}", path.display()))
+                .spawn()
+                .map_err(|error| error.to_string())?;
+            return Ok(());
+        }
+    }
+    // Always open the containing directory rather than the downloaded file
+    // itself so clicking Reveal never executes `.exe`/`.bat`/`.ps1`/`.sh` files.
+    let dir = path.parent().unwrap_or(path);
+    open::that_detached(dir).map_err(|error| error.to_string())
+}
+
 fn set_downloads_error(ui_weak: &slint::Weak<crate::MainWindow>, message: String) {
     let weak = ui_weak.clone();
     let _ = slint::invoke_from_event_loop(move || {
@@ -476,9 +485,10 @@ pub async fn project_active_profile(ui_weak: slint::Weak<crate::MainWindow>) {
 
 impl DownloadManager {
     pub fn new(credentials: Arc<dyn CredentialStore>, concurrency: usize) -> Self {
+        // Do not set a total request `.timeout()`: large video downloads legitimately
+        // run for much longer than 30s. Idle reads are bounded per chunk below.
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(30))
             .user_agent("Stremio-Native/1")
             .build()
             .unwrap_or_default();
@@ -620,10 +630,9 @@ impl DownloadManager {
         let job_id = job.id.clone();
         let task = tokio::spawn(async move {
             let result = manager.run_job(&job, task_cancellation.clone()).await;
-            if task_cancellation.is_cancelled() {
-                return;
-            }
-            if let Err(error) = result {
+            if !task_cancellation.is_cancelled()
+                && let Err(error) = result
+            {
                 let code = error_code(&error);
                 let _ = update_state(&job.id, DownloadState::Failed, Some(code)).await;
                 let _ = manager.progress.send(Some(DownloadProgress {
@@ -668,8 +677,21 @@ impl DownloadManager {
             request = request.header(RANGE, format!("bytes={resume_from}-"));
         }
         let response = request.send().await.map_err(|_| DownloadError::Network)?;
-        if resume_from > 0 && response.status() != StatusCode::PARTIAL_CONTENT {
-            return Err(DownloadError::RangeUnsupported);
+        if resume_from > 0 {
+            if response.status() != StatusCode::PARTIAL_CONTENT {
+                return Err(DownloadError::RangeUnsupported);
+            }
+            let content_range_ok = response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|raw| raw.strip_prefix("bytes "))
+                .and_then(|rest| rest.split('-').next())
+                .and_then(|start| start.parse::<u64>().ok())
+                .is_some_and(|start| start == resume_from);
+            if !content_range_ok {
+                return Err(DownloadError::RangeUnsupported);
+            }
         }
         if !response.status().is_success() {
             return Err(DownloadError::Network);
@@ -691,19 +713,44 @@ impl DownloadManager {
             .await
             .map_err(|_| DownloadError::Filesystem)?;
         let mut downloaded = resume_from;
+        let mut last_persisted_bytes = downloaded;
+        let mut last_persisted_at = std::time::Instant::now();
         let mut stream = response.bytes_stream();
-        while let Some(chunk) = stream.next().await {
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(60), stream.next())
+                .await
+                .map_err(|_| DownloadError::Network)?;
+            let Some(chunk) = next else {
+                break;
+            };
             if cancellation.is_cancelled() {
                 file.flush().await.map_err(|_| DownloadError::Filesystem)?;
+                let _ =
+                    update_progress(&job.id, DownloadState::Downloading, downloaded, bytes_total)
+                        .await;
                 return Ok(());
             }
             let chunk = chunk.map_err(|_| DownloadError::Network)?;
-            self.throttle(chunk.len() as u64).await;
+            if !self.throttle(chunk.len() as u64, &cancellation).await {
+                file.flush().await.map_err(|_| DownloadError::Filesystem)?;
+                let _ =
+                    update_progress(&job.id, DownloadState::Downloading, downloaded, bytes_total)
+                        .await;
+                return Ok(());
+            }
             file.write_all(&chunk)
                 .await
                 .map_err(|_| DownloadError::Filesystem)?;
             downloaded = downloaded.saturating_add(chunk.len() as u64);
-            update_progress(&job.id, DownloadState::Downloading, downloaded, bytes_total).await?;
+            let bytes_delta = downloaded.saturating_sub(last_persisted_bytes);
+            if bytes_delta >= 1024 * 1024
+                || last_persisted_at.elapsed() >= Duration::from_millis(500)
+            {
+                update_progress(&job.id, DownloadState::Downloading, downloaded, bytes_total)
+                    .await?;
+                last_persisted_bytes = downloaded;
+                last_persisted_at = std::time::Instant::now();
+            }
             let _ = self.progress.send(Some(DownloadProgress {
                 job_id: job.id.clone(),
                 state: DownloadState::Downloading,
@@ -727,10 +774,10 @@ impl DownloadManager {
         Ok(())
     }
 
-    async fn throttle(&self, bytes: u64) {
+    async fn throttle(&self, bytes: u64, cancellation: &CancellationToken) -> bool {
         let limit = self.bandwidth_limit.load(Ordering::Acquire);
         if limit == 0 || bytes == 0 {
-            return;
+            return true;
         }
         let duration = Duration::from_secs_f64(bytes as f64 / limit as f64);
         let sleep_until = {
@@ -740,7 +787,10 @@ impl DownloadManager {
             *next = start + duration;
             start
         };
-        tokio::time::sleep_until(tokio::time::Instant::from_std(sleep_until)).await;
+        tokio::select! {
+            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(sleep_until)) => true,
+            _ = cancellation.cancelled() => false,
+        }
     }
 }
 

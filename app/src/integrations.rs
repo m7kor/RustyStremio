@@ -36,6 +36,69 @@ struct NotificationCredential {
     chat_id: Option<String>,
 }
 
+static NOTIFICATION_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn notification_client() -> Result<&'static reqwest::Client, IntegrationError> {
+    if let Some(client) = NOTIFICATION_CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| IntegrationError::NotificationDelivery)?;
+    Ok(NOTIFICATION_CLIENT.get_or_init(|| client))
+}
+
+fn is_disallowed_notification_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| is_disallowed_notification_ip(std::net::IpAddr::V4(v4)))
+        }
+    }
+}
+
+fn validate_notification_endpoint(endpoint: &str) -> Result<url::Url, IntegrationError> {
+    let url = url::Url::parse(endpoint).map_err(|_| IntegrationError::InvalidNotification)?;
+    if url.scheme() != "https" || url.host_str().is_none() {
+        return Err(IntegrationError::InvalidNotification);
+    }
+    let host = url.host_str().unwrap_or_default();
+    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
+        return Err(IntegrationError::InvalidNotification);
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>()
+        && is_disallowed_notification_ip(ip)
+    {
+        return Err(IntegrationError::InvalidNotification);
+    }
+    Ok(url)
+}
+
+fn is_valid_telegram_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 128
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'))
+}
+
 pub async fn configure_notification(
     profile_id: &str,
     kind: NotificationKind,
@@ -43,13 +106,9 @@ pub async fn configure_notification(
     token: Option<&str>,
     chat_id: Option<&str>,
 ) -> Result<(), IntegrationError> {
-    let endpoint_url =
-        url::Url::parse(endpoint).map_err(|_| IntegrationError::InvalidNotification)?;
-    if endpoint_url.scheme() != "https" {
-        return Err(IntegrationError::InvalidNotification);
-    }
+    let _endpoint_url = validate_notification_endpoint(endpoint)?;
     if kind == NotificationKind::Telegram
-        && (token.is_none_or(str::is_empty) || chat_id.is_none_or(str::is_empty))
+        && (token.is_none_or(|t| !is_valid_telegram_token(t)) || chat_id.is_none_or(str::is_empty))
     {
         return Err(IntegrationError::InvalidNotification);
     }
@@ -98,23 +157,33 @@ pub async fn send_notification(
     let secret = store.get(&reference).await?;
     let credential: NotificationCredential = serde_json::from_slice(secret.expose())
         .map_err(|_| IntegrationError::InvalidNotification)?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .map_err(|_| IntegrationError::NotificationDelivery)?;
+    let endpoint_url = validate_notification_endpoint(&credential.endpoint)?;
+    if let Some(host) = endpoint_url.host_str() {
+        let port = endpoint_url.port_or_known_default().unwrap_or(443);
+        if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
+            for addr in addrs {
+                if is_disallowed_notification_ip(addr.ip()) {
+                    return Err(IntegrationError::InvalidNotification);
+                }
+            }
+        }
+    }
+    let client = notification_client()?;
     let request = match kind {
         NotificationKind::Webhook => client
-            .post(credential.endpoint)
+            .post(endpoint_url)
             .json(&serde_json::json!({ "message": message })),
         NotificationKind::Telegram => {
             let token = credential
                 .token
                 .ok_or(IntegrationError::InvalidNotification)?;
+            if !is_valid_telegram_token(&token) {
+                return Err(IntegrationError::InvalidNotification);
+            }
             let chat_id = credential
                 .chat_id
                 .ok_or(IntegrationError::InvalidNotification)?;
-            let mut endpoint = url::Url::parse(&credential.endpoint)
-                .map_err(|_| IntegrationError::InvalidNotification)?;
+            let mut endpoint = endpoint_url;
             endpoint.set_path(&format!(
                 "{}/bot{token}/sendMessage",
                 endpoint.path().trim_end_matches('/')
@@ -343,6 +412,7 @@ pub async fn configure_debrid(
 ) -> Result<AccountStatus, IntegrationError> {
     let store = STORE.get().ok_or(CredentialError::Unavailable)?;
     let reference = debrid_reference(profile_id, provider)?;
+    let previous = store.get(&reference).await.ok();
     store
         .put(
             &reference,
@@ -355,7 +425,13 @@ pub async fn configure_debrid(
     let status = match client.account_status().await {
         Ok(status) => status,
         Err(error) => {
-            let _ = store.delete(&reference).await;
+            if let Some(previous) = previous {
+                let _ = store
+                    .put(&reference, SecretKind::DebridCredential, previous)
+                    .await;
+            } else {
+                let _ = store.delete(&reference).await;
+            }
             return Err(error.into());
         }
     };
@@ -559,7 +635,10 @@ pub async fn enabled_debrid_providers(
     let mut providers = Vec::<Arc<dyn DebridProvider>>::new();
     while let Some(row) = rows.next().await.map_err(|_| IntegrationError::Database)? {
         let provider_name: String = row.get(0).map_err(|_| IntegrationError::Database)?;
-        let reference: String = row.get(1).map_err(|_| IntegrationError::Database)?;
+        let Some(reference): Option<String> = row.get(1).map_err(|_| IntegrationError::Database)?
+        else {
+            continue;
+        };
         let Some(provider) = provider_from_db(&provider_name) else {
             continue;
         };

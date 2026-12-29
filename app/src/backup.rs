@@ -224,14 +224,19 @@ fn read_secret_export_blocking(
     path: &Path,
     passphrase: &str,
 ) -> Result<Vec<SecretExportEntry>, BackupError> {
+    const MAX_SECRETS_BYTES: u64 = 8 * 1024 * 1024;
     let file = File::open(path).map_err(|_| BackupError::Filesystem)?;
     let mut archive = ZipArchive::new(file).map_err(|_| BackupError::InvalidArchive)?;
     let mut encrypted = Vec::new();
     archive
         .by_name("secrets.enc")
         .map_err(|_| BackupError::InvalidArchive)?
+        .take(MAX_SECRETS_BYTES + 1)
         .read_to_end(&mut encrypted)
         .map_err(|_| BackupError::Filesystem)?;
+    if encrypted.len() as u64 > MAX_SECRETS_BYTES {
+        return Err(BackupError::InvalidArchive);
+    }
     decrypt_secret_payload(&encrypted, passphrase)
 }
 
@@ -389,13 +394,22 @@ fn json_to_sql(value: serde_json::Value) -> turso::Value {
 }
 
 fn read_and_validate(path: &Path) -> Result<(BackupManifestV1, DatabasePayload), BackupError> {
+    const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+    const MAX_DATABASE_BYTES: u64 = 128 * 1024 * 1024;
     let file = File::open(path).map_err(|_| BackupError::Filesystem)?;
     let mut archive = ZipArchive::new(file).map_err(|_| BackupError::InvalidArchive)?;
     let manifest: BackupManifestV1 = {
-        let mut file = archive
+        let mut bytes = Vec::new();
+        archive
             .by_name("manifest.json")
-            .map_err(|_| BackupError::InvalidArchive)?;
-        serde_json::from_reader(&mut file).map_err(|_| BackupError::InvalidArchive)?
+            .map_err(|_| BackupError::InvalidArchive)?
+            .take(MAX_MANIFEST_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| BackupError::Filesystem)?;
+        if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err(BackupError::InvalidArchive);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| BackupError::InvalidArchive)?
     };
     if manifest.version != BACKUP_VERSION {
         return Err(BackupError::UnsupportedVersion);
@@ -404,10 +418,15 @@ fn read_and_validate(path: &Path) -> Result<(BackupManifestV1, DatabasePayload),
         let file = archive
             .by_name("database.json")
             .map_err(|_| BackupError::InvalidArchive)?;
-        let mut reader = HashingReader::new(file);
-        let payload =
-            serde_json::from_reader(&mut reader).map_err(|_| BackupError::InvalidArchive)?;
-        std::io::copy(&mut reader, &mut std::io::sink()).map_err(|_| BackupError::Filesystem)?;
+        let mut reader = HashingReader::new(file.take(MAX_DATABASE_BYTES + 1));
+        let mut bytes = Vec::new();
+        reader
+            .read_to_end(&mut bytes)
+            .map_err(|_| BackupError::Filesystem)?;
+        if bytes.len() as u64 > MAX_DATABASE_BYTES {
+            return Err(BackupError::InvalidArchive);
+        }
+        let payload = serde_json::from_slice(&bytes).map_err(|_| BackupError::InvalidArchive)?;
         (payload, reader.finalize().to_hex().to_string())
     };
     if checksum != manifest.payload_checksum {
@@ -456,6 +475,16 @@ fn validate_payload(payload: &DatabasePayload) -> Result<(), BackupError> {
         if expected == 0 || rows.iter().any(|row| row.len() != expected) {
             return Err(BackupError::InvalidArchive);
         }
+    }
+    if let Some(pin_idx) = table_columns("local_profiles")
+        .iter()
+        .position(|col| *col == "pin_hash")
+        && let Some(rows) = payload.tables.get("local_profiles")
+        && rows
+            .iter()
+            .any(|row| row.get(pin_idx).is_some_and(|cell| !cell.is_null()))
+    {
+        return Err(BackupError::InvalidArchive);
     }
     Ok(())
 }

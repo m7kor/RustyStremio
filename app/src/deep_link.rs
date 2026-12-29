@@ -546,6 +546,12 @@ fn parse_discover(url: &Url, segments: &[String]) -> anyhow::Result<DeepLink> {
         return Ok(DeepLink::Tab(Tab::Discover));
     }
     let base = Url::parse(required_segment(segments, 1, "catalog transport URL")?)?;
+    if !matches!(base.scheme(), "http" | "https") {
+        return Err(anyhow::anyhow!(
+            "unsupported catalog transport URL scheme {:?}",
+            base.scheme()
+        ));
+    }
     let media_type = required_segment(segments, 2, "catalog media type")?;
     let catalog_id = required_segment(segments, 3, "catalog id")?;
     let extra = url
@@ -603,7 +609,16 @@ fn parse_calendar(segments: &[String]) -> anyhow::Result<DeepLink> {
 
 fn parse_addons(segments: &[String]) -> anyhow::Result<DeepLink> {
     match segments.get(2).filter(|value| !value.is_empty()) {
-        Some(transport_url) => Ok(DeepLink::AddonDetails(Url::parse(transport_url)?)),
+        Some(transport_url) => {
+            let parsed = Url::parse(transport_url)?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(anyhow::anyhow!(
+                    "unsupported addon URL scheme {:?}",
+                    parsed.scheme()
+                ));
+            }
+            Ok(DeepLink::AddonDetails(parsed))
+        }
         None => Ok(DeepLink::Tab(Tab::Addons)),
     }
 }

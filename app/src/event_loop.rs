@@ -142,7 +142,10 @@ fn schedule_debrid_annotations(
             return;
         }
         let views = {
-            let model = runtime.model().expect("model read failed");
+            let Ok(model) = runtime.model() else {
+                tracing::warn!("failed to read runtime model during debrid availability update");
+                return;
+            };
             playback_selections.rebuild(&model.meta_details, &model.ctx.profile.addons)
         };
         let _ = slint::invoke_from_event_loop(move || {
@@ -310,7 +313,10 @@ pub fn start_event_loop(
                     let state_started = std::time::Instant::now();
                     #[cfg(debug_assertions)]
                     let lock_start = std::time::Instant::now();
-                    let model = runtime.model().expect("model read failed");
+                    let Ok(model) = runtime.model() else {
+                        tracing::warn!("failed to read runtime model on state update");
+                        continue;
+                    };
                     let discord_enabled = model.ctx.profile.settings.discord_rpc_enabled;
                     if last_discord_enabled != Some(discord_enabled) {
                         last_discord_enabled = Some(discord_enabled);
@@ -621,6 +627,11 @@ pub fn start_event_loop(
                             fingerprint.str(&stream.provider);
                             fingerprint.optional_str(stream.thumbnail.as_deref());
                             fingerprint.u64(stream.progress.to_bits().into());
+                            fingerprint.u64(stream.score as u32 as u64);
+                            fingerprint.bool(stream.filtered);
+                            for reason in &stream.score_reasons {
+                                fingerprint.str(reason);
+                            }
                         }
                         fingerprint.finish()
                     });

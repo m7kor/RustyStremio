@@ -224,10 +224,6 @@ impl PreviewRuntime {
         client.initialize()?;
 
         let shared = Arc::new(SharedMailbox::default());
-        client.set_wakeup_callback(
-            Some(wakeup_preview),
-            Arc::as_ptr(&shared).cast_mut().cast::<c_void>(),
-        );
         let controller = PreviewController {
             shared: shared.clone(),
         };
@@ -235,6 +231,12 @@ impl PreviewRuntime {
         let worker = thread::Builder::new()
             .name("mpv-preview".to_owned())
             .spawn(move || {
+                // Register wakeup callback inside the worker thread so a failed
+                // spawn can never leave libmpv holding a dangling raw pointer.
+                client.set_wakeup_callback(
+                    Some(wakeup_preview),
+                    Arc::as_ptr(&shared).cast_mut().cast::<c_void>(),
+                );
                 worker_main(client, shared, config, sink, started_at.elapsed());
             })
             .map_err(|error| MpvError::InvalidNode(format!("could not start worker: {error}")))?;
@@ -503,6 +505,8 @@ fn handle_control(
             match load_source(client, shared, config, revision, &requested) {
                 Ok(Some(loaded)) => {
                     if is_source_current(shared, revision) {
+                        let latest_muted = lock_mailbox(shared).muted;
+                        let _ = client.set_flag("mute", latest_muted);
                         sink(PreviewEvent::Playing {
                             generation: loaded.generation,
                             duration: loaded.duration,

@@ -102,6 +102,39 @@ fn submit_sequential(
     }
 }
 
+static LOOPBACK_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+static EMBEDDED_SERVER_AUTH: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+
+/// Registers the embedded streaming server's origin and per-run auth token so
+/// loopback `stremio-core` requests omit the external `Origin` header and
+/// attach `X-Stremio-Token` strictly to that exact origin.
+pub fn set_embedded_server_auth(base_url: &str, token: String) {
+    if let Ok(parsed) = url::Url::parse(base_url) {
+        let origin = parsed.origin().ascii_serialization();
+        let _ = EMBEDDED_SERVER_AUTH.set((origin, token));
+    }
+}
+
+fn embedded_server_token_for(url_str: &str) -> Option<&'static str> {
+    let (expected_origin, token) = EMBEDDED_SERVER_AUTH.get()?;
+    let parsed = url::Url::parse(url_str).ok()?;
+    (parsed.origin().ascii_serialization() == *expected_origin).then_some(token.as_str())
+}
+
+fn is_loopback_url(url_str: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url_str) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let bare = host.trim_matches(['[', ']']);
+    bare.eq_ignore_ascii_case("localhost")
+        || bare
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 fn get_http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
         let mut headers = reqwest::header::HeaderMap::new();
@@ -115,6 +148,17 @@ fn get_http_client() -> &'static reqwest::Client {
             .connect_timeout(std::time::Duration::from_secs(10))
             .build()
             .expect("Failed to build HTTP client")
+    })
+}
+
+fn get_loopback_http_client() -> &'static reqwest::Client {
+    LOOPBACK_HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent("Stremio-Native/1")
+            .timeout(std::time::Duration::from_secs(15))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .build()
+            .expect("Failed to build loopback HTTP client")
     })
 }
 
@@ -184,7 +228,12 @@ impl DesktopEnv {
         for<'de> OUT: Deserialize<'de> + Send + 'static,
     {
         let (parts, body) = request.into_parts();
-        let client = get_http_client();
+        let url_str = parts.uri.to_string();
+        let client = if is_loopback_url(&url_str) {
+            get_loopback_http_client()
+        } else {
+            get_http_client()
+        };
         if let Some(cache_request) = http_cache::CacheRequest::classify(&parts) {
             return http_cache::fetch(cache_request, client.clone()).await;
         }
@@ -197,7 +246,6 @@ impl DesktopEnv {
             _ => reqwest::Method::GET,
         };
 
-        let url_str = parts.uri.to_string();
         let log_url = sanitized_url_for_log(&url_str);
         tracing::debug!(method = ?parts.method, url = %log_url, "Sending Core API request");
 
@@ -205,6 +253,9 @@ impl DesktopEnv {
 
         for (key, val) in parts.headers.iter() {
             req_builder = req_builder.header(key.as_str(), val.as_bytes());
+        }
+        if let Some(token) = embedded_server_token_for(&url_str) {
+            req_builder = req_builder.header("x-stremio-token", token);
         }
 
         if parts.method != http::Method::GET {
@@ -487,7 +538,8 @@ pub(crate) async fn get_db_conn() -> Result<turso::Connection, EnvError> {
     })?;
     let conn = db.connect().map_err(|e| EnvError::Other(e.to_string()))?;
     conn.execute_batch(
-        "PRAGMA synchronous = NORMAL;
+        "PRAGMA foreign_keys = ON;
+         PRAGMA synchronous = NORMAL;
          PRAGMA temp_store = MEMORY;
          PRAGMA cache_size = -10000;
          PRAGMA busy_timeout = 1000;",

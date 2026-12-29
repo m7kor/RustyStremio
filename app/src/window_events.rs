@@ -147,7 +147,18 @@ fn import_torrent(
             .file_stem()
             .and_then(|name| name.to_str())
             .map(ToOwned::to_owned);
-        let read_result = tokio::task::spawn_blocking(move || std::fs::read(path)).await;
+        let read_result = tokio::task::spawn_blocking(move || {
+            const MAX_TORRENT_BYTES: u64 = 32 * 1024 * 1024;
+            let len = std::fs::metadata(&path)?.len();
+            if len > MAX_TORRENT_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "torrent file exceeds 32 MiB limit",
+                ));
+            }
+            std::fs::read(path)
+        })
+        .await;
         match read_result {
             Ok(Ok(bytes)) => {
                 tracing::info!(path = %display_path, "opening dropped torrent file in torrent details page");
@@ -264,13 +275,18 @@ mod windows_drop {
 
     fn read_wide_from_hglobal(hglobal: HGLOBAL) -> Option<String> {
         // SAFETY: `hglobal` comes from a valid TYMED_HGLOBAL STGMEDIUM.
+        let byte_len = unsafe { windows::Win32::System::Memory::GlobalSize(hglobal) };
+        let max_units = byte_len / std::mem::size_of::<u16>();
+        if max_units == 0 {
+            return None;
+        }
         let ptr = unsafe { GlobalLock(hglobal) } as *const u16;
         if ptr.is_null() {
             return None;
         }
         let result = unsafe {
             let mut len = 0usize;
-            while *ptr.add(len) != 0 {
+            while len < max_units && *ptr.add(len) != 0 {
                 len += 1;
             }
             String::from_utf16(std::slice::from_raw_parts(ptr, len)).ok()

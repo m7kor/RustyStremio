@@ -249,7 +249,10 @@ pub fn setup_ui_callbacks(
             let clipboard = clipboard.clone();
             let selection_id = selection_id.to_string();
             tokio::spawn(async move {
-                let model = rt.model().expect("model read failed");
+                let Ok(model) = rt.model() else {
+                    tracing::warn!("failed to read runtime model in callback");
+                    return;
+                };
                 let settings = model.ctx.profile.settings.clone();
                 let streaming_server_url = model.streaming_server.base_url.clone();
                 drop(model);
@@ -298,7 +301,10 @@ pub fn setup_ui_callbacks(
             let ui_weak = ui_weak.clone();
             let selection_id = selection_id.to_string();
             tokio::spawn(async move {
-                let model = rt.model().expect("model read failed");
+                let Ok(model) = rt.model() else {
+                    tracing::warn!("failed to read runtime model in callback");
+                    return;
+                };
                 let settings = model.ctx.profile.settings.clone();
                 let streaming_server_url = model.streaming_server.base_url.clone();
                 drop(model);
@@ -352,7 +358,10 @@ pub fn setup_ui_callbacks(
             let selection_id = selection_id.to_string();
             tokio::spawn(async move {
                 let (settings, streaming_server_url, title) = {
-                    let model = rt.model().expect("model read failed");
+                    let Ok(model) = rt.model() else {
+                        tracing::warn!("failed to read runtime model for download link");
+                        return;
+                    };
                     (
                         model.ctx.profile.settings.clone(),
                         model.streaming_server.base_url.clone(),
@@ -458,7 +467,10 @@ fn project_current_streams(
     ui_weak: &slint::Weak<MainWindow>,
 ) {
     let views = {
-        let model = runtime.model().expect("model read failed");
+        let Ok(model) = runtime.model() else {
+            tracing::warn!("failed to read runtime model for stream projection");
+            return;
+        };
         playback_selections.rebuild(&model.meta_details, &model.ctx.profile.addons)
     };
     if let Some(ui) = ui_weak.upgrade() {

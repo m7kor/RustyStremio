@@ -452,6 +452,7 @@ async fn finish_startup(
         rand::rng().fill(&mut bytes);
         hex::encode(bytes)
     };
+    let server_token_for_core = server_auth_token.clone();
     let server_cfg = stream_server::ServerConfig {
         http_addr: std::net::SocketAddr::from(([127, 0, 0, 1], config.torrent_port)),
         config_dir: Some(paths::get().streaming_server().to_path_buf()),
@@ -476,6 +477,7 @@ async fn finish_startup(
         .await
         .map_err(|error| anyhow::anyhow!("storage startup task failed: {error}"))?;
     let server_url = format!("http://{}", server_handle.http_addr());
+    core_env::set_embedded_server_auth(&server_url, server_token_for_core);
     startup_storage.profile.settings.streaming_server_url = url::Url::parse(&server_url)?;
     ui.set_server_url(server_url.into());
     ui.set_server_status("Online".into());
@@ -1028,16 +1030,25 @@ fn setup_profile_management(ui: &MainWindow) {
                     {
                         return Err(profiles::ProfileError::LastOwner);
                     }
-                    core_env::delete_profile_credential(profile_id.as_str())
-                        .await
-                        .map_err(|error| profiles::ProfileError::Database(error.to_string()))?;
-                    secure_settings::delete_profile_credentials(profile_id.as_str())
-                        .await
-                        .map_err(|error| profiles::ProfileError::Database(error.to_string()))?;
-                    integrations::delete_profile_credentials(profile_id.as_str())
-                        .await
-                        .map_err(|error| profiles::ProfileError::Database(error.to_string()))?;
-                    profiles::delete_profile(&profile_id).await
+                    // Delete the DB row atomically first so a concurrent switch,
+                    // LastOwner guard, or DB failure never permanently wipes
+                    // the profile's OS vault secrets.
+                    profiles::delete_profile(&profile_id).await?;
+                    if let Err(error) = core_env::delete_profile_credential(profile_id.as_str()).await
+                    {
+                        tracing::warn!(%error, profile = %profile_id.as_str(), "failed to clear core vault credential after profile delete");
+                    }
+                    if let Err(error) =
+                        secure_settings::delete_profile_credentials(profile_id.as_str()).await
+                    {
+                        tracing::warn!(%error, profile = %profile_id.as_str(), "failed to clear secure settings credential after profile delete");
+                    }
+                    if let Err(error) =
+                        integrations::delete_profile_credentials(profile_id.as_str()).await
+                    {
+                        tracing::warn!(%error, profile = %profile_id.as_str(), "failed to clear integration credentials after profile delete");
+                    }
+                    Ok(())
                 }
                 .await;
                 match result {

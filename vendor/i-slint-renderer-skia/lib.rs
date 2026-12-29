@@ -13,6 +13,21 @@ use std::cell::{Cell, RefCell};
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static EXTERNAL_GL_RESET_TRACKING: AtomicBool = AtomicBool::new(false);
+static EXTERNAL_GL_STATE_DIRTY: AtomicBool = AtomicBool::new(false);
+
+/// Opts this process into skipping `gr_context.reset(None)` after `BeforeRendering`
+/// unless the rendering notifier explicitly reports OpenGL state mutation.
+pub fn enable_external_gl_reset_tracking() {
+    EXTERNAL_GL_RESET_TRACKING.store(true, Ordering::Release);
+}
+
+/// Marks Skia's cached OpenGL state as dirty for the current `BeforeRendering` pass.
+pub fn mark_external_gl_state_dirty() {
+    EXTERNAL_GL_STATE_DIRTY.store(true, Ordering::Release);
+}
 
 use i_slint_core::Brush;
 use i_slint_core::api::{
@@ -809,8 +824,15 @@ impl SkiaRenderer {
                 }
 
                 // External OpenGL/GPU rendering in BeforeRendering (e.g. libmpv)
-                // can mutate driver state that Skia caches internally.
-                if let Some(ctx) = gr_context.as_mut() {
+                // can mutate driver state that Skia caches internally. Skip the
+                // expensive full reset on clean frames (e.g. while the player is
+                // hidden) when the consumer has opted into dirty tracking.
+                let should_reset = if EXTERNAL_GL_RESET_TRACKING.load(Ordering::Acquire) {
+                    EXTERNAL_GL_STATE_DIRTY.swap(false, Ordering::AcqRel)
+                } else {
+                    true
+                };
+                if should_reset && let Some(ctx) = gr_context.as_mut() {
                     ctx.reset(None);
                 }
             }

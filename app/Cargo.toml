@@ -19,6 +19,7 @@ slint = { workspace = true, features = [
     "system-tray",
     "unstable-winit-030",
 ] }
+i-slint-renderer-skia = { path = "../vendor/i-slint-renderer-skia", default-features = false }
 tokio = { workspace = true, features = ["full"] }
 tokio-util = { workspace = true, features = ["rt"] }
 serde = { workspace = true, features = ["derive"] }

@@ -96,6 +96,188 @@ struct PlaybackEventInbox {
     closed: AtomicBool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExternalPlayerKind {
+    Mpv,
+    Vlc,
+    PotPlayer,
+    MpcHc,
+}
+
+fn external_player_args(
+    kind: ExternalPlayerKind,
+    url: &str,
+    start_secs: f64,
+    subtitle_url: Option<&str>,
+) -> Vec<String> {
+    let start_whole = start_secs.max(0.0).floor() as u64;
+    let sub = subtitle_url.filter(|s| s.starts_with("http://") || s.starts_with("https://"));
+    match kind {
+        ExternalPlayerKind::Mpv => {
+            let mut args = Vec::new();
+            if start_whole > 0 {
+                args.push(format!("--start={start_whole}"));
+            }
+            if let Some(sub) = sub {
+                args.push(format!("--sub-file={sub}"));
+            }
+            args.push(url.to_owned());
+            args
+        }
+        ExternalPlayerKind::Vlc => {
+            let mut args = Vec::new();
+            if start_whole > 0 {
+                args.push(format!("--start-time={start_whole}"));
+            }
+            if let Some(sub) = sub {
+                args.push(format!("--sub-file={sub}"));
+            }
+            args.push(url.to_owned());
+            args
+        }
+        ExternalPlayerKind::PotPlayer => {
+            let mut args = vec![url.to_owned()];
+            if start_whole > 0 {
+                let h = start_whole / 3600;
+                let m = (start_whole % 3600) / 60;
+                let s = start_whole % 60;
+                args.push(format!("/seek={h:02}:{m:02}:{s:02}"));
+            }
+            if let Some(sub) = sub {
+                args.push(format!("/sub={sub}"));
+            }
+            args
+        }
+        ExternalPlayerKind::MpcHc => {
+            let mut args = vec![url.to_owned()];
+            if start_whole > 0 {
+                args.push("/start".to_owned());
+                args.push((start_whole * 1000).to_string());
+            }
+            if let Some(sub) = sub {
+                args.push("/sub".to_owned());
+                args.push(sub.to_owned());
+            }
+            args
+        }
+    }
+}
+
+fn is_safe_external_stream_url(raw: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https"))
+}
+
+#[cfg(target_os = "windows")]
+fn find_external_player_executable(
+    preferred: Option<&str>,
+) -> Option<(ExternalPlayerKind, PathBuf)> {
+    let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    let pf86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+
+    let candidates: &[(ExternalPlayerKind, &[&str], &[&str])] = &[
+        (
+            ExternalPlayerKind::Mpv,
+            &["mpv"],
+            &["mpv.exe", r"mpv\mpv.exe", r"Programs\mpv\mpv.exe"],
+        ),
+        (
+            ExternalPlayerKind::Vlc,
+            &["vlc"],
+            &[r"VideoLAN\VLC\vlc.exe"],
+        ),
+        (
+            ExternalPlayerKind::PotPlayer,
+            &["potplayer", "pot"],
+            &[
+                r"DAUM\PotPlayer\PotPlayerMini64.exe",
+                r"DAUM\PotPlayer\PotPlayerMini.exe",
+            ],
+        ),
+        (
+            ExternalPlayerKind::MpcHc,
+            &["mpc", "mpc-hc"],
+            &[
+                r"MPC-HC\mpc-hc64.exe",
+                r"MPC-HC\mpc-hc.exe",
+                r"K-Lite Codec Pack\MPC-HC64\mpc-hc64.exe",
+            ],
+        ),
+    ];
+
+    let preferred_lower = preferred
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let mut ordered: Vec<&(ExternalPlayerKind, &[&str], &[&str])> = candidates.iter().collect();
+    if let Some(ref pref) = preferred_lower {
+        ordered.sort_by_key(|(_, aliases, _)| {
+            if aliases.iter().any(|a| pref.contains(a)) {
+                0
+            } else {
+                1
+            }
+        });
+    }
+
+    for (kind, _, rel_paths) in ordered {
+        for base in [pf.as_deref(), pf86.as_deref(), local.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            for rel in *rel_paths {
+                let candidate = base.join(rel);
+                if candidate.is_file() {
+                    return Some((*kind, candidate));
+                }
+            }
+        }
+        let exe_name = match kind {
+            ExternalPlayerKind::Mpv => "mpv.exe",
+            ExternalPlayerKind::Vlc => "vlc.exe",
+            ExternalPlayerKind::PotPlayer => "PotPlayerMini64.exe",
+            ExternalPlayerKind::MpcHc => "mpc-hc64.exe",
+        };
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let candidate = dir.join(exe_name);
+                if candidate.is_file() {
+                    return Some((*kind, candidate));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn launch_external_player(
+    preferred: Option<&str>,
+    url: &str,
+    start_secs: f64,
+    subtitle_url: Option<&str>,
+) -> std::io::Result<bool> {
+    if !is_safe_external_stream_url(url) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing non-HTTP(S) external stream URL",
+        ));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let Some((kind, exe)) = find_external_player_executable(preferred) else {
+            return Ok(false);
+        };
+        let args = external_player_args(kind, url, start_secs, subtitle_url);
+        std::process::Command::new(exe).args(args).spawn()?;
+        return Ok(true);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (preferred, start_secs, subtitle_url);
+        Ok(false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -611,6 +793,8 @@ impl SessionState {
 
     fn begin_subtitle_reload(&mut self) {
         self.loaded_subtitle_urls.clear();
+        self.dropped_subtitle_keys.clear();
+        self.pending_dropped_subtitles.clear();
         self.media_loaded = false;
         subtitle_origins()
             .write()
@@ -1314,10 +1498,13 @@ impl NativePlayback {
             log_command(controller.send(PlaybackCommand::SetSubtitleScale(
                 f64::from(settings.subtitles_size) / 100.0,
             )));
+            log_command(controller.send(PlaybackCommand::SetSubtitlePosition(
+                mpv_sub_pos_from_offset(f64::from(settings.subtitles_offset)),
+            )));
             log_command(
-                controller.send(PlaybackCommand::SetSubtitlePosition(f64::from(
-                    100_u8.saturating_sub(settings.subtitles_offset),
-                ))),
+                controller.send(PlaybackCommand::SetSecondarySubtitlePosition(
+                    mpv_sub_pos_from_offset(15.0),
+                )),
             );
             ui.set_player_seek_step_seconds(settings.seek_time_duration as f32 / 1_000.0);
             ui.set_player_short_seek_step_seconds(
@@ -1488,7 +1675,11 @@ impl NativePlaybackBridge {
         {
             let mut session = lock_session(&self.session);
             cancel_sleep_timer(&mut session);
-            *session = SessionState::default();
+            let next_generation = session.playback_generation.wrapping_add(1);
+            *session = SessionState {
+                playback_generation: next_generation,
+                ..SessionState::default()
+            };
         }
         log_command(self.controller.send(PlaybackCommand::Stop));
         self.thumbnails.leave();
@@ -2030,7 +2221,17 @@ impl NativePlaybackBridge {
             session.register_subtitles(collect_player_subtitles(player, addon_names));
             session.take_pending_subtitles()
         };
-        send_external_subtitles(&self.controller, pending_subtitles, ui, None);
+        let preferred_lang = self
+            .core
+            .model()
+            .ok()
+            .and_then(|model| model.ctx.profile.settings.subtitles_language.clone());
+        send_external_subtitles(
+            &self.controller,
+            pending_subtitles,
+            ui,
+            preferred_lang.as_deref(),
+        );
     }
 
     fn install_callbacks(
@@ -2598,20 +2799,55 @@ impl NativePlaybackBridge {
             let core = core.clone();
             let weak = ui.as_weak();
             let session = self.session.clone();
+            let controller = self.controller.clone();
             move || {
+                let preferred_player = core
+                    .model()
+                    .ok()
+                    .and_then(|model| model.ctx.profile.settings.player_type.clone());
                 if let Ok(model) = core.model()
                     && let Some(reason) = Self::parental_block_message(&model.player)
                 {
                     show_player_error(&weak, reason.to_owned());
                     return;
                 }
-                let url = lock_session(&session).url.clone();
+                let (url, start_secs, sub_url) = {
+                    let guard = lock_session(&session);
+                    (
+                        guard.url.clone(),
+                        guard.last_time as f64,
+                        guard.loaded_subtitle_urls.iter().next().cloned(),
+                    )
+                };
                 let Some(url) = url else {
                     tracing::warn!("cannot open an external player before a stream is loaded");
                     return;
                 };
-                if let Err(error) = crate::callbacks::open_safe_http_url(&url) {
-                    tracing::error!(%error, %url, "failed to open stream in an external player");
+                match launch_external_player(
+                    preferred_player.as_deref(),
+                    &url,
+                    start_secs,
+                    sub_url.as_deref(),
+                ) {
+                    Ok(true) => {
+                        log_command(controller.send(PlaybackCommand::SetPaused(true)));
+                    }
+                    Ok(false) => {
+                        if let Err(error) = crate::callbacks::open_safe_http_url(&url) {
+                            tracing::error!(
+                                %error,
+                                %url,
+                                "failed to open stream in default external handler"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, %url, "failed to launch external player");
+                        show_player_error(
+                            &weak,
+                            format!("Could not open external player: {error}"),
+                        );
+                    }
                 }
             }
         });
@@ -3294,6 +3530,11 @@ impl NativePlaybackBridge {
         if let Some(task) = session.tidb_task.take() {
             task.abort();
         }
+        if let Some(task) = session.aniskip_task.take() {
+            task.abort();
+        }
+        session.stream_switch_position = None;
+        session.pending_pause_restore = None;
         if let Some(task) = session.recovery_task.take() {
             task.abort();
         }
@@ -3599,7 +3840,7 @@ fn handle_event(
                         }
                     });
                 }
-            } else {
+            } else if reason == EndReason::Error {
                 match schedule_automatic_recovery(
                     &read_state(state_slot),
                     session,
@@ -3617,6 +3858,11 @@ fn handle_event(
                         );
                     }
                 }
+            } else {
+                // `Stopped`, `Quit`, and `Redirect` occur during normal close or
+                // stream/episode switches and must not consume retry budgets or
+                // show a spurious failure screen.
+                tracing::debug!(?reason, "ignoring non-error playback end event");
             }
         }
         PlaybackEvent::FrameCaptured { request_id, path } => {
@@ -3870,7 +4116,7 @@ fn project_core_playback_state(
         .and_then(|meta_item| meta_item.content.as_ref().and_then(Loadable::ready));
 
     let tidb_request = if needs_tidb_request {
-        meta_item.map(|meta_item| {
+        meta_item.and_then(|meta_item| {
             let season = model
                 .player
                 .series_info
@@ -3887,9 +4133,11 @@ fn project_core_playback_state(
             } else if let Some(stripped) = source_id.strip_prefix("tmdb:") {
                 ("tmdb_id", stripped.to_owned())
             } else {
-                ("tmdb_id", source_id.to_owned())
+                // Skip TheIntroDB for non-IMDb/TMDB IDs (e.g., mal:/anilist:/kitsu:)
+                // so AniSkip can resolve directly without a wasted failing request.
+                return None;
             };
-            TidbRequest {
+            Some(TidbRequest {
                 video_key: format!(
                     "{}:{}:{}:{duration_secs}",
                     source_id,
@@ -3901,7 +4149,7 @@ fn project_core_playback_state(
                 season,
                 episode,
                 duration_secs,
-            }
+            })
         })
     } else {
         None
@@ -4394,6 +4642,7 @@ fn expand_language_code(code: &str) -> String {
     let code_lower = code.to_lowercase();
     match code_lower.as_str() {
         "eng" | "en" | "english" => "eng,en,english".to_string(),
+        "ara" | "ar" | "arabic" => "ara,ar,arabic".to_string(),
         "fre" | "fra" | "fr" | "french" => "fre,fra,fr,french".to_string(),
         "ger" | "deu" | "de" | "german" => "ger,deu,de,german".to_string(),
         "spa" | "es" | "spanish" => "spa,es,spanish".to_string(),
@@ -4401,6 +4650,12 @@ fn expand_language_code(code: &str) -> String {
         "por" | "pt" | "portuguese" => "por,pt,portuguese".to_string(),
         "rus" | "ru" | "russian" => "rus,ru,russian".to_string(),
         "zho" | "chi" | "zh" | "chinese" => "zho,chi,zh,chinese".to_string(),
+        "tur" | "tr" | "turkish" => "tur,tr,turkish".to_string(),
+        "fas" | "per" | "fa" | "persian" | "farsi" => "fas,per,fa,persian,farsi".to_string(),
+        "pol" | "pl" | "polish" => "pol,pl,polish".to_string(),
+        "nld" | "dut" | "nl" | "dutch" => "nld,dut,nl,dutch".to_string(),
+        "ces" | "cze" | "cs" | "czech" => "ces,cze,cs,czech".to_string(),
+        "heb" | "he" | "hebrew" => "heb,he,hebrew".to_string(),
         "hin" | "hi" | "hindi" => "hin,hi,hindi".to_string(),
         "mal" | "ml" | "malayalam" => "mal,ml,malayalam".to_string(),
         "tam" | "ta" | "tamil" => "tam,ta,tamil".to_string(),
@@ -4472,18 +4727,6 @@ fn restore_stream_state(
         if let Some(delay) = stream_state.subtitle_delay {
             log_command(controller.send(PlaybackCommand::SetSubtitleDelay(delay)));
         }
-        if let Some(scale) = stream_state.subtitle_size {
-            log_command(
-                controller.send(PlaybackCommand::SetSubtitleScale(f64::from(scale) / 100.0)),
-            );
-        }
-        if let Some(offset) = stream_state.subtitle_offset {
-            log_command(
-                controller.send(PlaybackCommand::SetSubtitlePosition(f64::from(
-                    100.0 - offset.clamp(0.0, 100.0),
-                ))),
-            );
-        }
         if let Some(delay) = stream_state.audio_delay {
             log_command(controller.send(PlaybackCommand::SetAudioDelay(delay)));
         }
@@ -4503,6 +4746,14 @@ fn restore_stream_state(
         }
     }
 
+    let default_subtitle_size = settings
+        .as_ref()
+        .map(|s| f32::from(s.subtitles_size))
+        .unwrap_or(100.0);
+    let default_subtitle_offset = settings
+        .as_ref()
+        .map(|s| f32::from(s.subtitles_offset))
+        .unwrap_or(5.0);
     let weak = ui.clone();
     let subtitle_delay = stream_state
         .as_ref()
@@ -4512,11 +4763,18 @@ fn restore_stream_state(
     let subtitle_size = stream_state
         .as_ref()
         .and_then(|s| s.subtitle_size)
-        .unwrap_or(100.0);
+        .unwrap_or(default_subtitle_size);
     let subtitle_offset = stream_state
         .as_ref()
         .and_then(|s| s.subtitle_offset)
-        .unwrap_or(100.0);
+        .unwrap_or(default_subtitle_offset)
+        .clamp(0.0, 100.0);
+    log_command(controller.send(PlaybackCommand::SetSubtitleScale(
+        f64::from(subtitle_size) / 100.0,
+    )));
+    log_command(controller.send(PlaybackCommand::SetSubtitlePosition(
+        mpv_sub_pos_from_offset(f64::from(subtitle_offset)),
+    )));
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = weak.upgrade() {
             ui.set_player_subtitle_delay_seconds(subtitle_delay);
@@ -4524,6 +4782,12 @@ fn restore_stream_state(
             ui.set_player_subtitle_offset_percent(subtitle_offset);
         }
     });
+}
+
+/// Converts Stremio's bottom-up subtitle offset (`0` = bottom, `100` = top) to
+/// libmpv's top-down `sub-pos` (`0` = top, `100` = bottom).
+pub(crate) fn mpv_sub_pos_from_offset(offset_from_bottom: f64) -> f64 {
+    (100.0 - offset_from_bottom.clamp(0.0, 100.0)).clamp(0.0, 100.0)
 }
 
 fn schedule_ui_state(
@@ -4862,6 +5126,7 @@ fn install_renderer(
     let mut allocated_size: Option<(i32, i32)> = None;
     let mut pending_size: Option<(i32, i32)> = None;
     let mut pending_size_since = Instant::now();
+    i_slint_renderer_skia::enable_external_gl_reset_tracking();
     ui.window()
         .set_rendering_notifier(move |state, graphics_api| {
             let is_rendering_setup = matches!(&state, slint::RenderingState::RenderingSetup);
@@ -4937,6 +5202,7 @@ fn install_renderer(
                                 "validated shared OpenGL shader capability"
                             );
                             dispatch_shader_update(&controller, &window_weak, shader_update);
+                            i_slint_renderer_skia::mark_external_gl_state_dirty();
                             match ensure_render_target(&ui, &mut render_context) {
                                 Ok(ready) => render_target_ready = ready,
                                 Err(error) => tracing::error!(
@@ -4985,10 +5251,21 @@ fn install_renderer(
                         );
                     }
                     if !player_visible {
-                        if let Some(context) = context.as_mut()
-                            && let Err(error) = context.process_updates(false)
-                        {
-                            tracing::error!(%error, "MPV hidden-frame update processing failed");
+                        if let Some(context) = context.as_mut() {
+                            match context.process_updates(false) {
+                                Ok(true) => {
+                                    // `process_updates(false)` drained pending updates and
+                                    // called `prepare_for_mpv` / `render_update`.
+                                    i_slint_renderer_skia::mark_external_gl_state_dirty();
+                                }
+                                Ok(false) => {}
+                                Err(error) => {
+                                    tracing::error!(
+                                        %error,
+                                        "MPV hidden-frame update processing failed"
+                                    );
+                                }
+                            }
                         }
                         return;
                     }
@@ -4999,6 +5276,12 @@ fn install_renderer(
                             i32::try_from(size.width).unwrap_or(i32::MAX),
                             i32::try_from(size.height).unwrap_or(i32::MAX),
                         );
+                        let is_minimized = requested_size.0 <= 0 || requested_size.1 <= 0;
+                        if is_minimized {
+                            // Keep the existing render target allocated across minimize/restore
+                            // so restoring the window paints immediately without a 100ms stall.
+                            return;
+                        }
                         if pending_size != Some(requested_size) {
                             pending_size = Some(requested_size);
                             pending_size_since = Instant::now();
@@ -5008,16 +5291,21 @@ fn install_renderer(
                         if !context.has_video_textures()
                             || (allocated_size != Some(requested_size) && resize_settled)
                         {
+                            i_slint_renderer_skia::mark_external_gl_state_dirty();
                             match ensure_render_target_size(&ui, context, requested_size) {
                                 Ok(ready) => {
                                     render_target_ready = ready;
-                                    allocated_size = Some(requested_size);
+                                    if ready {
+                                        allocated_size = Some(requested_size);
+                                    }
                                 }
                                 Err(error) => tracing::error!(
                                     %error,
                                     "MPV video render target creation failed"
                                 ),
                             }
+                        } else if allocated_size != Some(requested_size) {
+                            ui.window().request_redraw();
                         }
                     } else {
                         render_target_ready = false;
@@ -5027,6 +5315,7 @@ fn install_renderer(
                     }
                     let size = ui.window().size();
                     if let Some(context) = context.as_mut() {
+                        i_slint_renderer_skia::mark_external_gl_state_dirty();
                         let render_result = context.render();
                         if let Some(code) = context.take_gl_error() {
                             tracing::error!(
@@ -5757,5 +6046,79 @@ mod player_title_tests {
 
         let title = format_player_title(&player, Some(&library));
         assert_eq!(title, Some("The Mandalorian".to_string()));
+    }
+
+    #[test]
+    fn subtitle_offset_maps_bottom_up_to_mpv_sub_pos() {
+        use super::mpv_sub_pos_from_offset;
+        assert_eq!(mpv_sub_pos_from_offset(5.0), 95.0);
+        assert_eq!(mpv_sub_pos_from_offset(0.0), 100.0);
+        assert_eq!(mpv_sub_pos_from_offset(100.0), 0.0);
+        assert_eq!(mpv_sub_pos_from_offset(-10.0), 100.0);
+        assert_eq!(mpv_sub_pos_from_offset(150.0), 0.0);
+    }
+
+    #[test]
+    fn expand_language_code_supports_arabic_and_common_pairs() {
+        use super::expand_language_code;
+        assert_eq!(expand_language_code("ar"), "ara,ar,arabic");
+        assert_eq!(expand_language_code("ara"), "ara,ar,arabic");
+        assert_eq!(expand_language_code("tr"), "tur,tr,turkish");
+        assert_eq!(expand_language_code("fa"), "fas,per,fa,persian,farsi");
+    }
+
+    #[test]
+    fn external_player_args_preserve_start_time_and_http_subtitles() {
+        use super::{ExternalPlayerKind, external_player_args, is_safe_external_stream_url};
+        assert!(is_safe_external_stream_url("https://example.com/v.mp4"));
+        assert!(!is_safe_external_stream_url(
+            "file:///C:/Windows/System32/cmd.exe"
+        ));
+        assert_eq!(
+            external_player_args(
+                ExternalPlayerKind::Mpv,
+                "http://127.0.0.1:11470/stream",
+                125.7,
+                Some("https://subs.example/ar.srt"),
+            ),
+            vec![
+                "--start=125",
+                "--sub-file=https://subs.example/ar.srt",
+                "http://127.0.0.1:11470/stream",
+            ]
+        );
+        assert_eq!(
+            external_player_args(
+                ExternalPlayerKind::Vlc,
+                "http://127.0.0.1:11470/stream",
+                65.0,
+                Some("file:///etc/passwd"),
+            ),
+            vec!["--start-time=65", "http://127.0.0.1:11470/stream"]
+        );
+        assert_eq!(
+            external_player_args(
+                ExternalPlayerKind::PotPlayer,
+                "http://127.0.0.1:11470/stream",
+                3661.0,
+                None,
+            ),
+            vec!["http://127.0.0.1:11470/stream", "/seek=01:01:01"]
+        );
+        assert_eq!(
+            external_player_args(
+                ExternalPlayerKind::MpcHc,
+                "http://127.0.0.1:11470/stream",
+                12.0,
+                Some("https://subs.example/ar.srt"),
+            ),
+            vec![
+                "http://127.0.0.1:11470/stream",
+                "/start",
+                "12000",
+                "/sub",
+                "https://subs.example/ar.srt",
+            ]
+        );
     }
 }

@@ -288,7 +288,7 @@ export component PlayerPage inherits Rectangle {
     in-out property <int> active-audio-idx: 0;
     in-out property <float> subtitle-delay-seconds: 0.0;
     in-out property <float> subtitle-size-percent: 100.0;
-    in-out property <float> subtitle-offset-percent: 100.0;
+    in-out property <float> subtitle-offset-percent: 5.0;
     in-out property <float> secondary-subtitle-size-percent: 85.0;
     in-out property <float> secondary-subtitle-offset-percent: 15.0;
     in-out property <float> audio-delay-seconds: 0.0;
@@ -551,6 +551,8 @@ export component PlayerPage inherits Rectangle {
             && !root.next-popup-dismissed) {
             root.show-next-video-popup = true;
             root.next-video-countdown = max(0, ceil(actual-remaining));
+        } else {
+            root.show-next-video-popup = false;
         }
     }
 
@@ -572,7 +574,11 @@ export component PlayerPage inherits Rectangle {
 
     changed volume => {
         let displayed-level = round(root.volume * 100);
-        if (displayed-level != root.volume-osd-level) {
+        if (root.volume-osd-level < 0) {
+            // Sync initial projected volume without flashing the OSD on startup.
+            root.volume-osd-level = displayed-level;
+            root.volume-osd-value = root.volume;
+        } else if (displayed-level != root.volume-osd-level) {
             root.volume-osd-level = displayed-level;
             root.volume-osd-value = root.volume;
             root.volume-osd-visible = true;
@@ -1431,6 +1437,7 @@ export component PlayerPage inherits Rectangle {
                 active: show-stats-menu;
                 clicked => {
                     show-stats-menu = !show-stats-menu;
+                    show-cast-menu = false;
                     show-speed-menu = false;
                     show-subtitles-menu = false;
                     show-audio-menu = false;
@@ -1446,6 +1453,7 @@ export component PlayerPage inherits Rectangle {
                 active: show-speed-menu;
                 clicked => {
                     show-speed-menu = !show-speed-menu;
+                    show-cast-menu = false;
                     show-stats-menu = false;
                     show-subtitles-menu = false;
                     show-audio-menu = false;
@@ -1461,6 +1469,7 @@ export component PlayerPage inherits Rectangle {
                 active: show-subtitles-menu;
                 clicked => {
                     show-subtitles-menu = !show-subtitles-menu;
+                    show-cast-menu = false;
                     show-stats-menu = false;
                     show-speed-menu = false;
                     show-audio-menu = false;
@@ -1477,6 +1486,7 @@ export component PlayerPage inherits Rectangle {
                 active: show-audio-menu;
                 clicked => {
                     show-audio-menu = !show-audio-menu;
+                    show-cast-menu = false;
                     show-stats-menu = false;
                     show-speed-menu = false;
                     show-subtitles-menu = false;
@@ -1488,10 +1498,11 @@ export component PlayerPage inherits Rectangle {
 
             PlayerIconButton {
                 icon-source: @image-url("../assets/images/icons/settings-upscaler.svg");
-                tooltip: active-shader-preset == 0 ? @tr("Upscaler") : shader-preset-names[active-shader-preset];
+                tooltip: (active-shader-preset > 0 && active-shader-preset < shader-preset-names.length) ? shader-preset-names[active-shader-preset] : @tr("Upscaler");
                 active: show-upscaler-menu;
                 clicked => {
                     show-upscaler-menu = !show-upscaler-menu;
+                    show-cast-menu = false;
                     show-stats-menu = false;
                     show-speed-menu = false;
                     show-subtitles-menu = false;
@@ -1527,6 +1538,7 @@ export component PlayerPage inherits Rectangle {
                 active: show-options-menu;
                 clicked => {
                     show-options-menu = !show-options-menu;
+                    show-cast-menu = false;
                     show-stats-menu = false;
                     show-speed-menu = false;
                     show-subtitles-menu = false;
@@ -2617,7 +2629,7 @@ export component PlayerPage inherits Rectangle {
                 HorizontalLayout {
                     spacing: 6px;
                     Text { text: @tr("PLAYER_PEERS" => "Peers"); color: Theme.text-muted; font-size: 15px; font-weight: 500; vertical-alignment: center; }
-                    Text { text: download-speed != "" ? peer-count : "0"; color: Theme.surface-light; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                    Text { text: peer-count != "" ? peer-count : "0"; color: Theme.surface-light; font-size: 15px; font-weight: 700; vertical-alignment: center; }
                 }
 
                 HorizontalLayout {
@@ -2629,7 +2641,7 @@ export component PlayerPage inherits Rectangle {
                 HorizontalLayout {
                     spacing: 6px;
                     Text { text: @tr("PLAYER_COMPLETED" => "Completed"); color: Theme.text-muted; font-size: 15px; font-weight: 500; vertical-alignment: center; }
-                    Text { text: download-speed != "" ? round(stream-progress * 100.0) / 100.0 + " %" : "0 %"; color: Theme.surface-light; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                    Text { text: round(stream-progress * 100.0) / 100.0 + " %"; color: Theme.surface-light; font-size: 15px; font-weight: 700; vertical-alignment: center; }
                 }
             }
 

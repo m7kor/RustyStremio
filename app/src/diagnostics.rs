@@ -75,10 +75,29 @@ pub fn redact_text(input: &str) -> String {
             output.push_str("Authorization: [REDACTED]\n");
             continue;
         }
+        let mut redact_next_token = false;
         for token in line.split_inclusive(char::is_whitespace) {
             let bare = token.trim_end();
             let whitespace = &token[bare.len()..];
+            if redact_next_token {
+                output.push_str("[REDACTED]");
+                output.push_str(whitespace);
+                redact_next_token = false;
+                continue;
+            }
             if let Ok(mut url) = url::Url::parse(bare) {
+                if !url.username().is_empty() {
+                    let _ = url.set_username("[REDACTED]");
+                }
+                if url.password().is_some() {
+                    let _ = url.set_password(Some("[REDACTED]"));
+                }
+                let path = url.path().to_owned();
+                if let Some(rest) = path.strip_prefix("/bot")
+                    && let Some((_, tail)) = rest.split_once('/')
+                {
+                    url.set_path(&format!("/bot[REDACTED]/{tail}"));
+                }
                 let pairs = url
                     .query_pairs()
                     .map(|(key, value)| {
@@ -94,17 +113,33 @@ pub fn redact_text(input: &str) -> String {
                     url.query_pairs_mut().clear().extend_pairs(pairs);
                 }
                 output.push_str(url.as_str());
-            } else if let Some((key, _value)) = bare.split_once('=') {
-                if is_sensitive_key(key) {
-                    output.push_str(key);
-                    output.push_str("=[REDACTED]");
-                } else {
-                    output.push_str(bare);
+            } else if bare.contains('=') {
+                let mut first = true;
+                for pair in bare.split('&') {
+                    if !first {
+                        output.push('&');
+                    }
+                    first = false;
+                    if let Some((key, _value)) = pair.split_once('=') {
+                        let normalized = key.trim_matches(['"', '\'', '{', ',', '?', ';']);
+                        if is_sensitive_key(normalized) {
+                            output.push_str(key);
+                            output.push_str("=[REDACTED]");
+                        } else {
+                            output.push_str(pair);
+                        }
+                    } else {
+                        output.push_str(pair);
+                    }
                 }
-            } else if let Some((key, _value)) = bare.split_once(':') {
-                if is_sensitive_key(key.trim_matches(['"', '\'', '{', ','])) {
+            } else if let Some((key, value)) = bare.split_once(':') {
+                let normalized = key.trim_matches(['"', '\'', '{', ',']);
+                if is_sensitive_key(normalized) {
                     output.push_str(key);
                     output.push_str(":[REDACTED]");
+                    if value.is_empty() {
+                        redact_next_token = true;
+                    }
                 } else {
                     output.push_str(bare);
                 }
@@ -149,23 +184,38 @@ fn create_zip(destination: &Path, logs_dir: &Path) -> Result<(), DiagnosticError
         .flatten()
         .flatten()
         .filter_map(|entry| {
+            let path = entry.path();
+            let ext_ok = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("txt"));
+            if !ext_ok {
+                return None;
+            }
             let metadata = entry.metadata().ok()?;
             (metadata.is_file() && metadata.len() <= MAX_LOG_BYTES)
-                .then_some((entry.path(), metadata.modified().ok()))
+                .then_some((path, metadata.modified().ok()))
         })
         .collect::<Vec<_>>();
     log_files.sort_by_key(|(_, modified)| *modified);
-    for (index, (path, _)) in log_files.into_iter().rev().take(5).enumerate() {
-        let contents = std::fs::read_to_string(path).map_err(|_| DiagnosticError::Filesystem)?;
-        archive
-            .start_file(format!("logs/log-{}.txt", index + 1), options)
-            .map_err(|_| DiagnosticError::Filesystem)?;
-        archive
-            .write_all(redact_text(&contents).as_bytes())
-            .map_err(|_| DiagnosticError::Filesystem)?;
+    let write_result: Result<(), DiagnosticError> = (|| {
+        for (index, (path, _)) in log_files.into_iter().rev().take(5).enumerate() {
+            let bytes = std::fs::read(path).map_err(|_| DiagnosticError::Filesystem)?;
+            let contents = String::from_utf8_lossy(&bytes);
+            archive
+                .start_file(format!("logs/log-{}.txt", index + 1), options)
+                .map_err(|_| DiagnosticError::Filesystem)?;
+            archive
+                .write_all(redact_text(&contents).as_bytes())
+                .map_err(|_| DiagnosticError::Filesystem)?;
+        }
+        archive.finish().map_err(|_| DiagnosticError::Filesystem)?;
+        std::fs::rename(&temporary, destination).map_err(|_| DiagnosticError::Filesystem)
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
     }
-    archive.finish().map_err(|_| DiagnosticError::Filesystem)?;
-    std::fs::rename(&temporary, destination).map_err(|_| DiagnosticError::Filesystem)
+    write_result
 }
 
 fn is_sensitive_key(key: &str) -> bool {

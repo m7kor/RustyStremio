@@ -342,6 +342,9 @@ async fn persist_config(sequence: u64, config: &AppConfig) -> anyhow::Result<()>
 
 pub fn parse_color(hex: &str) -> Option<slint::Color> {
     let hex = hex.trim_start_matches('#');
+    if !hex.is_ascii() {
+        return None;
+    }
     if hex.len() == 6 {
         let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
         let g = u8::from_str_radix(&hex[2..4], 16).ok()?;

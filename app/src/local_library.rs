@@ -83,7 +83,7 @@ pub enum LocalLibraryError {
 #[derive(Clone)]
 pub struct LocalLibraryManager {
     progress: watch::Sender<ScanProgress>,
-    watchers: Arc<Mutex<Vec<LocalWatcher>>>,
+    watchers: Arc<Mutex<std::collections::HashMap<String, LocalWatcher>>>,
 }
 
 impl Default for LocalLibraryManager {
@@ -91,7 +91,7 @@ impl Default for LocalLibraryManager {
         let (progress, _) = watch::channel(ScanProgress::default());
         Self {
             progress,
-            watchers: Arc::new(Mutex::new(Vec::new())),
+            watchers: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
 }
@@ -128,7 +128,7 @@ impl LocalLibraryManager {
             .into_iter()
             .find(|root| root.path == path)
             .ok_or(LocalLibraryError::Database)?;
-        self.retain_watcher(self.watch_root(root.clone())?);
+        self.retain_watcher(root.id.clone(), self.watch_root(root.clone())?);
         Ok(root)
     }
 
@@ -197,17 +197,39 @@ impl LocalLibraryManager {
     }
 
     pub async fn watch_enabled_roots(&self) -> Result<(), LocalLibraryError> {
-        for root in list_roots().await?.into_iter().filter(|root| root.enabled) {
-            self.retain_watcher(self.watch_root(root)?);
+        let enabled = list_roots()
+            .await?
+            .into_iter()
+            .filter(|root| root.enabled)
+            .collect::<Vec<_>>();
+        let enabled_ids: std::collections::HashSet<String> =
+            enabled.iter().map(|root| root.id.clone()).collect();
+        self.watchers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|id, _| enabled_ids.contains(id));
+        for root in enabled {
+            let root_id = root.id.clone();
+            if self
+                .watchers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .contains_key(&root_id)
+            {
+                continue;
+            }
+            if let Ok(watcher) = self.watch_root(root) {
+                self.retain_watcher(root_id, watcher);
+            }
         }
         Ok(())
     }
 
-    fn retain_watcher(&self, watcher: LocalWatcher) {
+    fn retain_watcher(&self, root_id: String, watcher: LocalWatcher) {
         self.watchers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(watcher);
+            .insert(root_id, watcher);
     }
 }
 
@@ -498,7 +520,12 @@ fn scan_root(
         if !is_video(path) {
             continue;
         }
-        items.push(inspect_media_file(root, path)?);
+        match inspect_media_file(root, path) {
+            Ok(item) => items.push(item),
+            Err(error) => {
+                tracing::debug!(?path, %error, "skipping unreadable local media file");
+            }
+        }
         if visited.is_multiple_of(32) {
             let _ = progress.send(ScanProgress {
                 root_id: root.id.clone(),
@@ -714,7 +741,15 @@ fn fingerprint(path: &Path, size: u64) -> Result<String, LocalLibraryError> {
 }
 
 fn read_nfo(video_path: &Path) -> serde_json::Value {
-    let Ok(contents) = std::fs::read_to_string(video_path.with_extension("nfo")) else {
+    const MAX_NFO_BYTES: u64 = 256 * 1024;
+    let nfo_path = video_path.with_extension("nfo");
+    let Ok(meta) = std::fs::metadata(&nfo_path) else {
+        return serde_json::json!({});
+    };
+    if meta.len() > MAX_NFO_BYTES {
+        return serde_json::json!({});
+    }
+    let Ok(contents) = std::fs::read_to_string(&nfo_path) else {
         return serde_json::json!({});
     };
     serde_json::json!({
@@ -748,11 +783,30 @@ fn discover_subtitles(video_path: &Path) -> Vec<PathBuf> {
         .filter(|path| {
             path.file_stem()
                 .and_then(|value| value.to_str())
-                .is_some_and(|subtitle_stem| subtitle_stem.starts_with(stem))
+                .is_some_and(|subtitle_stem| subtitle_matches_video_stem(subtitle_stem, stem))
         })
         .collect::<Vec<_>>();
     subtitles.sort();
     subtitles
+}
+
+fn subtitle_matches_video_stem(subtitle_stem: &str, video_stem: &str) -> bool {
+    if subtitle_stem.eq_ignore_ascii_case(video_stem) {
+        return true;
+    }
+    let Some(rest) = subtitle_stem.get(video_stem.len()..) else {
+        return false;
+    };
+    subtitle_stem[..video_stem.len()].eq_ignore_ascii_case(video_stem)
+        && rest
+            .chars()
+            .next()
+            .is_some_and(|c| matches!(c, '.' | '_' | '-' | ' '))
+        && !rest
+            .trim_start_matches(['.', '_', '-', ' '])
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit())
 }
 
 fn is_video(path: &Path) -> bool {

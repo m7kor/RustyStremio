@@ -33,6 +33,13 @@ pub async fn activate_profile(
     let key = if configured {
         match store.get(&reference).await {
             Ok(value) => value.into_bytes(),
+            Err(CredentialError::Missing) => {
+                tracing::warn!(
+                    profile_id,
+                    "TheIntroDB credential entry missing from OS vault; continuing without cached key"
+                );
+                Vec::new()
+            }
             Err(error) => return Err(error),
         }
     } else {
@@ -53,7 +60,10 @@ pub async fn set_tidb_api_key(value: &str) -> Result<(), CredentialError> {
     let reference = tidb_reference(&profile_id)?;
     let store = STORE.get().ok_or(CredentialError::Unavailable)?;
     if value.trim().is_empty() {
-        store.delete(&reference).await?;
+        match store.delete(&reference).await {
+            Ok(()) | Err(CredentialError::Missing) => {}
+            Err(error) => return Err(error),
+        }
         persist_integration(&profile_id, &reference, false).await?;
         replace_cached_secret(Vec::new());
     } else {

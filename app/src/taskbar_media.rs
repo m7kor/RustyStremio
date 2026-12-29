@@ -196,6 +196,18 @@ mod windows_impl {
         _subclass_id: usize,
         refdata: usize,
     ) -> LRESULT {
+        // Handle WM_NCDESTROY before creating any `&mut ThumbState` reference so
+        // `Box::from_raw` never aliases a live mutable reference.
+        if umsg == WM_NCDESTROY {
+            unsafe {
+                let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID);
+                let mut state = Box::from_raw(refdata as *mut ThumbState);
+                destroy_icons(&mut state);
+            }
+            HWND_BITS.store(0, Ordering::Relaxed);
+            return unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) };
+        }
+
         let state = unsafe { &mut *(refdata as *mut ThumbState) };
 
         if umsg == state.button_created_msg {
@@ -227,14 +239,6 @@ mod windows_impl {
             let duration = lparam.0 as u64;
             unsafe { set_progress_value(hwnd, state, position, duration) };
             return LRESULT(0);
-        } else if umsg == WM_NCDESTROY {
-            unsafe {
-                let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID);
-                destroy_icons(state);
-                drop(Box::from_raw(refdata as *mut ThumbState));
-            }
-            HWND_BITS.store(0, Ordering::Relaxed);
-            return unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) };
         }
 
         unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }

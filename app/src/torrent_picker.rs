@@ -9,7 +9,7 @@ use std::{
 use core_env::DesktopEnv;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
-use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use stremio_core::{
     models::player::Selected as PlayerSelected,
     runtime::Runtime,
@@ -827,6 +827,53 @@ fn filtered_ui_episodes(state: &TorrentPageSession) -> Vec<TorrentEpisodeItem> {
         .collect()
 }
 
+fn update_entries_progress(
+    entries: &mut [EnrichedTorrentEntry],
+    stats: &EngineStatsResponse,
+) -> bool {
+    let mut map = HashMap::new();
+    for (idx, file) in stats.files.iter().enumerate() {
+        let f_idx = file.index.unwrap_or(idx);
+        let pct = if file.length > 0 {
+            (file.downloaded as f32 / file.length as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        map.insert(f_idx, pct);
+    }
+    let mut changed = false;
+    for entry in entries {
+        if let Some(&pct) = map.get(&entry.file_idx)
+            && (entry.progress - pct).abs() > 1e-4
+        {
+            entry.progress = pct;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn project_episode_progress(ui: &MainWindow, state: &TorrentPageSession) {
+    let items = filtered_ui_episodes(state);
+    let current = ui.get_torrent_details_episodes();
+    if current.row_count() == items.len()
+        && let Some(vec_model) = current
+            .as_any()
+            .downcast_ref::<VecModel<TorrentEpisodeItem>>()
+    {
+        for (idx, next) in items.into_iter().enumerate() {
+            let needs_update = vec_model.row_data(idx).is_none_or(|prev| {
+                prev.id != next.id || (prev.progress - next.progress).abs() > 1e-4
+            });
+            if needs_update {
+                vec_model.set_row_data(idx, next);
+            }
+        }
+        return;
+    }
+    ui.set_torrent_details_episodes(ModelRc::new(VecModel::from(items)));
+}
+
 fn project_episodes(ui: &MainWindow, state: &TorrentPageSession) {
     let items = filtered_ui_episodes(state);
     ui.set_torrent_details_episodes(ModelRc::new(VecModel::from(items)));
@@ -1017,6 +1064,14 @@ pub fn setup(
                 let mut state = lock_state();
                 if let Some(cancel) = state.cancel.take() {
                     cancel.cancel();
+                }
+                // Closing the picker keeps the torrent alive in the server, so
+                // forget `existed_before` to prevent a later torrent open from
+                // silently deleting the torrent the user chose to keep.
+                if !state.player_playlist_active {
+                    state.server_url = None;
+                    state.info_hash_hex = None;
+                    state.existed_before = None;
                 }
             }
             if let Some(ui) = ui_weak.upgrade() {
@@ -1500,6 +1555,8 @@ async fn await_and_populate(
             && let Ok(next_stats) = resp.json::<EngineStatsResponse>().await
         {
             if let Some(error) = next_stats.error {
+                remove_torrent_if_new(server_url, magnet.info_hash_hex.clone(), existed_before)
+                    .await;
                 show_error(&ui_weak, generation, error);
                 return;
             }
@@ -1541,7 +1598,6 @@ async fn await_and_populate(
             thumbnail_url: None,
             thumbnail: None,
         };
-        let cinemeta = fetch_cinemeta_match(&client, &cleaned_title, year, false).await;
         {
             let mut state = lock_state();
             if state.generation != generation {
@@ -1549,25 +1605,42 @@ async fn await_and_populate(
             }
             state.cancel = None;
             state.active_magnet = Some(magnet.clone());
-            state.resolved_title = cinemeta
-                .as_ref()
-                .map(|m| m.name.clone())
-                .unwrap_or_else(|| resolved_title.clone());
+            state.resolved_title = resolved_title.clone();
             state.entries = vec![entry];
-            state.cinemeta = cinemeta;
+            state.cinemeta = None;
         }
+        // Start playback immediately for single-file torrents instead of
+        // blocking up to 12s on optional Cinemeta metadata enrichment.
+        let ui_play = ui_weak.clone();
+        let rt_play = runtime.clone();
+        let nav_play = navigation.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if lock_state().generation != generation {
                 return;
             }
-            if let Some(ui) = ui_weak.upgrade() {
-                play_torrent_file(&ui, &runtime, &navigation, single_idx);
+            if let Some(ui) = ui_play.upgrade() {
+                play_torrent_file(&ui, &rt_play, &nav_play, single_idx);
             }
+        });
+        let cinemeta_client = client.clone();
+        let cinemeta_title = cleaned_title.clone();
+        tokio::spawn(async move {
+            let cinemeta =
+                fetch_cinemeta_match(&cinemeta_client, &cinemeta_title, year, false).await;
+            let mut state = lock_state();
+            if state.generation != generation {
+                return;
+            }
+            if let Some(ref meta) = cinemeta {
+                state.resolved_title = meta.name.clone();
+            }
+            state.cinemeta = cinemeta;
         });
         return;
     }
 
     if display_files.is_empty() {
+        remove_torrent_if_new(server_url, magnet.info_hash_hex.clone(), existed_before).await;
         show_error(
             &ui_weak,
             generation,
@@ -1744,36 +1817,28 @@ async fn await_and_populate(
         let peers = next_stats.peers as i32;
         let speed_label = format_speed(next_stats.download_speed);
         let ui_weak_stats = ui_weak.clone();
-        {
+        let progress_changed = {
             let mut state = lock_state();
             if state.generation != generation {
                 return;
             }
-            let mut map = HashMap::new();
-            for (idx, file) in next_stats.files.iter().enumerate() {
-                let f_idx = file.index.unwrap_or(idx);
-                let pct = if file.length > 0 {
-                    (file.downloaded as f32 / file.length as f32).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                map.insert(f_idx, pct);
-            }
-            for entry in &mut state.entries {
-                if let Some(&pct) = map.get(&entry.file_idx) {
-                    entry.progress = pct;
-                }
-            }
-        }
+            update_entries_progress(&mut state.entries, &next_stats)
+        };
         let _ = slint::invoke_from_event_loop(move || {
             let state = lock_state();
             if state.generation != generation {
                 return;
             }
             if let Some(ui) = ui_weak_stats.upgrade() {
-                ui.set_torrent_details_peers(peers);
-                ui.set_torrent_details_speed(speed_label.into());
-                project_episodes(&ui, &state);
+                if ui.get_torrent_details_peers() != peers {
+                    ui.set_torrent_details_peers(peers);
+                }
+                if ui.get_torrent_details_speed().as_str() != speed_label.as_str() {
+                    ui.set_torrent_details_speed(speed_label.into());
+                }
+                if progress_changed {
+                    project_episode_progress(&ui, &state);
+                }
             }
         });
     }
@@ -2003,6 +2068,54 @@ mod tests {
         assert!(!should_remove_on_cancel(None));
         assert!(!should_remove_on_cancel(Some(true)));
         assert!(should_remove_on_cancel(Some(false)));
+    }
+
+    #[test]
+    fn update_entries_progress_reports_only_meaningful_changes() {
+        use super::{EngineStatsResponse, EnrichedTorrentEntry, update_entries_progress};
+        let mut entries = vec![EnrichedTorrentEntry {
+            file_idx: 0,
+            id: "tt1:1:1".to_owned(),
+            raw_name: "Ep1.mkv".to_owned(),
+            display_title: "Ep1".to_owned(),
+            released: String::new(),
+            size_bytes: 100,
+            size_label: "100 B".to_owned(),
+            season: Some(1),
+            episode: Some(1),
+            progress: 0.25,
+            thumbnail_url: None,
+            thumbnail: None,
+        }];
+        let unchanged = EngineStatsResponse {
+            name: None,
+            info_hash: None,
+            files: vec![RawTorrentFile {
+                index: Some(0),
+                name: "Ep1.mkv".to_owned(),
+                path: None,
+                length: 100,
+                downloaded: 25,
+            }],
+            has_metadata: true,
+            peers: 1,
+            download_speed: 0.0,
+            error: None,
+        };
+        assert!(!update_entries_progress(&mut entries, &unchanged));
+
+        let changed = EngineStatsResponse {
+            files: vec![RawTorrentFile {
+                index: Some(0),
+                name: "Ep1.mkv".to_owned(),
+                path: None,
+                length: 100,
+                downloaded: 50,
+            }],
+            ..unchanged
+        };
+        assert!(update_entries_progress(&mut entries, &changed));
+        assert!((entries[0].progress - 0.5).abs() < 1e-6);
     }
 
     #[test]
