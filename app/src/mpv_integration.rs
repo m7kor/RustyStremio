@@ -96,6 +96,7 @@ struct PlaybackEventInbox {
     closed: AtomicBool,
 }
 
+#[cfg(any(target_os = "windows", test))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ExternalPlayerKind {
     Mpv,
@@ -104,6 +105,7 @@ enum ExternalPlayerKind {
     MpcHc,
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn external_player_args(
     kind: ExternalPlayerKind,
     url: &str,
@@ -4130,12 +4132,10 @@ fn project_core_playback_state(
             let source_id = meta_item.preview.id.as_str();
             let (id_type, media_id) = if source_id.starts_with("tt") {
                 ("imdb_id", source_id.to_owned())
-            } else if let Some(stripped) = source_id.strip_prefix("tmdb:") {
-                ("tmdb_id", stripped.to_owned())
             } else {
                 // Skip TheIntroDB for non-IMDb/TMDB IDs (e.g., mal:/anilist:/kitsu:)
                 // so AniSkip can resolve directly without a wasted failing request.
-                return None;
+                ("tmdb_id", source_id.strip_prefix("tmdb:")?.to_owned())
             };
             Some(TidbRequest {
                 video_key: format!(
