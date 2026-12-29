@@ -807,6 +807,12 @@ impl SkiaRenderer {
                         callback.notify(RenderingState::BeforeRendering, &api)
                     })
                 }
+
+                // External OpenGL/GPU rendering in BeforeRendering (e.g. libmpv)
+                // can mutate driver state that Skia caches internally.
+                if let Some(ctx) = gr_context.as_mut() {
+                    ctx.reset(None);
+                }
             }
 
             for (component, origin) in components {

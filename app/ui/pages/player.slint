@@ -941,11 +941,13 @@ export component PlayerPage inherits Rectangle {
         }
     }
 
-    // Keep the drawer instantiated while player chrome is visible so changing
-    // its x position produces the same 300 ms slide as the web SideDrawer.
+    // Keep the drawer instantiated while player chrome is visible so toggling
+    // it slides smoothly over 300 ms. Animate normalized progress instead of x
+    // so resizing or restoring the window never slides the drawer across the video.
     playlist-drawer := Rectangle {
-        visible: controls-visible && !pip-active && item-title != "";
-        x: root.show-playlist-drawer ? parent.width - playlist-drawer.width : parent.width;
+        private property <float> drawer-progress: root.show-playlist-drawer ? 1.0 : 0.0;
+        visible: controls-visible && !pip-active && item-title != "" && self.drawer-progress > 0.0;
+        x: parent.width - self.width * self.drawer-progress;
         y: 0px;
         width: min(560px, parent.width * 0.42);
         height: parent.height;
@@ -960,7 +962,7 @@ export component PlayerPage inherits Rectangle {
         private property <int> reveal-index: root.active-episode-idx;
         private property <int> reveal-season: root.active-season;
 
-        animate x { duration: 300ms; easing: ease-in-out; }
+        animate drawer-progress { duration: 300ms; easing: ease-in-out; }
 
         init => { episode-reveal-timer.restart(); }
         changed reveal-index => { episode-reveal-timer.restart(); }

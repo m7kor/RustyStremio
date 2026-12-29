@@ -14,9 +14,9 @@ use glow::HasContext;
 
 use crate::ffi::{
     MpvClient, MpvError, MpvOpenGlFbo, MpvOpenGlInitParams, MpvRenderContext, MpvRenderParam,
-    RENDER_PARAM_ADVANCED_CONTROL, RENDER_PARAM_API_TYPE, RENDER_PARAM_FLIP_Y,
-    RENDER_PARAM_INVALID, RENDER_PARAM_OPENGL_FBO, RENDER_PARAM_OPENGL_INIT_PARAMS,
-    RENDER_PARAM_SKIP_RENDERING, RENDER_UPDATE_FRAME,
+    RENDER_PARAM_ADVANCED_CONTROL, RENDER_PARAM_API_TYPE, RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+    RENDER_PARAM_FLIP_Y, RENDER_PARAM_INVALID, RENDER_PARAM_OPENGL_FBO,
+    RENDER_PARAM_OPENGL_INIT_PARAMS, RENDER_PARAM_SKIP_RENDERING, RENDER_UPDATE_FRAME,
 };
 
 /// OpenGL function resolver supplied by Slint while its context is current.
@@ -117,6 +117,12 @@ struct OpenGlState {
     stencil_back: StencilFaceState,
     pack_alignment: i32,
     unpack_alignment: i32,
+    pack_row_length: i32,
+    pack_skip_rows: i32,
+    pack_skip_pixels: i32,
+    unpack_row_length: i32,
+    unpack_skip_rows: i32,
+    unpack_skip_pixels: i32,
     blend: bool,
     cull_face: bool,
     depth_test: bool,
@@ -263,6 +269,18 @@ fn prepare_for_mpv(gl: &glow::Context, context_capabilities: OpenGlContextCapabi
         if !context_capabilities.state.core_profile {
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
         }
+        if context_capabilities.state.pixel_buffer_objects {
+            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+            gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
+            gl.pixel_store_i32(glow::PACK_ROW_LENGTH, 0);
+            gl.pixel_store_i32(glow::PACK_SKIP_ROWS, 0);
+            gl.pixel_store_i32(glow::PACK_SKIP_PIXELS, 0);
+            gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+            gl.pixel_store_i32(glow::UNPACK_SKIP_ROWS, 0);
+            gl.pixel_store_i32(glow::UNPACK_SKIP_PIXELS, 0);
+        }
+        gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
         gl.disable(glow::BLEND);
         gl.disable(glow::CULL_FACE);
         gl.disable(glow::DEPTH_TEST);
@@ -356,6 +374,36 @@ impl OpenGlState {
                 stencil_back: capture_stencil_face(gl, true),
                 pack_alignment: gl.get_parameter_i32(glow::PACK_ALIGNMENT),
                 unpack_alignment: gl.get_parameter_i32(glow::UNPACK_ALIGNMENT),
+                pack_row_length: if capabilities.pixel_buffer_objects {
+                    gl.get_parameter_i32(glow::PACK_ROW_LENGTH)
+                } else {
+                    0
+                },
+                pack_skip_rows: if capabilities.pixel_buffer_objects {
+                    gl.get_parameter_i32(glow::PACK_SKIP_ROWS)
+                } else {
+                    0
+                },
+                pack_skip_pixels: if capabilities.pixel_buffer_objects {
+                    gl.get_parameter_i32(glow::PACK_SKIP_PIXELS)
+                } else {
+                    0
+                },
+                unpack_row_length: if capabilities.pixel_buffer_objects {
+                    gl.get_parameter_i32(glow::UNPACK_ROW_LENGTH)
+                } else {
+                    0
+                },
+                unpack_skip_rows: if capabilities.pixel_buffer_objects {
+                    gl.get_parameter_i32(glow::UNPACK_SKIP_ROWS)
+                } else {
+                    0
+                },
+                unpack_skip_pixels: if capabilities.pixel_buffer_objects {
+                    gl.get_parameter_i32(glow::UNPACK_SKIP_PIXELS)
+                } else {
+                    0
+                },
                 blend: gl.is_enabled(glow::BLEND),
                 cull_face: gl.is_enabled(glow::CULL_FACE),
                 depth_test: gl.is_enabled(glow::DEPTH_TEST),
@@ -420,6 +468,14 @@ impl OpenGlState {
             gl.active_texture(self.active_texture);
             gl.pixel_store_i32(glow::PACK_ALIGNMENT, self.pack_alignment);
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, self.unpack_alignment);
+            if self.capabilities.pixel_buffer_objects {
+                gl.pixel_store_i32(glow::PACK_ROW_LENGTH, self.pack_row_length);
+                gl.pixel_store_i32(glow::PACK_SKIP_ROWS, self.pack_skip_rows);
+                gl.pixel_store_i32(glow::PACK_SKIP_PIXELS, self.pack_skip_pixels);
+                gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, self.unpack_row_length);
+                gl.pixel_store_i32(glow::UNPACK_SKIP_ROWS, self.unpack_skip_rows);
+                gl.pixel_store_i32(glow::UNPACK_SKIP_PIXELS, self.unpack_skip_pixels);
+            }
             gl.blend_equation_separate(self.blend_equation_rgb, self.blend_equation_alpha);
             gl.blend_func_separate(
                 self.blend_source_rgb,
@@ -1155,6 +1211,9 @@ impl RenderContext {
         // applies a second coordinate conversion and turns the frame upside
         // down (confirmed on Slint's Skia OpenGL render path).
         let mut flip_y: c_int = 0;
+        // Slint's OpenGL surface already paces frames via swap_interval(1), so
+        // do not let libmpv stall BeforeRendering waiting on its own target clock.
+        let mut block_for_target_time: c_int = 0;
         let mut params = [
             MpvRenderParam {
                 param_type: RENDER_PARAM_OPENGL_FBO,
@@ -1163,6 +1222,10 @@ impl RenderContext {
             MpvRenderParam {
                 param_type: RENDER_PARAM_FLIP_Y,
                 data: (&mut flip_y as *mut c_int).cast(),
+            },
+            MpvRenderParam {
+                param_type: RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                data: (&mut block_for_target_time as *mut c_int).cast(),
             },
             MpvRenderParam {
                 param_type: RENDER_PARAM_INVALID,
