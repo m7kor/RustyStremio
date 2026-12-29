@@ -190,9 +190,17 @@ async fn run_migrations(conn: &mut Connection) -> anyhow::Result<()> {
         .unwrap_or_default();
     drop(rows);
     if current_version > LATEST_SCHEMA_VERSION {
-        return Err(anyhow::anyhow!(
-            "database schema version {current_version} is newer than supported version {LATEST_SCHEMA_VERSION}"
-        ));
+        // Newer builds can add purely additive tables (e.g. schema v3's
+        // `download_resume_metadata`). Keep those tables and the version row
+        // untouched and proceed as long as every core table we read/write is
+        // still present.
+        verify_required_core_tables(&conn, current_version).await?;
+        tracing::warn!(
+            current_version,
+            supported_version = LATEST_SCHEMA_VERSION,
+            "database schema version is newer than this build; preserving unknown schema objects and continuing"
+        );
+        return Ok(());
     }
 
     for version in (current_version + 1)..=LATEST_SCHEMA_VERSION {
@@ -214,6 +222,38 @@ async fn run_migrations(conn: &mut Connection) -> anyhow::Result<()> {
             .await?;
         transaction.commit().await?;
         tracing::info!(version, "database migration applied");
+    }
+    Ok(())
+}
+
+const REQUIRED_CORE_TABLES: &[&str] = &[
+    "local_profiles",
+    "profile_settings",
+    "profile_core_storage",
+    "profile_integrations",
+    "app_state",
+    "download_jobs",
+    "local_roots",
+    "local_media_items",
+];
+
+async fn verify_required_core_tables(
+    conn: &Connection,
+    current_version: i64,
+) -> anyhow::Result<()> {
+    let mut rows = conn
+        .query("SELECT name FROM sqlite_master WHERE type = 'table'", ())
+        .await?;
+    let mut present = std::collections::HashSet::new();
+    while let Some(row) = rows.next().await? {
+        present.insert(row.get::<String>(0)?);
+    }
+    for table in REQUIRED_CORE_TABLES {
+        if !present.contains(*table) {
+            return Err(anyhow::anyhow!(
+                "database schema version {current_version} is newer than supported version {LATEST_SCHEMA_VERSION} and is missing required table `{table}`"
+            ));
+        }
     }
     Ok(())
 }
@@ -651,5 +691,61 @@ mod tests {
         let (busy, _, _) = checkpoint_wal(&conn).await.expect("checkpoint WAL");
 
         assert_eq!(busy, 0);
+    }
+
+    #[tokio::test]
+    async fn newer_additive_schema_version_preserves_tables_and_starts() {
+        let mut conn = memory_connection().await;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS core_storage (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )
+        .await
+        .expect("create base tables");
+        run_migrations(&mut conn)
+            .await
+            .expect("run base migrations");
+        conn.execute_batch(
+            "CREATE TABLE download_resume_metadata (
+                job_id TEXT PRIMARY KEY,
+                metadata TEXT NOT NULL
+            );
+            INSERT INTO schema_migrations(version, applied_at) VALUES (3, 1796710568);",
+        )
+        .await
+        .expect("simulate additive v3 migration");
+
+        run_migrations(&mut conn)
+            .await
+            .expect("additive v3 schema must remain runnable");
+
+        let mut rows = conn
+            .query("SELECT MAX(version) FROM schema_migrations", ())
+            .await
+            .expect("query schema_migrations");
+        let max_ver: i64 = rows
+            .next()
+            .await
+            .expect("next row")
+            .expect("row present")
+            .get(0)
+            .expect("version");
+        assert_eq!(max_ver, 3);
+    }
+
+    #[tokio::test]
+    async fn newer_schema_version_missing_required_table_is_rejected() {
+        let mut conn = memory_connection().await;
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+             INSERT INTO schema_migrations(version, applied_at) VALUES (99, 1);",
+        )
+        .await
+        .expect("seed incompatible schema");
+
+        let err = run_migrations(&mut conn)
+            .await
+            .expect_err("missing core tables must fail");
+        assert!(err.to_string().contains("missing required table"));
     }
 }
