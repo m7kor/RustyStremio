@@ -753,14 +753,26 @@ async fn finish_startup(
     }
     ui.set_loading(false);
     callbacks::trigger_initial_load(&runtime);
+    let external_link_confirm = deep_link::install_external_link_confirmation(
+        &ui,
+        runtime.clone(),
+        navigation.clone(),
+    );
     let command_task = deep_link::start_command_receiver(
         commands,
         ui.as_weak(),
         runtime.clone(),
         navigation.clone(),
+        external_link_confirm.clone(),
     );
     if let Some(command) = initial_command {
-        deep_link::handle(command, &ui, &runtime, &navigation);
+        deep_link::handle_external(
+            command,
+            &ui,
+            &runtime,
+            &navigation,
+            &external_link_confirm,
+        );
     }
     tracing::info!("background application startup completed");
     Ok(AppSession {
@@ -1288,15 +1300,25 @@ fn set_integrations_status(ui_weak: slint::Weak<MainWindow>, message: String) {
 
 fn setup_operations(ui: &MainWindow, downloads: Arc<downloads::DownloadManager>) {
     let restore_confirmation = Arc::new(std::sync::Mutex::new(None::<(PathBuf, String)>));
+    let owner_pin_limiter = Arc::new(profiles::PinAttemptLimiter::default());
     let ui_weak = ui.as_weak();
     ui.on_operations_create_backup({
         let ui_weak = ui_weak.clone();
+        let owner_pin_limiter = owner_pin_limiter.clone();
         move |path, include_secrets, passphrase| {
             let ui_weak = ui_weak.clone();
+            let owner_pin_limiter = owner_pin_limiter.clone();
             let path = PathBuf::from(path.as_str());
             let passphrase = passphrase.to_string();
+            let owner_pin = ui_weak
+                .upgrade()
+                .map(|ui| ui.get_operations_owner_pin().to_string())
+                .unwrap_or_default();
             tokio::spawn(async move {
                 let result: anyhow::Result<backup::BackupManifestV1> = async {
+                    if profiles::has_any_owner_pin().await? {
+                        profiles::authorize_owner_pin(&owner_pin, &owner_pin_limiter).await?;
+                    }
                     let secrets = if include_secrets {
                         let entries = integrations::exportable_secrets()
                             .await?
@@ -1318,15 +1340,23 @@ fn setup_operations(ui: &MainWindow, downloads: Arc<downloads::DownloadManager>)
                 }
                 .await;
                 match result {
-                    Ok(manifest) => set_operations_status(
-                        ui_weak,
-                        format!(
-                            "Backup created · {} tables · secrets: {}",
-                            manifest.table_rows.len(),
-                            manifest.includes_secrets
-                        ),
-                        false,
-                    ),
+                    Ok(manifest) => {
+                        let ui_clear = ui_weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_clear.upgrade() {
+                                ui.set_operations_owner_pin("".into());
+                            }
+                        });
+                        set_operations_status(
+                            ui_weak,
+                            format!(
+                                "Backup created · {} tables · secrets: {}",
+                                manifest.table_rows.len(),
+                                manifest.includes_secrets
+                            ),
+                            false,
+                        );
+                    }
                     Err(error) => set_operations_status(ui_weak, error.to_string(), false),
                 }
             });
@@ -1382,13 +1412,21 @@ fn setup_operations(ui: &MainWindow, downloads: Arc<downloads::DownloadManager>)
         move |path, passphrase| {
             let path = PathBuf::from(path.as_str());
             let passphrase = passphrase.to_string();
+            let owner_pin = ui_weak
+                .upgrade()
+                .map(|ui| ui.get_operations_owner_pin().to_string())
+                .unwrap_or_default();
             let expected = confirmation
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take();
             let ui_weak = ui_weak.clone();
+            let owner_pin_limiter = owner_pin_limiter.clone();
             tokio::spawn(async move {
                 let result = async {
+                    if profiles::has_any_owner_pin().await? {
+                        profiles::authorize_owner_pin(&owner_pin, &owner_pin_limiter).await?;
+                    }
                     let Some((confirmed_path, expected_checksum)) = expected else {
                         return Err(anyhow::anyhow!("restore confirmation expired; preview the archive again"));
                     };
@@ -1433,6 +1471,12 @@ fn setup_operations(ui: &MainWindow, downloads: Arc<downloads::DownloadManager>)
                 .await;
                 match result {
                     Ok(preview) => {
+                        let ui_clear = ui_weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_clear.upgrade() {
+                                ui.set_operations_owner_pin("".into());
+                            }
+                        });
                         refresh_profile_projection(ui_weak.clone(), None).await;
                         set_operations_status(
                             ui_weak,

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use core_env::DesktopEnv;
 use percent_encoding::percent_decode_str;
+use slint::ComponentHandle;
 use stremio_core::{
     models::{
         calendar::YearMonthDate,
@@ -52,28 +53,153 @@ struct PlayerDeepLink {
     video_id: Option<String>,
 }
 
+#[derive(Clone, Default)]
+pub struct ExternalLinkConfirmState {
+    pending: Arc<std::sync::Mutex<Option<DeepLink>>>,
+}
+
+pub fn install_external_link_confirmation(
+    ui: &MainWindow,
+    runtime: Arc<Runtime<DesktopEnv, AppModel>>,
+    navigation: NavigationController,
+) -> ExternalLinkConfirmState {
+    let state = ExternalLinkConfirmState::default();
+    ui.on_external_link_confirm_accept({
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let runtime = runtime.clone();
+        let navigation = navigation.clone();
+        move || {
+            let pending = state
+                .pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_external_link_confirm_open(false);
+                if let Some(link) = pending {
+                    match link {
+                        DeepLink::Player(player) => {
+                            open_player(&ui, &runtime, &navigation, *player);
+                            show_window(&ui);
+                        }
+                        DeepLink::Magnet(magnet) => {
+                            crate::torrent_picker::open_magnet(&ui, &runtime, &navigation, magnet);
+                            show_window(&ui);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    });
+    ui.on_external_link_confirm_cancel({
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        move || {
+            state
+                .pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_external_link_confirm_open(false);
+            }
+        }
+    });
+    state
+}
+
+fn confirmation_prompt(link: &DeepLink) -> Option<(String, String, String)> {
+    match link {
+        DeepLink::Player(player) => {
+            let detail = match &player.selected.stream.source {
+                StreamSource::Url { url } => format!("Stream URL: {url}"),
+                StreamSource::Torrent { info_hash, .. } => {
+                    format!("Torrent info hash: {}", hex::encode(info_hash))
+                }
+                _ => "External media stream".to_owned(),
+            };
+            let warning = if matches!(player.selected.stream.source, StreamSource::Torrent { .. }) {
+                "Connecting to torrent peers exposes your IP address to the swarm.".to_owned()
+            } else {
+                "Only open external stream links from sources you trust.".to_owned()
+            };
+            Some(("Open External Stream?".to_owned(), detail, warning))
+        }
+        DeepLink::Magnet(magnet) => {
+            let label = magnet
+                .name
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or(&magnet.info_hash_hex);
+            Some((
+                "Open External Magnet Link?".to_owned(),
+                format!("Torrent: {label}\nHash: {}", magnet.info_hash_hex),
+                "Connecting to torrent peers exposes your IP address to the swarm.".to_owned(),
+            ))
+        }
+        _ => None,
+    }
+}
+
 pub fn start_command_receiver(
     mut commands: tokio::sync::mpsc::UnboundedReceiver<AppCommand>,
     ui_weak: slint::Weak<MainWindow>,
     runtime: Arc<Runtime<DesktopEnv, AppModel>>,
     navigation: NavigationController,
+    confirm: ExternalLinkConfirmState,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
             let ui_weak = ui_weak.clone();
             let runtime = runtime.clone();
             let navigation = navigation.clone();
+            let confirm = confirm.clone();
             if let Err(error) = slint::invoke_from_event_loop(move || {
                 let Some(ui) = ui_weak.upgrade() else {
                     return;
                 };
-                handle(command, &ui, &runtime, &navigation);
+                handle_external(command, &ui, &runtime, &navigation, &confirm);
             }) {
                 tracing::warn!(%error, "deep-link command arrived after the UI stopped");
                 break;
             }
         }
     })
+}
+
+pub fn handle_external(
+    command: AppCommand,
+    ui: &MainWindow,
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    navigation: &NavigationController,
+    confirm: &ExternalLinkConfirmState,
+) {
+    let deep_link = match parse_command(command) {
+        Ok(deep_link) => deep_link,
+        Err(error) => {
+            tracing::warn!(%error, "unsupported or malformed deep link");
+            ui.set_error_message(format!("Could not open link: {error}").into());
+            show_window(ui);
+            return;
+        }
+    };
+
+    if let Some((title, detail, warning)) = confirmation_prompt(&deep_link) {
+        *confirm
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(deep_link);
+        ui.set_external_link_confirm_title(title.into());
+        ui.set_external_link_confirm_detail(detail.into());
+        ui.set_external_link_confirm_warning(warning.into());
+        ui.set_external_link_confirm_open(true);
+        show_window(ui);
+        return;
+    }
+
+    dispatch_deep_link(deep_link, ui, runtime, navigation);
 }
 
 pub fn handle(
@@ -91,6 +217,16 @@ pub fn handle(
             return;
         }
     };
+
+    dispatch_deep_link(deep_link, ui, runtime, navigation);
+}
+
+fn dispatch_deep_link(
+    deep_link: DeepLink,
+    ui: &MainWindow,
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    navigation: &NavigationController,
+) {
 
     match deep_link {
         DeepLink::Activate => show_window(ui),
@@ -760,5 +896,26 @@ mod tests {
             err.to_string().contains("scheme"),
             "expected scheme error, got: {err}"
         );
+    }
+
+    #[test]
+    fn confirmation_prompt_gates_player_and_magnet_links_only() -> anyhow::Result<()> {
+        let details = parse_command(AppCommand::Open(
+            "stremio:///detail/movie/tt1254207".to_owned(),
+        ))?;
+        assert!(super::confirmation_prompt(&details).is_none());
+
+        let search = parse_command(AppCommand::Open("stremio:///search?query=test".to_owned()))?;
+        assert!(super::confirmation_prompt(&search).is_none());
+
+        let magnet = parse_command(AppCommand::Open(
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Sample".to_owned(),
+        ))?;
+        let (title, detail, warning) =
+            super::confirmation_prompt(&magnet).expect("magnet requires confirmation");
+        assert!(title.contains("Magnet"));
+        assert!(detail.contains("Sample"));
+        assert!(warning.contains("IP"));
+        Ok(())
     }
 }

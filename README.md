@@ -109,8 +109,8 @@ Measured on Windows x64 from the settled, idle v1.0.0 release process. CPU and I
 ### Build & Run
 
 ```bash
-git clone https://github.com/perpetus/stremio-native.git
-cd stremio-native
+git clone https://github.com/m7kor/stremio-native-enhanced.git
+cd stremio-native-enhanced
 cargo run --release --package stremio-native
 ```
 

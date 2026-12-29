@@ -337,6 +337,7 @@ export component SettingsPage inherits Rectangle {
     // Operations & Customization
     in-out property <string> operations-status: "";
     in-out property <bool> operations-restore-ready: false;
+    in-out property <string> operations-owner-pin: "";
     in-out property <string> operations-backup-path: "";
     in-out property <string> operations-restore-path: "";
     in-out property <string> operations-passphrase: "";
@@ -1527,6 +1528,7 @@ export component SettingsPage inherits Rectangle {
                     OperationsManager {
                         width: 100%;
                         height: 640px;
+                        owner-pin <=> root.operations-owner-pin;
                         backup-path <=> root.operations-backup-path;
                         diagnostic-path <=> root.operations-diagnostic-path;
                         region <=> root.operations-region;

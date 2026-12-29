@@ -951,11 +951,20 @@ export component MainWindow inherits Window {
     in-out property <bool> show-operations-manager: false;
     in-out property <string> operations-status: "";
     in-out property <bool> operations-restore-ready: false;
+    in-out property <string> operations-owner-pin: "";
     in-out property <string> operations-backup-path: "";
     in-out property <string> operations-diagnostic-path: "";
     in-out property <string> operations-region: "US";
     in-out property <string> operations-bandwidth-mbps: "0";
     in-out property <string> home-layout-preset: "Side Rail";
+
+    // External link confirmation dialog (stremio://player/... and magnet:)
+    in-out property <bool> external-link-confirm-open: false;
+    in-out property <string> external-link-confirm-title: "";
+    in-out property <string> external-link-confirm-detail: "";
+    in-out property <string> external-link-confirm-warning: "";
+    callback external-link-confirm-accept();
+    callback external-link-confirm-cancel();
 
     // Callbacks
     callback toggle-fullscreen();
@@ -2056,6 +2065,7 @@ export component MainWindow inherits Window {
                         integrations-status: root.integrations-status;
                         operations-status: root.operations-status;
                         operations-restore-ready: root.operations-restore-ready;
+                        operations-owner-pin <=> root.operations-owner-pin;
                         operations-backup-path: root.operations-backup-path;
                         operations-diagnostic-path: root.operations-diagnostic-path;
                         operations-region: root.operations-region;
@@ -2757,6 +2767,7 @@ export component MainWindow inherits Window {
             width: 100%;
             height: 100%;
             z: 2700;
+            owner-pin <=> root.operations-owner-pin;
             backup-path <=> root.operations-backup-path;
             diagnostic-path <=> root.operations-diagnostic-path;
             region <=> root.operations-region;
@@ -2780,6 +2791,59 @@ export component MainWindow inherits Window {
                 root.show-operations-manager = false;
                 root.operations-status = "";
                 root.operations-restore-ready = false;
+            }
+        }
+
+        external-link-confirm-dialog := ModalDialog {
+            width: 100%;
+            height: 100%;
+            z: 2800;
+            unit: root.ui-unit;
+            open: root.external-link-confirm-open;
+            title: root.external-link-confirm-title != "" ? root.external-link-confirm-title : @tr("Open External Link");
+            dialog-width: 46 * root.ui-unit;
+            dialog-height: 20 * root.ui-unit;
+            close-requested => { root.external-link-confirm-cancel(); }
+
+            VerticalLayout {
+                spacing: 1.25 * root.ui-unit;
+                alignment: space-between;
+
+                VerticalLayout {
+                    spacing: 0.75 * root.ui-unit;
+                    Text {
+                        text: root.external-link-confirm-detail;
+                        color: Theme.text-primary;
+                        font-size: 0.95 * root.ui-unit;
+                        wrap: word-wrap;
+                    }
+                    if (root.external-link-confirm-warning != "") : Text {
+                        text: root.external-link-confirm-warning;
+                        color: Theme.warning;
+                        font-size: 0.85 * root.ui-unit;
+                        wrap: word-wrap;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 0.75 * root.ui-unit;
+                    alignment: end;
+
+                    PillButton {
+                        width: 10 * root.ui-unit;
+                        unit: root.ui-unit;
+                        label: @tr("Cancel");
+                        outlined: true;
+                        clicked => { root.external-link-confirm-cancel(); }
+                    }
+                    PillButton {
+                        width: 10 * root.ui-unit;
+                        unit: root.ui-unit;
+                        label: @tr("Open");
+                        outlined: false;
+                        clicked => { root.external-link-confirm-accept(); }
+                    }
+                }
             }
         }
 
