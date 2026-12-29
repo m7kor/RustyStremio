@@ -330,13 +330,13 @@ use crate::mpv_subtitles::{
     DROPPED_SUBTITLE_LANGUAGE, DROPPED_SUBTITLE_ORIGIN, ExternalSubtitle, STREAM_SUBTITLE_ORIGIN,
     active_external_subtitle_url, collect_player_subtitles, core_resume_time_secs,
     fetch_sidecar_subtitles, find_embedded_text_subtitle_ordinal, normalize_subtitle_key,
-    normalize_subtitle_path_key, pick_subtitle_file_dialog, secs_to_core_millis,
-    send_external_subtitles, subtitle_origin, subtitle_origins,
+    normalize_subtitle_path_key, pick_subtitle_file_dialog, rewrite_loopback_subtitle_url,
+    secs_to_core_millis, send_external_subtitles, strip_windows_verbatim_prefix, subtitle_origin,
+    subtitle_origins,
 };
 #[cfg(test)]
 use crate::mpv_subtitles::{
     UNKNOWN_SUBTITLE_ORIGIN, addon_origin, filter_external_subtitles_for_send,
-    rewrite_loopback_subtitle_url, strip_windows_verbatim_prefix,
 };
 
 #[cfg(test)]
