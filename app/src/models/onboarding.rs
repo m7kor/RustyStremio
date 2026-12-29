@@ -40,7 +40,9 @@ pub fn play_music() {
         player.set_volume(0.3);
         player.play();
 
-        let mut lock = AUDIO_PLAYER.lock().unwrap();
+        let mut lock = AUDIO_PLAYER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *lock = Some(OnboardingAudioPlayer {
             _stream: stream,
             player,
@@ -52,7 +54,9 @@ pub fn play_music() {
 }
 
 pub fn stop_music() {
-    let mut lock = AUDIO_PLAYER.lock().unwrap();
+    let mut lock = AUDIO_PLAYER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(audio_player) = lock.take() {
         audio_player.player.stop();
         tracing::info!("Onboarding background music stopped.");
@@ -62,13 +66,7 @@ pub fn stop_music() {
 pub fn fetch_github_changelog(ui: &MainWindow) {
     let ui_weak = ui.as_weak();
     tokio::spawn(async move {
-        let client = match reqwest::Client::builder()
-            .user_agent("stremio-native")
-            .build()
-        {
-            Ok(c) => c,
-            Err(_) => return,
-        };
+        let client = crate::http_clients::api();
 
         let mut raw_changelog = String::new();
 

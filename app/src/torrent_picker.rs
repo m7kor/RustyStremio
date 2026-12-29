@@ -352,8 +352,9 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
                 }
             }
             (Some(_), Some(_)) => {
-                let ac = ai.next().unwrap();
-                let bc = bi.next().unwrap();
+                let (Some(ac), Some(bc)) = (ai.next(), bi.next()) else {
+                    break Ordering::Equal;
+                };
                 let ord = ac
                     .to_lowercase()
                     .cmp(bc.to_lowercase())
@@ -604,11 +605,7 @@ fn streaming_server_base_url(runtime: &Runtime<DesktopEnv, AppModel>) -> String 
 }
 
 fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(15))
-        .build()
-        .unwrap_or_default()
+    crate::http_clients::local_fast().clone()
 }
 
 fn decode_info_hash(hex_str: &str) -> Option<[u8; 20]> {

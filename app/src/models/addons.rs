@@ -105,11 +105,10 @@ fn addon_types_label(descriptor: &Descriptor) -> String {
                 .iter()
                 .map(|value| title_case_type(value))
                 .collect::<Vec<_>>();
-            format!(
-                "{} & {}",
-                labels[..labels.len() - 1].join(", "),
-                labels.last().unwrap()
-            )
+            let Some(last) = labels.last() else {
+                return "Other".to_owned();
+            };
+            format!("{} & {last}", labels[..labels.len() - 1].join(", "))
         }
     }
 }
@@ -327,9 +326,18 @@ pub fn setup(
                 ui.set_loading(true);
             }
             let rt = runtime.clone();
+            let ui_weak = ui_weak.clone();
             let transport_url = transport_url.to_string();
             tokio::spawn(async move {
-                let model = rt.model().expect("model read failed");
+                let Ok(model) = rt.model() else {
+                    tracing::warn!("uninstall addon skipped: model unavailable");
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            ui.set_loading(false);
+                        }
+                    });
+                    return;
+                };
                 if let Ok(url) = Url::parse(&transport_url)
                     && let Some(descriptor) = model
                         .ctx

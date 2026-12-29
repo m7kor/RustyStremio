@@ -1,5 +1,3 @@
-use std::{sync::OnceLock, time::Duration};
-
 use anyhow::Context;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,17 +22,7 @@ struct TidbResponse {
 }
 
 fn client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(20))
-            .build()
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "could not configure TheIntroDB HTTP client; using defaults");
-                reqwest::Client::new()
-            })
-    })
+    crate::http_clients::api()
 }
 
 #[expect(

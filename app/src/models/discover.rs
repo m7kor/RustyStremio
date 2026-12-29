@@ -78,7 +78,10 @@ pub fn setup(
             let rt = runtime.clone();
             let r_type = r_type.to_string();
             tokio::spawn(async move {
-                let model = rt.model().expect("model read failed");
+                let Ok(model) = rt.model() else {
+                    tracing::warn!("discover type change skipped: model unavailable");
+                    return;
+                };
                 if let Some(selectable_type) = model
                     .discover
                     .selectable
@@ -112,7 +115,10 @@ pub fn setup(
             let rt = runtime.clone();
             let cat_name = cat_name.to_string();
             tokio::spawn(async move {
-                let model = rt.model().expect("model read failed");
+                let Ok(model) = rt.model() else {
+                    tracing::warn!("discover catalog change skipped: model unavailable");
+                    return;
+                };
                 if let Some(selectable_cat) = model
                     .discover
                     .selectable
@@ -146,7 +152,10 @@ pub fn setup(
             let rt = runtime.clone();
             let genre_val = genre_val.to_string();
             tokio::spawn(async move {
-                let model = rt.model().expect("model read failed");
+                let Ok(model) = rt.model() else {
+                    tracing::warn!("discover genre change skipped: model unavailable");
+                    return;
+                };
                 if let Some(extra_field) = model
                     .discover
                     .selectable
@@ -262,22 +271,21 @@ pub fn setup(
             let rt = runtime.clone();
             let query = query.to_string();
             tokio::spawn(async move {
-                let model = rt.model().expect("model read failed");
+                let Ok(model) = rt.model() else {
+                    tracing::warn!("discover search skipped: model unavailable");
+                    return;
+                };
                 if query.is_empty() {
-                    let request = model
+                    let Some(request) = model
                         .discover
                         .selectable
                         .types
                         .first()
                         .map(|t| t.request.clone())
-                        .unwrap_or_else(|| {
-                            model
-                                .discover
-                                .selected
-                                .as_ref()
-                                .map(|s| s.request.clone())
-                                .unwrap()
-                        });
+                        .or_else(|| model.discover.selected.as_ref().map(|s| s.request.clone()))
+                    else {
+                        return;
+                    };
                     drop(model);
                     rt.dispatch(RuntimeAction {
                         field: None,
@@ -294,21 +302,22 @@ pub fn setup(
                     .iter()
                     .find(|e| e.name == "search")
                 {
-                    let mut request = model
+                    let Some(mut request) = model
                         .discover
                         .selected
                         .as_ref()
                         .map(|s| s.request.clone())
-                        .unwrap_or_else(|| {
+                        .or_else(|| {
                             model
                                 .discover
                                 .selectable
                                 .types
                                 .first()
-                                .unwrap()
-                                .request
-                                .clone()
-                        });
+                                .map(|t| t.request.clone())
+                        })
+                    else {
+                        return;
+                    };
                     request.path.extra.retain(|e| e.name != "search");
                     request.path.extra.push(ExtraValue {
                         name: "search".to_string(),
@@ -391,7 +400,10 @@ pub fn setup(
         move || {
             let rt = runtime.clone();
             tokio::spawn(async move {
-                let model = rt.model().expect("model read failed");
+                let Ok(model) = rt.model() else {
+                    tracing::warn!("toggle_library_preview skipped: model unavailable");
+                    return;
+                };
                 if let Some(selected) = &model.meta_details.selected {
                     let id = selected.meta_path.id.clone();
                     let mut meta_preview = None;

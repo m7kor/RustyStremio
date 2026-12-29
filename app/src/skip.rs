@@ -1,5 +1,3 @@
-use std::{sync::OnceLock, time::Duration};
-
 use playback_mpv::PlaybackState;
 
 const MIN_CHAPTER_DURATION_SECS: f64 = 10.0;
@@ -322,14 +320,7 @@ pub fn extract_anilist_id(source_id: &str) -> Option<u32> {
 }
 
 fn http_client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(15))
-            .build()
-            .unwrap_or_default()
-    })
+    crate::http_clients::api()
 }
 
 #[derive(serde::Deserialize)]

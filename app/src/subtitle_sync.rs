@@ -367,12 +367,9 @@ async fn read_subtitle_source(source: &str) -> Result<Vec<u8>, String> {
             return read_local_capped(&path, MAX_SUB_BYTES).await;
         }
         if matches!(parsed.scheme(), "http" | "https") {
-            let client = reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(5))
-                .timeout(std::time::Duration::from_secs(12))
-                .build()
-                .map_err(|e| e.to_string())?;
-            let mut req = client.get(parsed);
+            let mut req = crate::http_clients::api()
+                .get(parsed)
+                .timeout(std::time::Duration::from_secs(12));
             if let Some(token) = core_env::embedded_server_token_for(source) {
                 req = req.header("x-stremio-token", token);
             }

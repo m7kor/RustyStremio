@@ -471,11 +471,9 @@ async fn verify_staged_installer_checksum(
     let sums_url = format!(
         "https://github.com/{REPOSITORY_OWNER}/{REPOSITORY_NAME}/releases/download/{release_tag}/SHA256SUMS.txt"
     );
-    let sums_body = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .context("failed to build HTTP client for checksum verification")?
+    let sums_body = crate::http_clients::api()
         .get(&sums_url)
+        .timeout(Duration::from_secs(15))
         .send()
         .await
         .with_context(|| format!("failed to fetch release checksums from {sums_url}"))?

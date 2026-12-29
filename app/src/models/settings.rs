@@ -1032,7 +1032,10 @@ pub fn setup(
                     &format!("Interface language changed to: {}", lang),
                 )
                 .await;
-                let model = rt.model().expect("model read failed");
+                let Ok(model) = rt.model() else {
+                    tracing::warn!("interface language update skipped: model unavailable");
+                    return;
+                };
                 let mut settings = model.ctx.profile.settings.clone();
                 settings.interface_language = lang;
                 drop(model);
@@ -1058,7 +1061,10 @@ pub fn setup(
                     &format!("Subtitles language changed to: {}", lang),
                 )
                 .await;
-                let model = rt.model().expect("model read failed");
+                let Ok(model) = rt.model() else {
+                    tracing::warn!("subtitles language update skipped: model unavailable");
+                    return;
+                };
                 let mut settings = model.ctx.profile.settings.clone();
                 settings.subtitles_language = Some(lang);
                 drop(model);

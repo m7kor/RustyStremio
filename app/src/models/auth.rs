@@ -70,7 +70,7 @@ fn set_auth_error(ui_weak: slint::Weak<MainWindow>, message: String) {
 pub fn setup(ui: &MainWindow, runtime: &Arc<Runtime<DesktopEnv, AppModel>>) {
     let ui_weak = ui.as_weak();
     let social_login_generation = Arc::new(AtomicUsize::new(0));
-    let http_client = reqwest::Client::new();
+    let http_client = crate::http_clients::api().clone();
 
     // Login callback
     ui.on_submit_login({

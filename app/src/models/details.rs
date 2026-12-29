@@ -109,15 +109,17 @@ pub fn load_meta_details_for_video(
 ) {
     let r_type = match media_type.filter(|value| !value.is_empty()) {
         Some(media_type) => media_type,
-        None => {
-            let model = rt.model().expect("model read failed");
-            model
-                .discover
-                .selected
-                .as_ref()
-                .map(|selected| selected.request.path.r#type.clone())
-                .unwrap_or_else(|| "movie".to_string())
-        }
+        None => rt
+            .model()
+            .ok()
+            .and_then(|model| {
+                model
+                    .discover
+                    .selected
+                    .as_ref()
+                    .map(|selected| selected.request.path.r#type.clone())
+            })
+            .unwrap_or_else(|| "movie".to_string()),
     };
 
     let meta_path = ResourcePath {
@@ -168,7 +170,10 @@ pub fn setup(
         move || {
             let rt = runtime.clone();
             tokio::spawn(async move {
-                let model = rt.model().expect("model read failed");
+                let Ok(model) = rt.model() else {
+                    tracing::warn!("details_toggle_library skipped: model unavailable");
+                    return;
+                };
                 if let Some(selected) = &model.meta_details.selected {
                     let id = selected.meta_path.id.clone();
                     // Find preview
@@ -418,7 +423,10 @@ pub fn setup(
             let rt = runtime.clone();
             let video_id = video_id.to_string();
             tokio::spawn(async move {
-                let model = rt.model().expect("model read failed");
+                let Ok(model) = rt.model() else {
+                    tracing::warn!("details_toggle_episode_watched skipped: model unavailable");
+                    return;
+                };
 
                 // Find the video details
                 let mut target_video = None;
@@ -459,7 +467,10 @@ pub fn setup(
         move |season| {
             let rt = runtime.clone();
             tokio::spawn(async move {
-                let model = rt.model().expect("model read failed");
+                let Ok(model) = rt.model() else {
+                    tracing::warn!("details_toggle_season_watched skipped: model unavailable");
+                    return;
+                };
                 let all_watched = model.meta_details.selected.as_ref().and_then(|selected| {
                     let meta =
                         model.meta_details.meta_items.iter().find_map(
@@ -529,7 +540,10 @@ pub fn setup(
 }
 
 fn reload_stream_for_video(rt: &Arc<Runtime<DesktopEnv, AppModel>>, video_id: String) {
-    let model = rt.model().expect("model read failed");
+    let Ok(model) = rt.model() else {
+        tracing::warn!("reload_stream_for_video skipped: model unavailable");
+        return;
+    };
     let meta_path = model
         .meta_details
         .selected

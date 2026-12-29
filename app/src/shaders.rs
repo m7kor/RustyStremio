@@ -636,7 +636,7 @@ pub async fn download_shaders_if_needed(config_dir: &Path) -> Result<()> {
     info!("Anime4K shaders missing. Downloading GLSL High-end package...");
     let url =
         "https://github.com/Tama47/Anime4K/releases/download/v4.0.1/GLSL_Windows_High-end.zip";
-    let client = reqwest::Client::new();
+    let client = crate::http_clients::extended();
     let response = client
         .get(url)
         .header(
