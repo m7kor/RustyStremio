@@ -157,6 +157,199 @@ component PlayerSideDrawerButton inherits ButtonSurface {
     }
 }
 
+component SubtitleToggleRow inherits Rectangle {
+    in property <string> label;
+    in property <string> description: "";
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+
+    height: description == "" ? 42px : 58px;
+    background: transparent;
+
+    ButtonSurface {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 10px;
+        background: self.has-hover ? Theme.overlay-hover : transparent;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 10px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+
+                Text {
+                    text: root.label;
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+
+                if (root.description != "") : Text {
+                    text: root.description;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+
+            Rectangle {
+                width: 40px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 11px;
+                background: root.checked ? Theme.secondary-accent : Theme.overlay-pressed;
+
+                animate background { duration: 120ms; }
+
+                Rectangle {
+                    x: root.checked ? 20px : 2px;
+                    y: 2px;
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: #FFFFFF;
+
+                    animate x { duration: 120ms; easing: ease-out; }
+                }
+            }
+        }
+    }
+}
+
+component SubtitleCompactStepper inherits Rectangle {
+    in property <string> label;
+    in property <string> unit: "";
+    in-out property <float> value;
+    in property <float> step: 0.5;
+    in property <float> minimum: 0.0;
+    in property <float> maximum: 6.0;
+    callback changed(float);
+
+    height: 36px;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 8px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: Theme.text-muted;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Rectangle {
+            width: 132px;
+            height: 32px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: Theme.overlay;
+            clip: true;
+
+            HorizontalLayout {
+                ButtonSurface {
+                    width: 34px;
+                    height: 32px;
+                    border-radius: 16px;
+                    background: self.has-hover ? Theme.overlay-pressed : Theme.overlay-hover;
+                    Text { text: "−"; color: Theme.text-primary; font-size: 16px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                    clicked => {
+                        root.value = max(root.minimum, round((root.value - root.step) * 100.0) / 100.0);
+                        root.changed(root.value);
+                    }
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: (round(root.value * 10.0) / 10.0) + root.unit;
+                    color: Theme.text-primary;
+                    font-size: 12px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                ButtonSurface {
+                    width: 34px;
+                    height: 32px;
+                    border-radius: 16px;
+                    background: self.has-hover ? Theme.overlay-pressed : Theme.overlay-hover;
+                    Text { text: "+"; color: Theme.text-primary; font-size: 16px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                    clicked => {
+                        root.value = min(root.maximum, round((root.value + root.step) * 100.0) / 100.0);
+                        root.changed(root.value);
+                    }
+                }
+            }
+        }
+    }
+}
+
+component SubtitleColorRow inherits Rectangle {
+    in property <string> label;
+    in property <[color]> palette;
+    in-out property <int> selected-index: 0;
+    callback selected(int);
+
+    height: 34px;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 8px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: Theme.text-muted;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+
+            for c[idx] in root.palette : ButtonSurface {
+                width: 24px;
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 12px;
+                background: idx == root.selected-index ? Theme.secondary-accent : transparent;
+                clicked => {
+                    root.selected-index = idx;
+                    root.selected(idx);
+                }
+
+                Rectangle {
+                    x: 2px;
+                    y: 2px;
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 10px;
+                    background: c;
+                    border-width: 1px;
+                    border-color: #FFFFFF40;
+                }
+            }
+        }
+    }
+}
+
 component SubtitleStepper inherits Rectangle {
     in property <string> label;
     in property <string> unit: "";
@@ -284,13 +477,22 @@ export component PlayerPage inherits Rectangle {
     in property <[string]> audio-track-languages: [];
     in property <[string]> audio-track-labels: [];
     in-out property <int> active-subtitle-idx: -1;
-    in-out property <int> active-secondary-subtitle-idx: -1;
     in-out property <int> active-audio-idx: 0;
     in-out property <float> subtitle-delay-seconds: 0.0;
     in-out property <float> subtitle-size-percent: 100.0;
     in-out property <float> subtitle-offset-percent: 5.0;
-    in-out property <float> secondary-subtitle-size-percent: 85.0;
-    in-out property <float> secondary-subtitle-offset-percent: 15.0;
+    // Subtitle customization & auto-sync
+    in-out property <int> subtitle-font-idx: 0;
+    in property <[string]> subtitle-font-labels: ["Default", "Arial", "Segoe UI", "Tahoma", "Noto Sans Arabic", "Roboto"];
+    in-out property <int> subtitle-text-color-idx: 0;
+    in-out property <int> subtitle-border-color-idx: 0;
+    in-out property <float> subtitle-border-size: 2.0;
+    in-out property <float> subtitle-shadow-offset: 1.0;
+    in-out property <int> subtitle-back-color-idx: 0;
+    in-out property <float> subtitle-back-opacity: 0.0;
+    in-out property <bool> subtitle-auto-sync: false;
+    in-out property <bool> subtitle-sync-recheck: true;
+    in property <string> subtitle-sync-status: "Auto-sync off";
     in-out property <float> audio-delay-seconds: 0.0;
     
     // Episode playlist
@@ -376,13 +578,21 @@ export component PlayerPage inherits Rectangle {
     callback toggle-mute();
     callback change-subtitle(int);
     callback add-subtitle-file();
-    callback change-secondary-subtitle(int);
     callback change-audio(int);
     callback change-subtitle-delay(float);
     callback change-subtitle-size(float);
     callback change-subtitle-offset(float);
-    callback change-secondary-subtitle-size(float);
-    callback change-secondary-subtitle-offset(float);
+    callback change-subtitle-font(int);
+    callback change-subtitle-text-color(int);
+    callback change-subtitle-border-color(int);
+    callback change-subtitle-border-size(float);
+    callback change-subtitle-shadow-offset(float);
+    callback change-subtitle-back-color(int);
+    callback change-subtitle-back-opacity(float);
+    callback reset-subtitle-style();
+    callback toggle-subtitle-auto-sync(bool);
+    callback toggle-subtitle-sync-recheck(bool);
+    callback run-subtitle-sync-now();
     callback change-audio-delay(float);
     callback change-speed(float);
     callback change-video-scale(int);
@@ -2118,10 +2328,10 @@ export component PlayerPage inherits Rectangle {
     }
 
     if (controls-visible && show-subtitles-menu) : subtitles-menu := PopupMenuSurface {
-        x: parent.width - subtitles-menu.width - 64px;
-        y: parent.height - subtitles-menu.height - 120px;
-        width: min(1040px, parent.width - 128px);
-        height: min(400px, parent.height - 208px);
+        x: parent.width - subtitles-menu.width - 48px;
+        y: parent.height - subtitles-menu.height - 116px;
+        width: min(1120px, parent.width - 96px);
+        height: min(510px, parent.height - 180px);
         background: Theme.card-background;
         border-radius: Theme.border-radius;
         border-width: 1px;
@@ -2131,9 +2341,9 @@ export component PlayerPage inherits Rectangle {
         HorizontalLayout {
             spacing: 0px;
 
-            // Official Stremio menu: languages (16rem).
+            // Languages column.
             VerticalLayout {
-                width: 256px;
+                width: 210px;
                 spacing: 0px;
 
                 HorizontalLayout {
@@ -2191,9 +2401,9 @@ export component PlayerPage inherits Rectangle {
 
             Rectangle { width: 1px; background: Theme.overlay-color; }
 
-            // Official Stremio menu: variants (16rem).
+            // Official Stremio menu: variants.
             VerticalLayout {
-                width: 256px;
+                width: 224px;
                 spacing: 0px;
 
                 HorizontalLayout {
@@ -2265,14 +2475,14 @@ export component PlayerPage inherits Rectangle {
 
             Rectangle { width: 1px; background: Theme.overlay-color; }
 
-            // Official Stremio menu: per-track settings (17rem).
+            // Column 3: Timing, Size, Position + Auto-Sync.
             VerticalLayout {
-                width: 256px;
+                width: 248px;
                 spacing: 0px;
 
                 HorizontalLayout {
                     height: 56px;
-                    padding-left: 24px;
+                    padding-left: 20px;
                     Text {
                         text: @tr("PLAYER_SUBTITLES_SETTINGS" => "Subtitles Settings");
                         color: Theme.surface-light;
@@ -2289,13 +2499,15 @@ export component PlayerPage inherits Rectangle {
                     mouse-drag-pan-enabled: true;
 
                     VerticalLayout {
+                        spacing: 0px;
+
                         SubtitleStepper {
                             label: @tr("DELAY" => "Delay");
                             unit: "s";
                             value: subtitle-delay-seconds;
                             step: 0.25;
-                            minimum: -10.0;
-                            maximum: 10.0;
+                            minimum: -60.0;
+                            maximum: 60.0;
                             disabled: active-subtitle-idx < 0;
                             changed(value) => {
                                 subtitle-delay-seconds = value;
@@ -2306,7 +2518,7 @@ export component PlayerPage inherits Rectangle {
                             label: @tr("SIZE" => "Size");
                             unit: "%";
                             value: subtitle-size-percent;
-                            step: 25.0;
+                            step: 10.0;
                             minimum: 50.0;
                             maximum: 200.0;
                             disabled: active-subtitle-idx < 0;
@@ -2328,12 +2540,86 @@ export component PlayerPage inherits Rectangle {
                                 change-subtitle-offset(value);
                             }
                         }
+
+                        Rectangle {
+                            height: 1px;
+                            background: Theme.overlay-color;
+                        }
+
+                        HorizontalLayout {
+                            height: 38px;
+                            padding-left: 20px;
+                            padding-right: 16px;
+
+                            Text {
+                                text: @tr("Subtitle Sync");
+                                color: Theme.surface-light;
+                                font-size: 14px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        SubtitleToggleRow {
+                            label: @tr("Auto-sync timing");
+                            description: @tr("Aligns external subtitles to embedded track");
+                            checked: root.subtitle-auto-sync;
+                            toggled(val) => {
+                                root.subtitle-auto-sync = val;
+                                root.toggle-subtitle-auto-sync(val);
+                            }
+                        }
+
+                        SubtitleToggleRow {
+                            label: @tr("Re-check every 3 min");
+                            description: @tr("Manual delay overrides. F5 resets.");
+                            checked: root.subtitle-sync-recheck;
+                            toggled(val) => {
+                                root.subtitle-sync-recheck = val;
+                                root.toggle-subtitle-sync-recheck(val);
+                            }
+                        }
+
+                        VerticalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            padding-top: 4px;
+                            padding-bottom: 12px;
+                            spacing: 6px;
+
+                            ButtonSurface {
+                                height: 34px;
+                                border-radius: 17px;
+                                background: self.has-hover ? Theme.overlay-pressed : Theme.overlay;
+                                enabled: root.active-subtitle-idx >= 0;
+                                opacity: root.active-subtitle-idx >= 0 ? 1.0 : 0.45;
+                                clicked => { root.run-subtitle-sync-now(); }
+
+                                Text {
+                                    text: @tr("Sync Now (F5)");
+                                    color: Theme.secondary-accent;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: root.subtitle-sync-status;
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                horizontal-alignment: center;
+                                overflow: elide;
+                            }
+                        }
                     }
                 }
             }
 
             Rectangle { width: 1px; background: Theme.overlay-color; }
 
+            // Column 4: Subtitle Customization + Live Preview (replaces Secondary Subtitles).
             VerticalLayout {
                 horizontal-stretch: 1;
                 spacing: 0px;
@@ -2341,12 +2627,30 @@ export component PlayerPage inherits Rectangle {
                 HorizontalLayout {
                     height: 56px;
                     padding-left: 20px;
+                    padding-right: 16px;
                     Text {
-                        text: @tr("Secondary subtitles");
+                        horizontal-stretch: 1;
+                        text: @tr("Subtitle Style");
                         color: Theme.surface-light;
                         font-size: 16px;
                         font-weight: 700;
                         vertical-alignment: center;
+                    }
+                    ButtonSurface {
+                        width: 68px;
+                        height: 28px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 14px;
+                        background: self.has-hover ? Theme.overlay-pressed : Theme.overlay;
+                        clicked => { root.reset-subtitle-style(); }
+                        Text {
+                            text: @tr("Reset");
+                            color: Theme.text-primary;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
                     }
                 }
 
@@ -2357,55 +2661,201 @@ export component PlayerPage inherits Rectangle {
                     mouse-drag-pan-enabled: true;
 
                     VerticalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        padding-bottom: 12px;
-                        spacing: 4px;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-bottom: 14px;
+                        spacing: 10px;
 
-                        TrackItem {
-                            label: @tr("NAVIGATION_OFF" => "Off");
-                            active: active-secondary-subtitle-idx == -1;
-                            clicked => {
-                                active-secondary-subtitle-idx = -1;
-                                change-secondary-subtitle(-1);
+                        // Live preview surface matching cinematic backdrop.
+                        Rectangle {
+                            height: 116px;
+                            border-radius: 12px;
+                            clip: true;
+                            background: @linear-gradient(180deg, #1b3644 0%, #243440 55%, #161d24 100%);
+                            border-width: 1px;
+                            border-color: Theme.divider;
+
+                            Rectangle {
+                                property <[color]> text-palette: [#FFFFFF, #FFE066, #7FE3FF, #98F5B1, #FFB86C, #FF9ECD];
+                                property <[color]> border-palette: [#000000, #1F2937, #0B3D91, #3B0764];
+                                property <[color]> back-palette: [#000000, #0F172A, #1E1E2E, #374151];
+                                property <color> preview-back: root.subtitle-back-color-idx >= 0 && root.subtitle-back-color-idx < self.back-palette.length
+                                    ? self.back-palette[root.subtitle-back-color-idx]
+                                    : #000000;
+                                property <color> preview-text: root.subtitle-text-color-idx >= 0 && root.subtitle-text-color-idx < self.text-palette.length
+                                    ? self.text-palette[root.subtitle-text-color-idx]
+                                    : #FFFFFF;
+                                property <color> preview-border: root.subtitle-border-color-idx >= 0 && root.subtitle-border-color-idx < self.border-palette.length
+                                    ? self.border-palette[root.subtitle-border-color-idx]
+                                    : #000000;
+                                property <float> clamped-pos: max(0.0, min(1.0, root.subtitle-offset-percent / 100.0));
+
+                                x: (parent.width - self.width) / 2;
+                                y: max(8px, min(parent.height - self.height - 8px, (parent.height - self.height - 16px) * (1.0 - self.clamped-pos) + 8px));
+                                width: min(parent.width - 24px, preview-label.preferred-width + 20px);
+                                height: preview-label.preferred-height + 10px;
+                                border-radius: 6px;
+                                background: self.preview-back.with-alpha(max(0.0, min(1.0, root.subtitle-back-opacity / 100.0)));
+
+                                // Drop shadow simulation.
+                                if (root.subtitle-shadow-offset > 0.1) : Text {
+                                    x: (parent.width - self.width) / 2 + root.subtitle-shadow-offset * 0.7px;
+                                    y: (parent.height - self.height) / 2 + root.subtitle-shadow-offset * 0.7px;
+                                    text: "هل نُكمل الحلقة؟";
+                                    font-family: root.subtitle-font-idx > 0 && root.subtitle-font-idx < root.subtitle-font-labels.length
+                                        ? root.subtitle-font-labels[root.subtitle-font-idx]
+                                        : "";
+                                    font-size: max(12px, min(30px, 19px * (root.subtitle-size-percent / 100.0)));
+                                    font-weight: 700;
+                                    color: #000000B0;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                // Outline halo simulation.
+                                if (root.subtitle-border-size > 0.1) : Text {
+                                    x: (parent.width - self.width) / 2 - max(1px, root.subtitle-border-size * 0.35px);
+                                    y: (parent.height - self.height) / 2;
+                                    text: "هل نُكمل الحلقة؟";
+                                    font-family: root.subtitle-font-idx > 0 && root.subtitle-font-idx < root.subtitle-font-labels.length
+                                        ? root.subtitle-font-labels[root.subtitle-font-idx]
+                                        : "";
+                                    font-size: max(12px, min(30px, 19px * (root.subtitle-size-percent / 100.0)));
+                                    font-weight: 700;
+                                    color: parent.preview-border;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                preview-label := Text {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    text: "هل نُكمل الحلقة؟";
+                                    font-family: root.subtitle-font-idx > 0 && root.subtitle-font-idx < root.subtitle-font-labels.length
+                                        ? root.subtitle-font-labels[root.subtitle-font-idx]
+                                        : "";
+                                    font-size: max(12px, min(30px, 19px * (root.subtitle-size-percent / 100.0)));
+                                    font-weight: 700;
+                                    color: parent.preview-text;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
-                        for sub-name[idx] in subtitles-tracks : TrackItem {
-                            label: sub-name;
-                            secondary-label: idx == active-subtitle-idx
-                                ? @tr("Selected as primary")
-                                : subtitle-track-origins[idx];
-                            active: active-secondary-subtitle-idx == idx;
-                            available: idx != active-subtitle-idx;
-                            clicked => {
-                                active-secondary-subtitle-idx = idx;
-                                change-secondary-subtitle(idx);
+
+                        // Font selector cycle row.
+                        HorizontalLayout {
+                            height: 36px;
+                            spacing: 8px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: @tr("Font");
+                                color: Theme.text-muted;
+                                font-size: 13px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                            }
+
+                            ButtonSurface {
+                                width: 170px;
+                                height: 32px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 16px;
+                                background: self.has-hover ? Theme.overlay-pressed : Theme.overlay;
+                                clicked => {
+                                    root.subtitle-font-idx = Math.mod(root.subtitle-font-idx + 1, root.subtitle-font-labels.length);
+                                    root.change-subtitle-font(root.subtitle-font-idx);
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: root.subtitle-font-idx >= 0 && root.subtitle-font-idx < root.subtitle-font-labels.length
+                                            ? root.subtitle-font-labels[root.subtitle-font-idx]
+                                            : "Default";
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: "▾";
+                                        color: Theme.text-muted;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                    }
+                                }
                             }
                         }
-                        SubtitleStepper {
-                            label: @tr("SIZE" => "Size");
+
+                        SubtitleColorRow {
+                            label: @tr("Text Color");
+                            palette: [#FFFFFF, #FFE066, #7FE3FF, #98F5B1, #FFB86C, #FF9ECD];
+                            selected-index: root.subtitle-text-color-idx;
+                            selected(idx) => {
+                                root.subtitle-text-color-idx = idx;
+                                root.change-subtitle-text-color(idx);
+                            }
+                        }
+
+                        SubtitleColorRow {
+                            label: @tr("Outline Color");
+                            palette: [#000000, #1F2937, #0B3D91, #3B0764];
+                            selected-index: root.subtitle-border-color-idx;
+                            selected(idx) => {
+                                root.subtitle-border-color-idx = idx;
+                                root.change-subtitle-border-color(idx);
+                            }
+                        }
+
+                        SubtitleCompactStepper {
+                            label: @tr("Outline Width");
+                            value: root.subtitle-border-size;
+                            step: 0.5;
+                            minimum: 0.0;
+                            maximum: 6.0;
+                            changed(val) => {
+                                root.subtitle-border-size = val;
+                                root.change-subtitle-border-size(val);
+                            }
+                        }
+
+                        SubtitleCompactStepper {
+                            label: @tr("Shadow");
+                            value: root.subtitle-shadow-offset;
+                            step: 0.5;
+                            minimum: 0.0;
+                            maximum: 6.0;
+                            changed(val) => {
+                                root.subtitle-shadow-offset = val;
+                                root.change-subtitle-shadow-offset(val);
+                            }
+                        }
+
+                        SubtitleColorRow {
+                            label: @tr("Background Color");
+                            palette: [#000000, #0F172A, #1E1E2E, #374151];
+                            selected-index: root.subtitle-back-color-idx;
+                            selected(idx) => {
+                                root.subtitle-back-color-idx = idx;
+                                root.change-subtitle-back-color(idx);
+                            }
+                        }
+
+                        SubtitleCompactStepper {
+                            label: @tr("Background Opacity");
                             unit: "%";
-                            value: secondary-subtitle-size-percent;
-                            step: 5.0;
-                            minimum: 50.0;
-                            maximum: 200.0;
-                            disabled: active-secondary-subtitle-idx < 0;
-                            changed(value) => {
-                                secondary-subtitle-size-percent = value;
-                                change-secondary-subtitle-size(value);
-                            }
-                        }
-                        SubtitleStepper {
-                            label: @tr("PLAYER_SUBTITLES_VERTICAL_POSITION" => "Vertical Position");
-                            unit: "%";
-                            value: secondary-subtitle-offset-percent;
-                            step: 1.0;
+                            value: root.subtitle-back-opacity;
+                            step: 10.0;
                             minimum: 0.0;
                             maximum: 100.0;
-                            disabled: active-secondary-subtitle-idx < 0;
-                            changed(value) => {
-                                secondary-subtitle-offset-percent = value;
-                                change-secondary-subtitle-offset(value);
+                            changed(val) => {
+                                root.subtitle-back-opacity = val;
+                                root.change-subtitle-back-opacity(val);
                             }
                         }
                     }

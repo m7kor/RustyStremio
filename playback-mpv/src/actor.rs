@@ -403,6 +403,13 @@ pub enum PlaybackCommand {
     SetSubtitleDelay(i64),
     SetSubtitleScale(f64),
     SetSubtitlePosition(f64),
+    SetSubtitleFont(String),
+    SetSubtitleColor(String),
+    SetSubtitleBorderColor(String),
+    SetSubtitleBorderSize(f64),
+    SetSubtitleShadowOffset(f64),
+    SetSubtitleBackColor(String),
+    SetSubtitleBorderStyle(String),
     SetSecondarySubtitleScale(f64),
     SetSecondarySubtitlePosition(f64),
     SetAudioDelay(i64),
@@ -1711,6 +1718,21 @@ fn handle_command(
         }
         PlaybackCommand::SetSubtitlePosition(position) => {
             client.set_double("sub-pos", position.clamp(0.0, 100.0))
+        }
+        PlaybackCommand::SetSubtitleFont(font) => client.set_string("sub-font", &font),
+        PlaybackCommand::SetSubtitleColor(color) => client.set_string("sub-color", &color),
+        PlaybackCommand::SetSubtitleBorderColor(color) => {
+            client.set_string("sub-border-color", &color)
+        }
+        PlaybackCommand::SetSubtitleBorderSize(size) => {
+            client.set_double("sub-border-size", size.clamp(0.0, 10.0))
+        }
+        PlaybackCommand::SetSubtitleShadowOffset(offset) => {
+            client.set_double("sub-shadow-offset", offset.clamp(0.0, 10.0))
+        }
+        PlaybackCommand::SetSubtitleBackColor(color) => client.set_string("sub-back-color", &color),
+        PlaybackCommand::SetSubtitleBorderStyle(style) => {
+            client.set_string("sub-border-style", &style)
         }
         PlaybackCommand::SetSecondarySubtitleScale(scale) => {
             client.set_double("secondary-sub-scale", scale.clamp(0.25, 4.0))

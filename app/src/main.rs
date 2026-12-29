@@ -73,6 +73,7 @@ mod shaders;
 mod shortcuts;
 mod single_instance;
 mod skip;
+pub mod subtitle_sync;
 mod taskbar_media;
 mod theme_studio;
 mod thumbnail_preview;

@@ -96,6 +96,172 @@ struct PlaybackEventInbox {
     closed: AtomicBool,
 }
 
+fn apply_subtitle_style_to_mpv(
+    controller: &PlaybackController,
+    style: &crate::subtitle_sync::SubtitleStyle,
+) {
+    let clean = style.sanitized();
+    log_command(controller.send(PlaybackCommand::SetSubtitleFont(clean.font.clone())));
+    log_command(controller.send(PlaybackCommand::SetSubtitleColor(clean.text_color.clone())));
+    log_command(controller.send(PlaybackCommand::SetSubtitleBorderColor(
+        clean.border_color.clone(),
+    )));
+    log_command(
+        controller.send(PlaybackCommand::SetSubtitleBorderSize(f64::from(
+            clean.border_size,
+        ))),
+    );
+    log_command(
+        controller.send(PlaybackCommand::SetSubtitleShadowOffset(f64::from(
+            clean.shadow_offset,
+        ))),
+    );
+    log_command(controller.send(PlaybackCommand::SetSubtitleBorderStyle(
+        clean.mpv_border_style().to_owned(),
+    )));
+    log_command(controller.send(PlaybackCommand::SetSubtitleBackColor(
+        clean.mpv_back_color(),
+    )));
+}
+
+fn project_subtitle_style_to_ui(ui: &MainWindow, style: &crate::subtitle_sync::SubtitleStyle) {
+    let clean = style.sanitized();
+    ui.set_player_subtitle_font_idx(clean.font_index());
+    ui.set_player_subtitle_text_color_idx(
+        crate::subtitle_sync::SUBTITLE_TEXT_COLORS
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(&clean.text_color))
+            .unwrap_or(0) as i32,
+    );
+    ui.set_player_subtitle_border_color_idx(
+        crate::subtitle_sync::SUBTITLE_BORDER_COLORS
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(&clean.border_color))
+            .unwrap_or(0) as i32,
+    );
+    ui.set_player_subtitle_border_size(clean.border_size);
+    ui.set_player_subtitle_shadow_offset(clean.shadow_offset);
+    ui.set_player_subtitle_back_color_idx(
+        crate::subtitle_sync::SUBTITLE_BACK_COLORS
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(&clean.back_color))
+            .unwrap_or(0) as i32,
+    );
+    ui.set_player_subtitle_back_opacity(clean.back_opacity);
+}
+
+fn schedule_subtitle_auto_sync(
+    session: Arc<Mutex<SessionState>>,
+    controller: PlaybackController,
+    core: Arc<Runtime<DesktopEnv, AppModel>>,
+    weak: slint::Weak<MainWindow>,
+    force_once: bool,
+) {
+    let (generation, recheck, target_and_ref) = {
+        let mut guard = lock_session(&session);
+        if let Some(task) = guard.subtitle_sync_task.take() {
+            task.abort();
+        }
+        let target = guard.loaded_subtitle_urls.iter().next().cloned();
+        let reference = guard
+            .loaded_subtitle_urls
+            .iter()
+            .nth(1)
+            .cloned()
+            .or_else(|| {
+                guard
+                    .subtitle_catalog
+                    .iter()
+                    .find(|sub| target.as_deref() != Some(sub.url.as_str()))
+                    .map(|sub| sub.url.clone())
+            });
+        (
+            guard.playback_generation,
+            guard.subtitle_sync.recheck_every_3m,
+            (target, reference),
+        )
+    };
+
+    let (Some(target_url), Some(reference_url)) = target_and_ref else {
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_player_subtitle_sync_status("No reference track available".into());
+            }
+        });
+        return;
+    };
+
+    let task_session = session.clone();
+    let handle = tokio::spawn(async move {
+        let mut is_first_pass = true;
+        loop {
+            {
+                let guard = lock_session(&task_session);
+                if guard.playback_generation != generation {
+                    return;
+                }
+                let allow_forced = force_once && is_first_pass;
+                if !allow_forced
+                    && (!guard.subtitle_sync.auto_sync || guard.subtitle_sync_manual_override)
+                {
+                    return;
+                }
+            }
+            is_first_pass = false;
+            let weak_status = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak_status.upgrade() {
+                    ui.set_player_subtitle_sync_status("Syncing…".into());
+                }
+            });
+            match crate::subtitle_sync::compute_offset_from_sources(&reference_url, &target_url)
+                .await
+            {
+                Ok(est) => {
+                    let still_valid = {
+                        let guard = lock_session(&task_session);
+                        guard.playback_generation == generation
+                            && !guard.subtitle_sync_manual_override
+                    };
+                    if !still_valid {
+                        return;
+                    }
+                    log_command(controller.send(PlaybackCommand::SetSubtitleDelay(est.offset_ms)));
+                    update_stream_state(&core, |stream_state| {
+                        stream_state.subtitle_delay = Some(est.offset_ms);
+                    });
+                    let secs = est.offset_ms as f32 / 1_000.0;
+                    let status = format!(
+                        "Synced: {} ({} cues)",
+                        crate::subtitle_sync::format_offset_seconds(est.offset_ms),
+                        est.matched_cues
+                    );
+                    let weak_ui = weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak_ui.upgrade() {
+                            ui.set_player_subtitle_delay_seconds(secs);
+                            ui.set_player_subtitle_sync_status(status.into());
+                        }
+                    });
+                }
+                Err(reason) => {
+                    let weak_ui = weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak_ui.upgrade() {
+                            ui.set_player_subtitle_sync_status(reason.into());
+                        }
+                    });
+                }
+            }
+            if !recheck || !lock_session(&task_session).subtitle_sync.auto_sync {
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(180)).await;
+        }
+    });
+    lock_session(&session).subtitle_sync_task = Some(handle);
+}
+
 #[cfg(any(target_os = "windows", test))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ExternalPlayerKind {
@@ -782,6 +948,10 @@ struct SessionState {
     last_capture_path: Option<PathBuf>,
     stream_switch_position: Option<f64>,
     pending_pause_restore: Option<bool>,
+    subtitle_style: crate::subtitle_sync::SubtitleStyle,
+    subtitle_sync: crate::subtitle_sync::SubtitleSyncSettings,
+    subtitle_sync_manual_override: bool,
+    subtitle_sync_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl SessionState {
@@ -1503,17 +1673,42 @@ impl NativePlayback {
             log_command(controller.send(PlaybackCommand::SetSubtitlePosition(
                 mpv_sub_pos_from_offset(f64::from(settings.subtitles_offset)),
             )));
-            log_command(
-                controller.send(PlaybackCommand::SetSecondarySubtitlePosition(
-                    mpv_sub_pos_from_offset(15.0),
-                )),
-            );
             ui.set_player_seek_step_seconds(settings.seek_time_duration as f32 / 1_000.0);
             ui.set_player_short_seek_step_seconds(
                 settings.seek_short_time_duration as f32 / 1_000.0,
             );
             ui.set_player_subtitle_size_percent(f32::from(settings.subtitles_size));
             ui.set_player_subtitle_offset_percent(f32::from(settings.subtitles_offset));
+        }
+        {
+            let controller = controller.clone();
+            let weak = ui.as_weak();
+            let session = session.clone();
+            tokio::spawn(async move {
+                let style = crate::subtitle_sync::load_style_for_active_profile().await;
+                let sync = crate::subtitle_sync::load_sync_for_active_profile().await;
+                {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_style = style.clone();
+                    guard.subtitle_sync = sync.clone();
+                }
+                apply_subtitle_style_to_mpv(&controller, &style);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        project_subtitle_style_to_ui(&ui, &style);
+                        ui.set_player_subtitle_auto_sync(sync.auto_sync);
+                        ui.set_player_subtitle_sync_recheck(sync.recheck_every_3m);
+                        ui.set_player_subtitle_sync_status(
+                            if sync.auto_sync {
+                                "Auto-sync ready"
+                            } else {
+                                "Auto-sync off"
+                            }
+                            .into(),
+                        );
+                    }
+                });
+            });
         }
         let shader_ui = ui.as_weak();
         let initial_shader_update = {
@@ -1677,9 +1872,16 @@ impl NativePlaybackBridge {
         {
             let mut session = lock_session(&self.session);
             cancel_sleep_timer(&mut session);
+            if let Some(task) = session.subtitle_sync_task.take() {
+                task.abort();
+            }
             let next_generation = session.playback_generation.wrapping_add(1);
+            let preserved_style = session.subtitle_style.clone();
+            let preserved_sync = session.subtitle_sync.clone();
             *session = SessionState {
                 playback_generation: next_generation,
+                subtitle_style: preserved_style,
+                subtitle_sync: preserved_sync,
                 ..SessionState::default()
             };
         }
@@ -2378,33 +2580,25 @@ impl NativePlaybackBridge {
             }
         });
 
-        ui.on_player_change_secondary_subtitle({
-            let controller = self.controller.clone();
-            let state = self.state.clone();
-            let weak = ui.as_weak();
-            move |index| {
-                let snapshot = read_state(&state).clone();
-                let track_id = usize::try_from(index)
-                    .ok()
-                    .and_then(|index| snapshot.subtitle_tracks.get(index))
-                    .map(|track| track.id.clone());
-                if track_id.as_ref() == snapshot.active_subtitle_track.as_ref() {
-                    queue_player_status(&weak, "Primary and secondary subtitles must be different");
-                    return;
-                }
-                log_command(controller.send(PlaybackCommand::SetSecondarySubtitleTrack(track_id)));
-            }
-        });
-
         ui.on_player_change_subtitle_delay({
             let controller = self.controller.clone();
             let core = core.clone();
+            let session = self.session.clone();
+            let weak = ui.as_weak();
             move |seconds| {
                 let milliseconds = (f64::from(seconds) * 1_000.0).round() as i64;
                 log_command(controller.send(PlaybackCommand::SetSubtitleDelay(milliseconds)));
                 update_stream_state(&core, |stream_state| {
                     stream_state.subtitle_delay = Some(milliseconds);
                 });
+                let auto_enabled = {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_sync_manual_override = true;
+                    guard.subtitle_sync.auto_sync
+                };
+                if auto_enabled && let Some(ui) = weak.upgrade() {
+                    ui.set_player_subtitle_sync_status("Manual override (F5 resets)".into());
+                }
             }
         });
 
@@ -2438,24 +2632,216 @@ impl NativePlaybackBridge {
             }
         });
 
-        ui.on_player_change_secondary_subtitle_size({
+        ui.on_player_change_subtitle_font({
             let controller = self.controller.clone();
-            move |percent| {
-                let percent = percent.clamp(50.0, 200.0);
-                log_command(controller.send(PlaybackCommand::SetSecondarySubtitleScale(
-                    f64::from(percent) / 100.0,
-                )));
+            let session = self.session.clone();
+            move |idx| {
+                let font = crate::subtitle_sync::SUBTITLE_FONT_OPTIONS
+                    .get(idx.max(0) as usize)
+                    .copied()
+                    .unwrap_or("")
+                    .to_owned();
+                let style = {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_style.font = font;
+                    guard.subtitle_style.sanitized()
+                };
+                apply_subtitle_style_to_mpv(&controller, &style);
+                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
             }
         });
 
-        ui.on_player_change_secondary_subtitle_offset({
+        ui.on_player_change_subtitle_text_color({
             let controller = self.controller.clone();
-            move |percent| {
-                let percent = percent.clamp(0.0, 100.0);
-                log_command(
-                    controller.send(PlaybackCommand::SetSecondarySubtitlePosition(f64::from(
-                        100.0 - percent,
-                    ))),
+            let session = self.session.clone();
+            move |idx| {
+                let color = crate::subtitle_sync::SUBTITLE_TEXT_COLORS
+                    .get(idx.max(0) as usize)
+                    .copied()
+                    .unwrap_or("#FFFFFF")
+                    .to_owned();
+                let style = {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_style.text_color = color;
+                    guard.subtitle_style.sanitized()
+                };
+                apply_subtitle_style_to_mpv(&controller, &style);
+                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+            }
+        });
+
+        ui.on_player_change_subtitle_border_color({
+            let controller = self.controller.clone();
+            let session = self.session.clone();
+            move |idx| {
+                let color = crate::subtitle_sync::SUBTITLE_BORDER_COLORS
+                    .get(idx.max(0) as usize)
+                    .copied()
+                    .unwrap_or("#000000")
+                    .to_owned();
+                let style = {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_style.border_color = color;
+                    guard.subtitle_style.sanitized()
+                };
+                apply_subtitle_style_to_mpv(&controller, &style);
+                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+            }
+        });
+
+        ui.on_player_change_subtitle_border_size({
+            let controller = self.controller.clone();
+            let session = self.session.clone();
+            move |size| {
+                let style = {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_style.border_size = size;
+                    guard.subtitle_style.sanitized()
+                };
+                apply_subtitle_style_to_mpv(&controller, &style);
+                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+            }
+        });
+
+        ui.on_player_change_subtitle_shadow_offset({
+            let controller = self.controller.clone();
+            let session = self.session.clone();
+            move |offset| {
+                let style = {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_style.shadow_offset = offset;
+                    guard.subtitle_style.sanitized()
+                };
+                apply_subtitle_style_to_mpv(&controller, &style);
+                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+            }
+        });
+
+        ui.on_player_change_subtitle_back_color({
+            let controller = self.controller.clone();
+            let session = self.session.clone();
+            move |idx| {
+                let color = crate::subtitle_sync::SUBTITLE_BACK_COLORS
+                    .get(idx.max(0) as usize)
+                    .copied()
+                    .unwrap_or("#000000")
+                    .to_owned();
+                let style = {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_style.back_color = color;
+                    guard.subtitle_style.sanitized()
+                };
+                apply_subtitle_style_to_mpv(&controller, &style);
+                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+            }
+        });
+
+        ui.on_player_change_subtitle_back_opacity({
+            let controller = self.controller.clone();
+            let session = self.session.clone();
+            move |opacity| {
+                let style = {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_style.back_opacity = opacity;
+                    guard.subtitle_style.sanitized()
+                };
+                apply_subtitle_style_to_mpv(&controller, &style);
+                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+            }
+        });
+
+        ui.on_player_reset_subtitle_style({
+            let controller = self.controller.clone();
+            let session = self.session.clone();
+            let weak = ui.as_weak();
+            move || {
+                let style = crate::subtitle_sync::SubtitleStyle::default();
+                {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_style = style.clone();
+                }
+                apply_subtitle_style_to_mpv(&controller, &style);
+                if let Some(ui) = weak.upgrade() {
+                    project_subtitle_style_to_ui(&ui, &style);
+                }
+                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+            }
+        });
+
+        ui.on_player_toggle_subtitle_auto_sync({
+            let controller = self.controller.clone();
+            let session = self.session.clone();
+            let core = core.clone();
+            let weak = ui.as_weak();
+            move |enabled| {
+                let settings = {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_sync.auto_sync = enabled;
+                    if enabled {
+                        guard.subtitle_sync_manual_override = false;
+                    }
+                    if let Some(task) = guard.subtitle_sync_task.take() {
+                        task.abort();
+                    }
+                    guard.subtitle_sync.clone()
+                };
+                tokio::spawn(crate::subtitle_sync::save_sync_for_active_profile(
+                    settings.clone(),
+                ));
+                if enabled {
+                    schedule_subtitle_auto_sync(
+                        session.clone(),
+                        controller.clone(),
+                        core.clone(),
+                        weak.clone(),
+                        false,
+                    );
+                } else if let Some(ui) = weak.upgrade() {
+                    ui.set_player_subtitle_sync_status("Auto-sync off".into());
+                }
+            }
+        });
+
+        ui.on_player_toggle_subtitle_sync_recheck({
+            let controller = self.controller.clone();
+            let session = self.session.clone();
+            let core = core.clone();
+            let weak = ui.as_weak();
+            move |enabled| {
+                let (settings, auto_active) = {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_sync.recheck_every_3m = enabled;
+                    (guard.subtitle_sync.clone(), guard.subtitle_sync.auto_sync)
+                };
+                tokio::spawn(crate::subtitle_sync::save_sync_for_active_profile(settings));
+                if auto_active {
+                    schedule_subtitle_auto_sync(
+                        session.clone(),
+                        controller.clone(),
+                        core.clone(),
+                        weak.clone(),
+                        false,
+                    );
+                }
+            }
+        });
+
+        ui.on_player_run_subtitle_sync_now({
+            let controller = self.controller.clone();
+            let session = self.session.clone();
+            let core = core.clone();
+            let weak = ui.as_weak();
+            move || {
+                {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_sync_manual_override = false;
+                }
+                schedule_subtitle_auto_sync(
+                    session.clone(),
+                    controller.clone(),
+                    core.clone(),
+                    weak.clone(),
+                    true,
                 );
             }
         });
@@ -3535,6 +3921,9 @@ impl NativePlaybackBridge {
         if let Some(task) = session.aniskip_task.take() {
             task.abort();
         }
+        if let Some(task) = session.subtitle_sync_task.take() {
+            task.abort();
+        }
         session.stream_switch_position = None;
         session.pending_pause_restore = None;
         if let Some(task) = session.recovery_task.take() {
@@ -3781,6 +4170,21 @@ fn handle_event(
                     ui,
                     preferred_lang.as_deref(),
                 );
+                let (style, auto_sync) = {
+                    let mut guard = lock_session(session);
+                    guard.subtitle_sync_manual_override = false;
+                    (guard.subtitle_style.clone(), guard.subtitle_sync.auto_sync)
+                };
+                apply_subtitle_style_to_mpv(controller, &style);
+                if auto_sync {
+                    schedule_subtitle_auto_sync(
+                        session.clone(),
+                        controller.clone(),
+                        core.clone(),
+                        ui.clone(),
+                        false,
+                    );
+                }
             }
             if let (Some(controller), Some(paused)) = (controller.get(), pause_restore) {
                 log_command(controller.send(PlaybackCommand::SetPaused(paused)));
@@ -5028,26 +5432,6 @@ fn apply_state_to_ui(
                 .unwrap_or(-1),
         );
     }
-    if subtitle_tracks_changed
-        || previous.is_none_or(|previous| {
-            previous.active_secondary_subtitle_track != state.active_secondary_subtitle_track
-        })
-    {
-        ui.set_player_active_secondary_subtitle_idx(
-            state
-                .active_secondary_subtitle_track
-                .as_ref()
-                .and_then(|active| {
-                    state
-                        .subtitle_tracks
-                        .iter()
-                        .position(|track| &track.id == active)
-                })
-                .and_then(|index| i32::try_from(index).ok())
-                .unwrap_or(-1),
-        );
-    }
-
     if previous.is_none_or(|previous| previous.ab_loop_a != state.ab_loop_a) {
         ui.set_player_ab_loop_a(state.ab_loop_a.unwrap_or(-1.0) as f32);
     }
@@ -5774,10 +6158,17 @@ fn unload_player(
     if let Some(task) = current.recovery_task.take() {
         task.abort();
     }
+    if let Some(task) = current.subtitle_sync_task.take() {
+        task.abort();
+    }
     cancel_sleep_timer(&mut current);
     let next_generation = current.playback_generation.wrapping_add(1);
+    let preserved_style = current.subtitle_style.clone();
+    let preserved_sync = current.subtitle_sync.clone();
     *current = SessionState {
         playback_generation: next_generation,
+        subtitle_style: preserved_style,
+        subtitle_sync: preserved_sync,
         ..SessionState::default()
     };
     drop(current);

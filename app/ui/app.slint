@@ -692,13 +692,20 @@ export component MainWindow inherits Window {
     in-out property <[string]> player-audio-track-languages: [];
     in-out property <[string]> player-audio-track-labels: [];
     in-out property <int> player-active-subtitle-idx: -1;
-    in-out property <int> player-active-secondary-subtitle-idx: -1;
     in-out property <int> player-active-audio-idx: 0;
     in-out property <float> player-subtitle-delay-seconds: 0.0;
     in-out property <float> player-subtitle-size-percent: 100.0;
-    in-out property <float> player-subtitle-offset-percent: 100.0;
-    in-out property <float> player-secondary-subtitle-size-percent: 85.0;
-    in-out property <float> player-secondary-subtitle-offset-percent: 15.0;
+    in-out property <float> player-subtitle-offset-percent: 5.0;
+    in-out property <int> player-subtitle-font-idx: 0;
+    in-out property <int> player-subtitle-text-color-idx: 0;
+    in-out property <int> player-subtitle-border-color-idx: 0;
+    in-out property <float> player-subtitle-border-size: 2.0;
+    in-out property <float> player-subtitle-shadow-offset: 1.0;
+    in-out property <int> player-subtitle-back-color-idx: 0;
+    in-out property <float> player-subtitle-back-opacity: 0.0;
+    in-out property <bool> player-subtitle-auto-sync: false;
+    in-out property <bool> player-subtitle-sync-recheck: true;
+    in-out property <string> player-subtitle-sync-status: "Auto-sync off";
     in-out property <float> player-audio-delay-seconds: 0.0;
     in-out property <bool> player-is-series: false;
     in-out property <[int]> player-seasons: [];
@@ -1092,14 +1099,22 @@ export component MainWindow inherits Window {
     callback player-toggle-mute();
     callback player-change-subtitle(int);
     callback player-add-subtitle-file();
-    callback player-change-secondary-subtitle(int);
     callback player-change-audio(int);
     callback player-skip-segment();
     callback player-change-subtitle-delay(float);
     callback player-change-subtitle-size(float);
     callback player-change-subtitle-offset(float);
-    callback player-change-secondary-subtitle-size(float);
-    callback player-change-secondary-subtitle-offset(float);
+    callback player-change-subtitle-font(int);
+    callback player-change-subtitle-text-color(int);
+    callback player-change-subtitle-border-color(int);
+    callback player-change-subtitle-border-size(float);
+    callback player-change-subtitle-shadow-offset(float);
+    callback player-change-subtitle-back-color(int);
+    callback player-change-subtitle-back-opacity(float);
+    callback player-reset-subtitle-style();
+    callback player-toggle-subtitle-auto-sync(bool);
+    callback player-toggle-subtitle-sync-recheck(bool);
+    callback player-run-subtitle-sync-now();
     callback player-change-audio-delay(float);
     callback player-change-speed(float);
     callback player-change-video-scale(int);
@@ -2532,13 +2547,20 @@ export component MainWindow inherits Window {
             audio-track-languages: player-audio-track-languages;
             audio-track-labels: player-audio-track-labels;
             active-subtitle-idx: player-active-subtitle-idx;
-            active-secondary-subtitle-idx: player-active-secondary-subtitle-idx;
             active-audio-idx: player-active-audio-idx;
             subtitle-delay-seconds: player-subtitle-delay-seconds;
             subtitle-size-percent: player-subtitle-size-percent;
             subtitle-offset-percent: player-subtitle-offset-percent;
-            secondary-subtitle-size-percent: player-secondary-subtitle-size-percent;
-            secondary-subtitle-offset-percent: player-secondary-subtitle-offset-percent;
+            subtitle-font-idx: player-subtitle-font-idx;
+            subtitle-text-color-idx: player-subtitle-text-color-idx;
+            subtitle-border-color-idx: player-subtitle-border-color-idx;
+            subtitle-border-size: player-subtitle-border-size;
+            subtitle-shadow-offset: player-subtitle-shadow-offset;
+            subtitle-back-color-idx: player-subtitle-back-color-idx;
+            subtitle-back-opacity: player-subtitle-back-opacity;
+            subtitle-auto-sync: player-subtitle-auto-sync;
+            subtitle-sync-recheck: player-subtitle-sync-recheck;
+            subtitle-sync-status: player-subtitle-sync-status;
             audio-delay-seconds: player-audio-delay-seconds;
             is-series: root.debug-preview-enabled && root.debug-preview-page == 8
                 ? true : player-is-series;
@@ -2639,13 +2661,21 @@ export component MainWindow inherits Window {
             toggle-mute => { player-toggle-mute(); }
             change-subtitle(idx) => { player-change-subtitle(idx); }
             add-subtitle-file => { player-add-subtitle-file(); }
-            change-secondary-subtitle(idx) => { player-change-secondary-subtitle(idx); }
             change-audio(idx) => { player-change-audio(idx); }
             change-subtitle-delay(value) => { player-change-subtitle-delay(value); }
             change-subtitle-size(value) => { player-change-subtitle-size(value); }
             change-subtitle-offset(value) => { player-change-subtitle-offset(value); }
-            change-secondary-subtitle-size(value) => { player-change-secondary-subtitle-size(value); }
-            change-secondary-subtitle-offset(value) => { player-change-secondary-subtitle-offset(value); }
+            change-subtitle-font(idx) => { player-change-subtitle-font(idx); }
+            change-subtitle-text-color(idx) => { player-change-subtitle-text-color(idx); }
+            change-subtitle-border-color(idx) => { player-change-subtitle-border-color(idx); }
+            change-subtitle-border-size(val) => { player-change-subtitle-border-size(val); }
+            change-subtitle-shadow-offset(val) => { player-change-subtitle-shadow-offset(val); }
+            change-subtitle-back-color(idx) => { player-change-subtitle-back-color(idx); }
+            change-subtitle-back-opacity(val) => { player-change-subtitle-back-opacity(val); }
+            reset-subtitle-style => { player-reset-subtitle-style(); }
+            toggle-subtitle-auto-sync(val) => { player-toggle-subtitle-auto-sync(val); }
+            toggle-subtitle-sync-recheck(val) => { player-toggle-subtitle-sync-recheck(val); }
+            run-subtitle-sync-now => { player-run-subtitle-sync-now(); }
             change-audio-delay(value) => { player-change-audio-delay(value); }
             change-speed(val) => { player-change-speed(val); }
             change-video-scale(mode) => { player-change-video-scale(mode); }

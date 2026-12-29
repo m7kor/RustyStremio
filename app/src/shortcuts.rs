@@ -1009,6 +1009,7 @@ fn handle_media_key(ui: &MainWindow, event: &winit::event::KeyEvent) -> bool {
         {
             ui.invoke_player_next_episode()
         }
+        Key::Named(NamedKey::F5) => ui.invoke_player_run_subtitle_sync_now(),
         _ => return false,
     }
     if ui.get_show_player() {
