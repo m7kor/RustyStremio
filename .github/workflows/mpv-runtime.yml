@@ -129,14 +129,14 @@ jobs:
           sed -n '20,60p' packages/mpv.cmake
 
       - name: Restore package sources
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: winbuild/src_packages
           key: mpv-sources-${{ inputs.gcc_arch }}-${{ github.run_id }}
           restore-keys: mpv-sources-${{ inputs.gcc_arch }}-
 
       - name: Restore compiler cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
           key: mpv-ccache-${{ inputs.gcc_arch }}-${{ hashFiles('.github/patches/mpv-winbuild-avx-stack-alignment.patch', '.github/patches/mpv-omniphony.patch') }}-${{ github.run_id }}
@@ -199,14 +199,14 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the Windows runtime
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: libmpv-windows-${{ inputs.gcc_arch }}
           path: winbuild/release/*.7z
 
       - name: Upload build logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: libmpv-windows-logs
           path: winbuild/build_x86_64/**/*.log
@@ -310,7 +310,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the Linux runtime
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: libmpv-linux-${{ inputs.gcc_arch }}
           path: libmpv-linux-x86_64-*.tar.zst
