@@ -590,7 +590,7 @@ dependencies = [
 [[package]]
 name = "async-rar"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=97ae1275030508e8929c13f01e6160b92b13f447#97ae1275030508e8929c13f01e6160b92b13f447"
+source = "git+https://github.com/m7kor/stream-server.git?rev=42d87f4a64332374bad62b09d4da601cdf635e82#42d87f4a64332374bad62b09d4da601cdf635e82"
 dependencies = [
  "autocxx",
  "autocxx-build",
@@ -615,7 +615,7 @@ dependencies = [
 [[package]]
 name = "async-sevenz"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=97ae1275030508e8929c13f01e6160b92b13f447#97ae1275030508e8929c13f01e6160b92b13f447"
+source = "git+https://github.com/m7kor/stream-server.git?rev=42d87f4a64332374bad62b09d4da601cdf635e82#42d87f4a64332374bad62b09d4da601cdf635e82"
 dependencies = [
  "autocxx",
  "autocxx-build",
@@ -2877,7 +2877,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 [[package]]
 name = "enginefs"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=97ae1275030508e8929c13f01e6160b92b13f447#97ae1275030508e8929c13f01e6160b92b13f447"
+source = "git+https://github.com/m7kor/stream-server.git?rev=42d87f4a64332374bad62b09d4da601cdf635e82#42d87f4a64332374bad62b09d4da601cdf635e82"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5565,7 +5565,7 @@ dependencies = [
 [[package]]
 name = "libtorrent-sys"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=97ae1275030508e8929c13f01e6160b92b13f447#97ae1275030508e8929c13f01e6160b92b13f447"
+source = "git+https://github.com/m7kor/stream-server.git?rev=42d87f4a64332374bad62b09d4da601cdf635e82#42d87f4a64332374bad62b09d4da601cdf635e82"
 dependencies = [
  "cxx",
  "cxx-build",
@@ -9142,7 +9142,7 @@ dependencies = [
 [[package]]
 name = "server"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=97ae1275030508e8929c13f01e6160b92b13f447#97ae1275030508e8929c13f01e6160b92b13f447"
+source = "git+https://github.com/m7kor/stream-server.git?rev=42d87f4a64332374bad62b09d4da601cdf635e82#42d87f4a64332374bad62b09d4da601cdf635e82"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -9228,7 +9228,7 @@ dependencies = [
 [[package]]
 name = "settings-gui"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=97ae1275030508e8929c13f01e6160b92b13f447#97ae1275030508e8929c13f01e6160b92b13f447"
+source = "git+https://github.com/m7kor/stream-server.git?rev=42d87f4a64332374bad62b09d4da601cdf635e82#42d87f4a64332374bad62b09d4da601cdf635e82"
 dependencies = [
  "anyhow",
  "async-trait",

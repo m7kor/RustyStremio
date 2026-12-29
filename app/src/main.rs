@@ -37,6 +37,7 @@ use stremio_core::{
 
 use core_env::DesktopEnv;
 
+pub mod addon_health;
 pub mod backup;
 mod color_picker;
 pub mod community_addons;
@@ -60,6 +61,7 @@ mod models;
 mod mpv_external_player;
 mod mpv_format;
 mod mpv_integration;
+mod mpv_subtitles;
 pub mod network_tools;
 mod paths;
 mod performance;

@@ -261,8 +261,14 @@ async fn send_request_with_retry(
     let mut retries = 0;
 
     loop {
+        let started = std::time::Instant::now();
         match send_request(client, request, validators).await {
             Ok(response) if max_retries > 0 && is_transient_http_status(response.status) => {
+                crate::addon_health::record_addon_outcome(
+                    &request.url,
+                    Some(response.status),
+                    started.elapsed().as_millis() as u64,
+                );
                 if retries == max_retries {
                     return Err(EnvError::Fetch(http_status_message(response.status)));
                 }
@@ -276,12 +282,31 @@ async fn send_request_with_retry(
                 .await;
                 continue;
             }
-            Ok(response) => return Ok(response),
+            Ok(response) => {
+                crate::addon_health::record_addon_outcome(
+                    &request.url,
+                    Some(response.status),
+                    started.elapsed().as_millis() as u64,
+                );
+                return Ok(response);
+            }
             Err(error) if retries < max_retries => {
+                crate::addon_health::record_addon_outcome(
+                    &request.url,
+                    None,
+                    started.elapsed().as_millis() as u64,
+                );
                 retries += 1;
                 log_catalog_retry(request, retries, None, Some(&error));
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                crate::addon_health::record_addon_outcome(
+                    &request.url,
+                    None,
+                    started.elapsed().as_millis() as u64,
+                );
+                return Err(error);
+            }
         }
 
         tokio::time::sleep(catalog_retry_delay(retries)).await;

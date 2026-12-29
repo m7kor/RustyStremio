@@ -32,7 +32,7 @@ use stremio_core::{
     },
     types::{
         addon::ResourcePath,
-        resource::{StreamSource, Subtitles},
+        resource::StreamSource,
         streaming_server::StatisticsRequest,
         streams::{AudioTrack, StreamItemState, StreamsBucket, StreamsItemKey, SubtitleTrack},
     },
@@ -154,34 +154,12 @@ fn project_subtitle_style_to_ui(ui: &MainWindow, style: &crate::subtitle_sync::S
     ui.set_player_subtitle_override_ass(clean.override_ass);
 }
 
-fn active_external_subtitle_url(state: &PlaybackState, session: &SessionState) -> Option<String> {
-    let active_url = state
-        .active_subtitle_track
-        .as_deref()
-        .and_then(|active_id| {
-            state
-                .subtitle_tracks
-                .iter()
-                .find(|track| track.id == active_id && track.external)
-                .and_then(|track| track.source_url.as_deref())
-                .filter(|url| !url.trim().is_empty())
-                .map(ToOwned::to_owned)
-        });
-    active_url.or_else(|| {
-        let active_origin = core_env::embedded_server_origin();
-        session
-            .subtitle_catalog
-            .first()
-            .map(|sub| rewrite_loopback_subtitle_url(&sub.url, active_origin))
-    })
-}
-
 fn select_subtitle_sync_pair(
     state: &PlaybackState,
     session: &SessionState,
 ) -> Option<(String, String)> {
     let active_origin = core_env::embedded_server_origin();
-    let target = active_external_subtitle_url(state, session)?;
+    let target = active_external_subtitle_url(state, &session.subtitle_catalog)?;
     let reference = session
         .subtitle_catalog
         .iter()
@@ -206,27 +184,47 @@ fn schedule_subtitle_auto_sync(
     force_once: bool,
 ) {
     let state_snapshot = read_state(&state_slot).clone();
-    let (generation, recheck, target_and_ref) = {
+    let (generation, recheck, media_url, embedded_ordinal, target_and_ref) = {
         let mut guard = lock_session(&session);
         if let Some(task) = guard.subtitle_sync_task.take() {
             task.abort();
         }
+        let target_url = active_external_subtitle_url(&state_snapshot, &guard.subtitle_catalog);
         let pair = select_subtitle_sync_pair(&state_snapshot, &guard);
+        let media_url = guard.url.clone();
+        let is_local = media_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("file://") || std::path::Path::new(u).is_file());
+        let embedded_ordinal = if force_once || is_local {
+            find_embedded_text_subtitle_ordinal(&state_snapshot)
+        } else {
+            None
+        };
         (
             guard.playback_generation,
             guard.subtitle_sync.recheck_every_3m,
-            pair,
+            media_url,
+            embedded_ordinal,
+            target_url.map(|t| (t, pair.map(|(_, r)| r))),
         )
     };
 
     let Some((target_url, reference_url)) = target_and_ref else {
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
-                ui.set_player_subtitle_sync_status("No reference track available".into());
+                ui.set_player_subtitle_sync_status("No target subtitle track".into());
             }
         });
         return;
     };
+    if reference_url.is_none() && embedded_ordinal.is_none() {
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_player_subtitle_sync_status("No reference track available".into());
+            }
+        });
+        return;
+    }
 
     let task_session = session.clone();
     let handle = tokio::spawn(async move {
@@ -251,9 +249,33 @@ fn schedule_subtitle_auto_sync(
                     ui.set_player_subtitle_sync_status("Syncing…".into());
                 }
             });
-            match crate::subtitle_sync::compute_offset_from_sources(&reference_url, &target_url)
-                .await
+            let result = if let (Some(media_path), Some(ordinal)) =
+                (media_url.as_deref(), embedded_ordinal)
             {
+                match crate::subtitle_sync::compute_offset_against_embedded(
+                    media_path,
+                    ordinal,
+                    &target_url,
+                )
+                .await
+                {
+                    Ok(est) => Ok(est),
+                    Err(embedded_err) => {
+                        if let Some(ref ref_url) = reference_url {
+                            tracing::debug!(error = %embedded_err, "embedded subtitle reference unavailable; falling back to external reference");
+                            crate::subtitle_sync::compute_offset_from_sources(ref_url, &target_url)
+                                .await
+                        } else {
+                            Err(embedded_err)
+                        }
+                    }
+                }
+            } else if let Some(ref ref_url) = reference_url {
+                crate::subtitle_sync::compute_offset_from_sources(ref_url, &target_url).await
+            } else {
+                Err("No reference track available".to_owned())
+            };
+            match result {
                 Ok(est) => {
                     let still_valid = {
                         let guard = lock_session(&task_session);
@@ -303,6 +325,18 @@ use crate::mpv_external_player::launch_external_player;
 use crate::mpv_format::{
     expand_language_code, format_discord_time, format_time, hdr_mode_index, language_label,
     subtitle_track_label, track_label,
+};
+use crate::mpv_subtitles::{
+    DROPPED_SUBTITLE_LANGUAGE, DROPPED_SUBTITLE_ORIGIN, ExternalSubtitle, STREAM_SUBTITLE_ORIGIN,
+    active_external_subtitle_url, collect_player_subtitles, core_resume_time_secs,
+    fetch_sidecar_subtitles, find_embedded_text_subtitle_ordinal, normalize_subtitle_key,
+    normalize_subtitle_path_key, pick_subtitle_file_dialog, secs_to_core_millis,
+    send_external_subtitles, subtitle_origin, subtitle_origins,
+};
+#[cfg(test)]
+use crate::mpv_subtitles::{
+    UNKNOWN_SUBTITLE_ORIGIN, addon_origin, filter_external_subtitles_for_send,
+    rewrite_loopback_subtitle_url, strip_windows_verbatim_prefix,
 };
 
 #[cfg(test)]
@@ -594,7 +628,7 @@ mod tests {
         };
 
         assert_eq!(
-            super::active_external_subtitle_url(&state, &session).as_deref(),
+            super::active_external_subtitle_url(&state, &session.subtitle_catalog).as_deref(),
             Some("https://addon.example/two.srt")
         );
         assert_eq!(
@@ -673,174 +707,10 @@ struct DiscordActivity {
     end_timestamp: Option<i64>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ExternalSubtitle {
-    url: String,
-    title: Option<String>,
-    language: Option<String>,
-    /// Name of the add-on that supplied this track, shown as the menu's second
-    /// line the way stremio-web renders `t(track.origin)`.
-    origin: String,
-}
-
-impl ExternalSubtitle {
-    fn from_resource(subtitle: &Subtitles, origin: &str) -> Self {
-        let url = subtitle.url.to_string();
-        let title = subtitle
-            .label
-            .as_deref()
-            .map(str::trim)
-            .filter(|label| !label.is_empty())
-            .map(ToOwned::to_owned)
-            .or_else(|| Some(url.clone()));
-        let language = Some(subtitle.lang.trim())
-            .filter(|language| !language.is_empty())
-            .map(ToOwned::to_owned);
-        Self {
-            url,
-            title,
-            language,
-            origin: origin.to_owned(),
-        }
-    }
-}
-
-/// URL to add-on name for every external subtitle handed to MPV. MPV only
-/// reports `external-filename` back on the track, so this is the only way to
-/// map a track to the add-on that supplied it.
-static SUBTITLE_ORIGINS: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
-
-fn subtitle_origins() -> &'static RwLock<HashMap<String, String>> {
-    SUBTITLE_ORIGINS.get_or_init(Default::default)
-}
-
-fn record_subtitle_origins(subtitles: &[ExternalSubtitle]) {
-    let mut origins = subtitle_origins()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    for subtitle in subtitles {
-        origins.insert(subtitle.url.clone(), subtitle.origin.clone());
-    }
-}
-
-/// Shown for subtitles carried on the stream itself rather than fetched from an
-/// add-on's subtitles resource.
-const STREAM_SUBTITLE_ORIGIN: &str = "Stream";
-/// Shown for subtitles dragged and dropped onto the player window.
-const DROPPED_SUBTITLE_ORIGIN: &str = "Local";
-/// Language tag passed to `sub-add` so dropped files group under `"Other"` in
-/// the Subtitles Languages column.
-const DROPPED_SUBTITLE_LANGUAGE: &str = "other";
-/// Fallback when an add-on's transport URL is no longer in the profile, e.g. it
-/// was uninstalled while the player was open.
-const UNKNOWN_SUBTITLE_ORIGIN: &str = "Addon";
-
-fn strip_windows_verbatim_prefix(raw: &str) -> String {
-    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_owned()
-    } else {
-        raw.to_owned()
-    }
-}
-
-fn normalize_subtitle_path_key(raw: &str, case_insensitive: bool) -> String {
-    let normalized = strip_windows_verbatim_prefix(raw).replace('\\', "/");
-    if case_insensitive {
-        normalized.to_lowercase()
-    } else {
-        normalized
-    }
-}
-
-fn normalize_subtitle_key(path: &std::path::Path) -> String {
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    normalize_subtitle_path_key(&canonical.to_string_lossy(), cfg!(windows))
-}
-
-#[cfg(target_os = "windows")]
-fn pick_subtitle_file_dialog() -> Option<PathBuf> {
-    use windows::{
-        Win32::{
-            System::Com::{
-                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-                CoTaskMemFree, CoUninitialize,
-            },
-            UI::Shell::{
-                Common::COMDLG_FILTERSPEC, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog,
-                IFileOpenDialog, SIGDN_FILESYSPATH,
-            },
-        },
-        core::w,
-    };
-
-    // SAFETY: Standard STA COM initialization on a dedicated worker thread.
-    unsafe {
-        let init_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let should_uninit = init_hr.is_ok();
-        let result = (|| -> Option<PathBuf> {
-            let dialog: IFileOpenDialog =
-                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-            let mut opts = dialog.GetOptions().ok()?;
-            opts |= FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST;
-            let _ = dialog.SetOptions(opts);
-            let _ = dialog.SetTitle(w!("Select Subtitle File"));
-            let filters = [
-                COMDLG_FILTERSPEC {
-                    pszName: w!("Subtitle files"),
-                    pszSpec: w!(
-                        "*.srt;*.ass;*.ssa;*.vtt;*.sub;*.idx;*.sup;*.smi;*.sami;*.mpl2;*.lrc;*.scc;*.stl;*.jss;*.rt;*.pjs;*.aqt;*.mks;*.txt"
-                    ),
-                },
-                COMDLG_FILTERSPEC {
-                    pszName: w!("All files"),
-                    pszSpec: w!("*.*"),
-                },
-            ];
-            let _ = dialog.SetFileTypes(&filters);
-            dialog.Show(None).ok()?;
-            let item = dialog.GetResult().ok()?;
-            let path_ptr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-            let path = path_ptr.to_string().ok().map(PathBuf::from);
-            CoTaskMemFree(Some(path_ptr.0 as *const core::ffi::c_void));
-            path
-        })();
-        if should_uninit {
-            CoUninitialize();
-        }
-        result
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn pick_subtitle_file_dialog() -> Option<PathBuf> {
-    None
-}
-
 struct PendingDroppedSubtitle {
     key: String,
     url: String,
     display_name: String,
-}
-
-fn addon_origin(base: &str, addon_names: &[(String, String)]) -> String {
-    addon_names
-        .iter()
-        .find(|(transport_url, _)| transport_url == base)
-        .map_or_else(
-            || UNKNOWN_SUBTITLE_ORIGIN.to_owned(),
-            |(_, name)| name.clone(),
-        )
-}
-
-fn subtitle_origin(source_url: Option<&str>) -> Option<String> {
-    let source_url = source_url?;
-    subtitle_origins()
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(source_url)
-        .cloned()
 }
 
 #[derive(Default)]
@@ -945,187 +815,6 @@ impl SessionState {
             }
         }
         pending
-    }
-}
-
-/// Core requests subtitles from every installed add-on that offers the resource
-/// (`AggrRequest::AllOfResource`), so `player.subtitles` holds one entry per
-/// add-on. Take them all, tagging each with the add-on's name for the menu.
-fn collect_player_subtitles(
-    player: &Player,
-    addon_names: &[(String, String)],
-) -> Vec<ExternalSubtitle> {
-    let mut subtitles = Vec::new();
-    if let Some(selected) = player.selected.as_ref() {
-        subtitles.extend(
-            selected
-                .stream
-                .subtitles
-                .iter()
-                .map(|subtitle| ExternalSubtitle::from_resource(subtitle, STREAM_SUBTITLE_ORIGIN)),
-        );
-    }
-    for resource in &player.subtitles {
-        let Some(Loadable::Ready(addon_subtitles)) = resource.content.as_ref() else {
-            continue;
-        };
-        let origin = addon_origin(resource.request.base.as_str(), addon_names);
-        subtitles.extend(
-            addon_subtitles
-                .iter()
-                .map(|subtitle| ExternalSubtitle::from_resource(subtitle, &origin)),
-        );
-    }
-    subtitles
-}
-
-/// Cap optional addon subtitle tracks pushed in a single burst so a popular
-/// episode with 700+ addon entries never floods libmpv or the command queue.
-const MAX_EXTERNAL_SUBTITLES_PER_BURST: usize = 200;
-
-fn subtitle_priority(language: Option<&str>, preferred: Option<&str>) -> u8 {
-    let Some(lang) = language.map(|s| s.trim().to_ascii_lowercase()) else {
-        return 3;
-    };
-    if let Some(pref) = preferred.filter(|p| !p.is_empty() && *p != "none") {
-        let expanded = expand_language_code(pref);
-        if expanded
-            .split(',')
-            .any(|candidate| candidate.eq_ignore_ascii_case(&lang))
-        {
-            return 0;
-        }
-    }
-    if matches!(lang.as_str(), "en" | "eng" | "english") {
-        return 1;
-    }
-    2
-}
-
-fn rewrite_loopback_subtitle_url(raw: &str, active_origin: Option<&str>) -> String {
-    let Some(target_origin) = active_origin else {
-        return raw.to_owned();
-    };
-    let Ok(parsed) = url::Url::parse(raw) else {
-        return raw.to_owned();
-    };
-    let path = parsed.path();
-    if path != "/subtitles.vtt" && !path.starts_with("/subtitles.") {
-        return raw.to_owned();
-    }
-    let is_default_loopback = parsed.scheme() == "http"
-        && parsed.port() == Some(11470)
-        && parsed
-            .host_str()
-            .is_some_and(|h| h == "127.0.0.1" || h.eq_ignore_ascii_case("localhost"));
-    if !is_default_loopback || parsed.origin().ascii_serialization() == target_origin {
-        return raw.to_owned();
-    }
-    let mut rewritten = String::with_capacity(raw.len() + 16);
-    rewritten.push_str(target_origin.trim_end_matches('/'));
-    rewritten.push_str(path);
-    if let Some(query) = parsed.query() {
-        rewritten.push('?');
-        rewritten.push_str(query);
-    }
-    rewritten
-}
-
-fn secs_to_core_millis(secs: f64) -> u64 {
-    if !secs.is_finite() || secs <= 0.0 {
-        return 0;
-    }
-    (secs * 1_000.0).round() as u64
-}
-
-fn core_resume_time_secs(time_offset_ms: u64, duration_ms: u64) -> Option<f64> {
-    if time_offset_ms == 0 {
-        return None;
-    }
-    // Start fresh if the saved offset is already inside the final 5% (credits / end).
-    if duration_ms > 0 && time_offset_ms >= duration_ms.saturating_mul(95) / 100 {
-        return None;
-    }
-    Some(time_offset_ms as f64 / 1_000.0)
-}
-
-fn filter_external_subtitles_for_send(
-    subtitles: Vec<ExternalSubtitle>,
-    limit: usize,
-    preferred_lang: Option<&str>,
-) -> (Vec<ExternalSubtitle>, usize) {
-    let mut seen = HashSet::new();
-    let mut deduped = Vec::with_capacity(subtitles.len());
-    for subtitle in subtitles {
-        if seen.insert(subtitle.url.clone()) {
-            deduped.push(subtitle);
-        }
-    }
-    deduped.sort_by_key(|sub| subtitle_priority(sub.language.as_deref(), preferred_lang));
-    let capped = deduped.len().saturating_sub(limit);
-    deduped.truncate(limit);
-    (deduped, capped)
-}
-
-fn send_external_subtitles(
-    controller: &PlaybackController,
-    subtitles: Vec<ExternalSubtitle>,
-    _ui: &slint::Weak<MainWindow>,
-    preferred_lang: Option<&str>,
-) {
-    let active_origin = core_env::embedded_server_origin();
-    let subtitles = subtitles
-        .into_iter()
-        .map(|mut subtitle| {
-            subtitle.url = rewrite_loopback_subtitle_url(&subtitle.url, active_origin);
-            subtitle
-        })
-        .collect::<Vec<_>>();
-    let (subtitles, capped) = filter_external_subtitles_for_send(
-        subtitles,
-        MAX_EXTERNAL_SUBTITLES_PER_BURST,
-        preferred_lang,
-    );
-    if capped > 0 {
-        tracing::info!(
-            capped,
-            limit = MAX_EXTERNAL_SUBTITLES_PER_BURST,
-            "capped external addon subtitles for this playback burst"
-        );
-    }
-    if !subtitles.is_empty() {
-        tracing::info!(
-            count = subtitles.len(),
-            capped,
-            preferred_lang = ?preferred_lang,
-            "sending external addon subtitles to MPV"
-        );
-    }
-    // Recorded here rather than at the call sites: subtitles reach MPV both
-    // from `sync_player` and from the file-loaded handler, and only tracks whose
-    // origin was registered can show their add-on name in the menu.
-    record_subtitle_origins(&subtitles);
-    let mut dropped = 0usize;
-    for subtitle in subtitles {
-        if let Err(error) = controller.send(PlaybackCommand::AddSubtitle {
-            url: subtitle.url,
-            title: subtitle.title,
-            language: subtitle.language,
-            select: false,
-            request_id: None,
-        }) {
-            if matches!(error, playback_mpv::MpvError::CommandQueueFull) {
-                dropped += 1;
-                break;
-            }
-            tracing::warn!(%error, "optional addon subtitle command failed");
-        }
-    }
-    if dropped > 0 {
-        tracing::warn!(
-            dropped,
-            "MPV command queue full; skipped remaining optional addon subtitles without interrupting playback"
-        );
     }
 }
 
@@ -1902,7 +1591,7 @@ impl NativePlaybackBridge {
     pub fn current_external_subtitle(&self) -> Option<String> {
         let state = read_state(&self.state).clone();
         let session = lock_session(&self.session);
-        active_external_subtitle_url(&state, &session)
+        active_external_subtitle_url(&state, &session.subtitle_catalog)
     }
 
     pub(crate) fn load_dropped_subtitle(
@@ -3205,7 +2894,7 @@ impl NativePlaybackBridge {
                 let snapshot = read_state(&state).clone();
                 let subtitle_url = {
                     let guard = lock_session(&session);
-                    active_external_subtitle_url(&snapshot, &guard)
+                    active_external_subtitle_url(&snapshot, &guard.subtitle_catalog)
                 };
                 let Some(subtitle_url) = subtitle_url else {
                     tracing::warn!("no downloadable external subtitle is loaded");
@@ -3240,7 +2929,7 @@ impl NativePlaybackBridge {
                     (
                         guard.url.clone(),
                         guard.last_time as f64,
-                        active_external_subtitle_url(&snapshot, &guard),
+                        active_external_subtitle_url(&snapshot, &guard.subtitle_catalog),
                     )
                 };
                 let Some(url) = url else {
@@ -4213,6 +3902,40 @@ fn handle_event(
                     ui,
                     preferred_lang.as_deref(),
                 );
+                // Discover sidecar `.srt`/`.ass`/`.ssa`/`.vtt` subtitles inside
+                // the same torrent pack (read-only, zero piece-priority impact).
+                let (sidecar_gen, sidecar_url) = {
+                    let guard = lock_session(session);
+                    (guard.playback_generation, guard.url.clone())
+                };
+                if let Some(stream_url) = sidecar_url {
+                    let sidecar_session = session.clone();
+                    let sidecar_controller = controller.clone();
+                    let sidecar_ui = ui.clone();
+                    let sidecar_lang = preferred_lang.clone();
+                    runtime_handle.spawn(async move {
+                        let discovered = fetch_sidecar_subtitles(&stream_url).await;
+                        if discovered.is_empty() {
+                            return;
+                        }
+                        let pending = {
+                            let mut guard = lock_session(&sidecar_session);
+                            if guard.playback_generation != sidecar_gen {
+                                return;
+                            }
+                            guard.register_subtitles(discovered);
+                            guard.take_pending_subtitles()
+                        };
+                        if !pending.is_empty() {
+                            send_external_subtitles(
+                                &sidecar_controller,
+                                pending,
+                                &sidecar_ui,
+                                sidecar_lang.as_deref(),
+                            );
+                        }
+                    });
+                }
                 let (style, auto_sync) = {
                     let mut guard = lock_session(session);
                     guard.subtitle_sync_manual_override = false;

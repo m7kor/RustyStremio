@@ -401,6 +401,119 @@ async fn read_subtitle_source(source: &str) -> Result<Vec<u8>, String> {
     Err("Unsupported subtitle source".to_owned())
 }
 
+pub fn is_text_subtitle_codec(codec: Option<&str>) -> bool {
+    let Some(codec) = codec.map(|c| c.trim().to_ascii_lowercase()) else {
+        return false;
+    };
+    matches!(
+        codec.as_str(),
+        "subrip" | "srt" | "ass" | "ssa" | "webvtt" | "mov_text" | "text" | "utf8"
+    )
+}
+
+pub fn find_ffmpeg_executable() -> Option<std::path::PathBuf> {
+    let name = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    let tools_candidate = crate::paths::get()
+        .streaming_server()
+        .join("tools")
+        .join(name);
+    if tools_candidate.is_file() {
+        return Some(tools_candidate);
+    }
+    std::env::var_os("PATH").and_then(|path_var| {
+        std::env::split_paths(&path_var)
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
+/// Extracts up to the first 10 minutes of cue start times from an embedded text
+/// subtitle track (`subtitle_ordinal` = 0-based subtitle stream index) using
+/// `ffmpeg`. Never blocks indefinitely or consumes unbounded memory.
+pub async fn extract_embedded_subtitle_cues(
+    media_path: &str,
+    subtitle_ordinal: usize,
+) -> Result<Vec<f64>, String> {
+    use tokio::io::AsyncReadExt;
+    const MAX_FFMPEG_SUB_BYTES: usize = 2 * 1024 * 1024;
+    const FFMPEG_TIMEOUT_SECS: u64 = 15;
+
+    if media_path.starts_with('-') || media_path.trim().is_empty() {
+        return Err("Invalid media path".to_owned());
+    }
+    let ffmpeg = find_ffmpeg_executable().ok_or_else(|| "ffmpeg not available".to_owned())?;
+    let mut cmd = tokio::process::Command::new(ffmpeg);
+    cmd.args([
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-i",
+        media_path,
+        "-t",
+        "600",
+        "-map",
+        &format!("0:s:{subtitle_ordinal}"),
+        "-f",
+        "srt",
+        "pipe:1",
+    ])
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::null())
+    .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to spawn ffmpeg: {e}"))?;
+    let Some(mut stdout) = child.stdout.take() else {
+        return Err("ffmpeg stdout pipe unavailable".to_owned());
+    };
+    let read_result =
+        tokio::time::timeout(std::time::Duration::from_secs(FFMPEG_TIMEOUT_SECS), async {
+            let mut buf = Vec::new();
+            (&mut stdout)
+                .take((MAX_FFMPEG_SUB_BYTES + 1) as u64)
+                .read_to_end(&mut buf)
+                .await
+                .map_err(|e| e.to_string())?;
+            if buf.len() > MAX_FFMPEG_SUB_BYTES {
+                return Err("Embedded subtitle output exceeded 2 MiB limit".to_owned());
+            }
+            let status = child.wait().await.map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err(format!("ffmpeg exited with status {status}"));
+            }
+            Ok::<Vec<u8>, String>(buf)
+        })
+        .await
+        .map_err(|_| "Embedded subtitle extraction timed out".to_owned())??;
+
+    let cues = parse_subtitle_cue_starts(&read_result);
+    if cues.is_empty() {
+        return Err("No text cues found in embedded track".to_owned());
+    }
+    Ok(cues)
+}
+
+pub async fn compute_offset_against_embedded(
+    media_path: &str,
+    embedded_subtitle_ordinal: usize,
+    target_source: &str,
+) -> Result<SyncEstimate, String> {
+    let ref_cues = extract_embedded_subtitle_cues(media_path, embedded_subtitle_ordinal).await?;
+    let target_bytes = read_subtitle_source(target_source).await?;
+    let target_cues = parse_subtitle_cue_starts(&target_bytes);
+    estimate_subtitle_offset_ms(&ref_cues, &target_cues)
+        .ok_or_else(|| "Not enough matching cues vs embedded track".to_owned())
+}
+
 async fn read_local_capped(path: &std::path::Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     let meta = tokio::fs::metadata(path).await.map_err(|e| e.to_string())?;
     if meta.len() as usize > max_bytes {
@@ -475,5 +588,15 @@ mod tests {
         assert_eq!(style.mpv_ass_override(), "no");
         style.override_ass = true;
         assert_eq!(style.mpv_ass_override(), "force");
+    }
+
+    #[test]
+    fn distinguishes_text_and_bitmap_subtitle_codecs() {
+        assert!(is_text_subtitle_codec(Some("subrip")));
+        assert!(is_text_subtitle_codec(Some("ASS")));
+        assert!(is_text_subtitle_codec(Some("webvtt")));
+        assert!(!is_text_subtitle_codec(Some("hdmv_pgs_subtitle")));
+        assert!(!is_text_subtitle_codec(Some("dvd_subtitle")));
+        assert!(!is_text_subtitle_codec(None));
     }
 }

@@ -18,6 +18,7 @@ use stremio_core::{
     runtime::{Env, EnvError, EnvFuture, TryEnvFuture},
 };
 
+pub mod addon_health;
 mod http_cache;
 
 static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -271,12 +272,22 @@ impl DesktopEnv {
         let start = std::time::Instant::now();
         let resp = req_builder.send().await.map_err(|error| {
             let error = error.without_url();
+            addon_health::record_addon_outcome(&url_str, None, start.elapsed().as_millis() as u64);
             tracing::error!(url = %log_url, error = %error, "Core API request failed");
             EnvError::Fetch(error.to_string())
         })?;
 
         let elapsed = start.elapsed().as_millis();
-        if elapsed > 300 {
+        let status_code = resp.status().as_u16();
+        addon_health::record_addon_outcome(&url_str, Some(status_code), elapsed as u64);
+        if resp.status().is_client_error() || resp.status().is_server_error() {
+            tracing::warn!(
+                url = %log_url,
+                status = %resp.status(),
+                elapsed_ms = elapsed,
+                "Core API request returned error status"
+            );
+        } else if elapsed > 300 {
             tracing::warn!(
                 url = %log_url,
                 status = %resp.status(),

@@ -179,6 +179,25 @@ fn create_zip(destination: &Path, logs_dir: &Path) -> Result<(), DiagnosticError
         .write_all(&summary)
         .map_err(|_| DiagnosticError::Filesystem)?;
 
+    let health_records = crate::addon_health::addon_health_snapshot();
+    let addon_health_json = serde_json::to_vec_pretty(&serde_json::json!({
+        "summary": crate::addon_health::format_health_summary(&health_records),
+        "addons": health_records.into_iter().map(|r| serde_json::json!({
+            "host": r.host,
+            "status": r.status.as_str(),
+            "last_http_status": r.last_http_status,
+            "last_latency_ms": r.last_latency_ms,
+            "consecutive_failures": r.consecutive_failures,
+        })).collect::<Vec<_>>(),
+    }))
+    .map_err(|_| DiagnosticError::Serialization)?;
+    archive
+        .start_file("addon_health.json", options)
+        .map_err(|_| DiagnosticError::Filesystem)?;
+    archive
+        .write_all(&addon_health_json)
+        .map_err(|_| DiagnosticError::Filesystem)?;
+
     let mut log_files = std::fs::read_dir(logs_dir)
         .into_iter()
         .flatten()

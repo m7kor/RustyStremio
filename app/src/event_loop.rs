@@ -1056,9 +1056,9 @@ pub fn start_event_loop(
 
 fn handle_core_event(event: Event, ui_weak: &slint::Weak<MainWindow>) {
     if let Event::Error { error, .. } = &event {
-        tracing::warn!("core error event received");
-        let ui_weak = ui_weak.clone();
         let message = format!("{error:?}");
+        tracing::warn!(error = %message, "core error event received");
+        let ui_weak = ui_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_error_message(message.into());
