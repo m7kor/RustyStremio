@@ -121,6 +121,12 @@ pub fn embedded_server_token_for(url_str: &str) -> Option<&'static str> {
     (parsed.origin().ascii_serialization() == *expected_origin).then_some(token.as_str())
 }
 
+pub fn embedded_server_origin() -> Option<&'static str> {
+    EMBEDDED_SERVER_AUTH
+        .get()
+        .map(|(origin, _)| origin.as_str())
+}
+
 fn is_loopback_url(url_str: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url_str) else {
         return false;

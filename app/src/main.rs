@@ -274,6 +274,14 @@ async fn run_app(
     installer_result
 }
 
+fn port_in_use_on_loopback(port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(120)).is_ok()
+}
+
 struct AppSession {
     server_handle: stream_server::ServerHandle,
     native_playback: Option<mpv_integration::NativePlayback>,
@@ -457,8 +465,18 @@ async fn finish_startup(
         hex::encode(bytes)
     };
     let server_token_for_core = server_auth_token.clone();
+    let configured_port = config.torrent_port;
+    let bind_port = if port_in_use_on_loopback(configured_port) {
+        tracing::warn!(
+            configured_port,
+            "configured streaming-server port is already in use (e.g. official Stremio running in background); binding an ephemeral loopback port instead"
+        );
+        0
+    } else {
+        configured_port
+    };
     let server_cfg = stream_server::ServerConfig {
-        http_addr: std::net::SocketAddr::from(([127, 0, 0, 1], config.torrent_port)),
+        http_addr: std::net::SocketAddr::from(([127, 0, 0, 1], bind_port)),
         config_dir: Some(paths::get().streaming_server().to_path_buf()),
         cache_dir: Some(paths::get().streaming_server_cache().to_path_buf()),
         print_startup: true,
@@ -484,7 +502,14 @@ async fn finish_startup(
     core_env::set_embedded_server_auth(&server_url, server_token_for_core);
     startup_storage.profile.settings.streaming_server_url = url::Url::parse(&server_url)?;
     ui.set_server_url(server_url.into());
-    ui.set_server_status("Online".into());
+    ui.set_server_status(
+        if server_handle.http_addr().port() == configured_port {
+            "Online"
+        } else {
+            "Online (alt port)"
+        }
+        .into(),
+    );
 
     let StartupStorage {
         profile,

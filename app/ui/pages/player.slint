@@ -45,11 +45,12 @@ component TrackItem inherits ButtonSurface {
     in property <string> secondary-label: "";
     in property <bool> active;
     in property <bool> available: true;
+    in property <length> horizontal-padding: 24px;
     // Mirrors stremio-web's `.language-option` (3.5rem) and `.variant-option`
-    // (4rem): 1.5rem side padding, a 1.1rem label over an optional 0.9rem
-    // origin line with a 0.25rem gap, and a 0.5rem selected dot sitting inside
-    // the same padding with a 1rem gap. The web does not re-weight the label on
-    // selection — the dot alone marks it.
+    // (4rem): side padding, a 1.1rem label over an optional 0.9rem origin line
+    // with a 0.25rem gap, and a 0.5rem selected dot sitting inside the same
+    // padding. The web does not re-weight the label on selection — the dot
+    // alone marks it.
     in property <length> row-height: secondary-label == "" ? 56px : 64px;
     height: row-height;
     border-radius: Theme.border-radius;
@@ -63,17 +64,17 @@ component TrackItem inherits ButtonSurface {
     animate background { duration: Theme.motion-control; }
 
     VerticalLayout {
-        x: 24px;
+        x: root.horizontal-padding;
         y: 0px;
-        width: parent.width - 48px - (root.active ? 24px : 0px);
+        width: parent.width - (root.horizontal-padding * 2) - (root.active ? 18px : 0px);
         height: parent.height;
-        spacing: 4px;
+        spacing: 2px;
         alignment: center;
 
         Text {
             text: label;
             color: Theme.text-primary;
-            font-size: 17.6px;
+            font-size: 15px;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -81,14 +82,14 @@ component TrackItem inherits ButtonSurface {
         if (secondary-label != "") : Text {
             text: secondary-label;
             color: Theme.text-muted;
-            font-size: 14.4px;
+            font-size: 12px;
             vertical-alignment: center;
             overflow: elide;
         }
     }
 
     if (active) : Rectangle {
-        x: parent.width - 32px;
+        x: parent.width - root.horizontal-padding - 8px;
         y: (parent.height - 8px) / 2;
         width: 8px;
         height: 8px;
@@ -2332,7 +2333,7 @@ export component PlayerPage inherits Rectangle {
     if (controls-visible && show-subtitles-menu) : subtitles-menu := PopupMenuSurface {
         x: parent.width - subtitles-menu.width - 28px;
         y: parent.height - subtitles-menu.height - 108px;
-        width: min(820px, parent.width - 72px);
+        width: min(864px, parent.width - 72px);
         height: min(352px, parent.height - 196px);
         background: Theme.card-background;
         border-radius: Theme.border-radius;
@@ -2345,7 +2346,7 @@ export component PlayerPage inherits Rectangle {
 
             // Column 1: Languages.
             VerticalLayout {
-                width: 164px;
+                width: 176px;
                 spacing: 0px;
 
                 HorizontalLayout {
@@ -2367,13 +2368,14 @@ export component PlayerPage inherits Rectangle {
                     mouse-drag-pan-enabled: true;
 
                     VerticalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
+                        padding-left: 8px;
+                        padding-right: 8px;
                         padding-bottom: 10px;
                         spacing: 4px;
 
                         TrackItem {
                             label: @tr("Add File…");
+                            horizontal-padding: 12px;
                             row-height: 40px;
                             active: false;
                             clicked => {
@@ -2383,6 +2385,7 @@ export component PlayerPage inherits Rectangle {
 
                         TrackItem {
                             label: @tr("NAVIGATION_OFF" => "Off");
+                            horizontal-padding: 12px;
                             row-height: 40px;
                             active: active-subtitle-idx == -1;
                             clicked => {
@@ -2393,6 +2396,8 @@ export component PlayerPage inherits Rectangle {
 
                         for lang[idx] in subtitle-languages : TrackItem {
                             label: lang;
+                            horizontal-padding: 12px;
+                            row-height: 42px;
                             active: selected-subtitle-language == lang;
                             clicked => {
                                 active-subtitle-idx = subtitle-language-track-indices[idx];
@@ -2407,7 +2412,7 @@ export component PlayerPage inherits Rectangle {
 
             // Column 2: Variants.
             VerticalLayout {
-                width: 178px;
+                width: 210px;
                 spacing: 0px;
 
                 HorizontalLayout {
@@ -2424,12 +2429,12 @@ export component PlayerPage inherits Rectangle {
 
                 if (active-subtitle-idx < 0) : HorizontalLayout {
                     height: 56px;
-                    padding-left: 24px;
-                    padding-right: 24px;
+                    padding-left: 16px;
+                    padding-right: 16px;
                     Text {
                         text: @tr("PLAYER_SUBTITLES_DISABLED" => "Subtitles are disabled");
                         color: Theme.surface-light-90;
-                        font-size: 15px;
+                        font-size: 14px;
                         font-weight: 500;
                         wrap: word-wrap;
                     }
@@ -2442,28 +2447,28 @@ export component PlayerPage inherits Rectangle {
                     mouse-drag-pan-enabled: true;
 
                     VerticalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
+                        padding-left: 8px;
+                        padding-right: 8px;
                         // No layout spacing here: every track in the model gets
                         // a row and the ones for other languages collapse to
                         // zero height, but a `spacing` would still be inserted
                         // around each of them and pile up as dead space above
-                        // the visible rows. The row carries the web's
-                        // `margin-bottom: 0.5rem` in its own height instead, so
-                        // a hidden row contributes exactly nothing.
+                        // the visible rows. The row carries the gap in its own
+                        // height instead, so a hidden row contributes nothing.
                         spacing: 0px;
 
                         for sub-name[idx] in subtitles-tracks : Rectangle {
                             property <bool> matches-language:
                                 subtitle-track-languages[idx] == selected-subtitle-language;
-                            height: self.matches-language ? 72px : 0px;
+                            height: self.matches-language ? 64px : 0px;
                             visible: self.matches-language;
 
                             TrackItem {
                                 x: 0px;
                                 y: 0px;
                                 width: 100%;
-                                height: 64px;
+                                height: 58px;
+                                horizontal-padding: 12px;
                                 label: sub-name;
                                 secondary-label: subtitle-track-origins[idx];
                                 active: active-subtitle-idx == idx;

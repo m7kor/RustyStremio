@@ -491,6 +491,38 @@ mod tests {
         assert_eq!(selected[1].url, "https://example.com/en.srt");
         assert_eq!(capped, 2);
     }
+
+    #[test]
+    fn resume_time_converts_core_milliseconds_and_skips_completed_episodes() {
+        assert_eq!(super::core_resume_time_secs(0, 2_916_308), None);
+        assert_eq!(
+            super::core_resume_time_secs(50_008, 2_916_308),
+            Some(50.008)
+        );
+        assert_eq!(super::core_resume_time_secs(2_900_000, 2_916_308), None);
+        assert_eq!(super::core_resume_time_secs(12_500, 0), Some(12.5));
+        assert_eq!(super::secs_to_core_millis(50.008), 50_008);
+        assert_eq!(super::secs_to_core_millis(-3.0), 0);
+        assert_eq!(super::secs_to_core_millis(f64::NAN), 0);
+    }
+
+    #[test]
+    fn loopback_subtitle_proxy_url_rewrites_only_when_on_alternate_port() {
+        let raw = "http://127.0.0.1:11470/subtitles.ass?from=https%3A%2F%2Fexample.com%2Fa.ass";
+        assert_eq!(
+            super::rewrite_loopback_subtitle_url(raw, Some("http://127.0.0.1:11470")),
+            raw
+        );
+        assert_eq!(
+            super::rewrite_loopback_subtitle_url(raw, Some("http://127.0.0.1:54321")),
+            "http://127.0.0.1:54321/subtitles.ass?from=https%3A%2F%2Fexample.com%2Fa.ass"
+        );
+        let remote = "https://subdl.strem.top/subtitles.srt";
+        assert_eq!(
+            super::rewrite_loopback_subtitle_url(remote, Some("http://127.0.0.1:54321")),
+            remote
+        );
+    }
 }
 
 impl PlaybackEventInbox {
@@ -737,6 +769,7 @@ struct SessionState {
     dropped_subtitle_keys: HashSet<String>,
     pending_dropped_subtitles: HashMap<u64, PendingDroppedSubtitle>,
     dropped_subtitle_last_key: Option<String>,
+    pending_restore_subtitle_id: Option<String>,
     media_loaded: bool,
     last_time: u64,
     last_time_dispatch: Option<Instant>,
@@ -786,6 +819,7 @@ impl SessionState {
         self.dropped_subtitle_keys.clear();
         self.pending_dropped_subtitles.clear();
         self.dropped_subtitle_last_key = None;
+        self.pending_restore_subtitle_id = None;
         self.begin_subtitle_reload();
     }
 
@@ -793,6 +827,7 @@ impl SessionState {
         self.loaded_subtitle_urls.clear();
         self.dropped_subtitle_keys.clear();
         self.pending_dropped_subtitles.clear();
+        self.pending_restore_subtitle_id = None;
         self.media_loaded = false;
         subtitle_origins()
             .write()
@@ -885,6 +920,53 @@ fn subtitle_priority(language: Option<&str>, preferred: Option<&str>) -> u8 {
     2
 }
 
+fn rewrite_loopback_subtitle_url(raw: &str, active_origin: Option<&str>) -> String {
+    let Some(target_origin) = active_origin else {
+        return raw.to_owned();
+    };
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return raw.to_owned();
+    };
+    let path = parsed.path();
+    if path != "/subtitles.vtt" && !path.starts_with("/subtitles.") {
+        return raw.to_owned();
+    }
+    let is_default_loopback = parsed.scheme() == "http"
+        && parsed.port() == Some(11470)
+        && parsed
+            .host_str()
+            .is_some_and(|h| h == "127.0.0.1" || h.eq_ignore_ascii_case("localhost"));
+    if !is_default_loopback || parsed.origin().ascii_serialization() == target_origin {
+        return raw.to_owned();
+    }
+    let mut rewritten = String::with_capacity(raw.len() + 16);
+    rewritten.push_str(target_origin.trim_end_matches('/'));
+    rewritten.push_str(path);
+    if let Some(query) = parsed.query() {
+        rewritten.push('?');
+        rewritten.push_str(query);
+    }
+    rewritten
+}
+
+fn secs_to_core_millis(secs: f64) -> u64 {
+    if !secs.is_finite() || secs <= 0.0 {
+        return 0;
+    }
+    (secs * 1_000.0).round() as u64
+}
+
+fn core_resume_time_secs(time_offset_ms: u64, duration_ms: u64) -> Option<f64> {
+    if time_offset_ms == 0 {
+        return None;
+    }
+    // Start fresh if the saved offset is already inside the final 5% (credits / end).
+    if duration_ms > 0 && time_offset_ms >= duration_ms.saturating_mul(95) / 100 {
+        return None;
+    }
+    Some(time_offset_ms as f64 / 1_000.0)
+}
+
 fn filter_external_subtitles_for_send(
     subtitles: Vec<ExternalSubtitle>,
     limit: usize,
@@ -909,6 +991,14 @@ fn send_external_subtitles(
     _ui: &slint::Weak<MainWindow>,
     preferred_lang: Option<&str>,
 ) {
+    let active_origin = core_env::embedded_server_origin();
+    let subtitles = subtitles
+        .into_iter()
+        .map(|mut subtitle| {
+            subtitle.url = rewrite_loopback_subtitle_url(&subtitle.url, active_origin);
+            subtitle
+        })
+        .collect::<Vec<_>>();
     let (subtitles, capped) = filter_external_subtitles_for_send(
         subtitles,
         MAX_EXTERNAL_SUBTITLES_PER_BURST,
@@ -2310,8 +2400,8 @@ impl NativePlaybackBridge {
                 dispatch_player(
                     &core,
                     ActionPlayer::Seek {
-                        time: time.round().max(0.0) as u64,
-                        duration: state.duration.round().max(0.0) as u64,
+                        time: secs_to_core_millis(time),
+                        duration: secs_to_core_millis(state.duration),
                         device: PLAYER_DEVICE.to_owned(),
                     },
                 );
@@ -2331,8 +2421,8 @@ impl NativePlaybackBridge {
                 dispatch_player(
                     &core,
                     ActionPlayer::Seek {
-                        time: time.round().max(0.0) as u64,
-                        duration: state.duration.round().max(0.0) as u64,
+                        time: secs_to_core_millis(time),
+                        duration: secs_to_core_millis(state.duration),
                         device: PLAYER_DEVICE.to_owned(),
                     },
                 );
@@ -2397,8 +2487,10 @@ impl NativePlaybackBridge {
         ui.on_player_change_subtitle({
             let controller = self.controller.clone();
             let state = self.state.clone();
+            let session = self.session.clone();
             let core = core.clone();
             move |index| {
+                lock_session(&session).pending_restore_subtitle_id = None;
                 let track = usize::try_from(index)
                     .ok()
                     .and_then(|index| read_state(&state).subtitle_tracks.get(index).cloned());
@@ -3650,8 +3742,8 @@ impl NativePlaybackBridge {
                         dispatch_player(
                             &core,
                             ActionPlayer::Seek {
-                                time: end_secs.round().max(0.0) as u64,
-                                duration: state_val.duration.round().max(0.0) as u64,
+                                time: secs_to_core_millis(end_secs),
+                                duration: secs_to_core_millis(state_val.duration),
                                 device: PLAYER_DEVICE.to_owned(),
                             },
                         );
@@ -3968,6 +4060,13 @@ fn handle_event(
                             state.active_subtitle_track.as_deref() != Some(track.id.as_str())
                         })
                         .map(|track| track.id.clone())
+                } else if let Some(pending_id) = current.pending_restore_subtitle_id.as_deref()
+                    && state
+                        .subtitle_tracks
+                        .iter()
+                        .any(|track| track.id == pending_id)
+                {
+                    current.pending_restore_subtitle_id.take()
                 } else {
                     None
                 }
@@ -4013,7 +4112,7 @@ fn handle_event(
             if let Some(source) = thumbnail_source {
                 thumbnails.prewarm(source);
             }
-            restore_stream_state(core, controller, ui);
+            restore_stream_state(core, controller, ui, session, state_slot);
             if let Some(controller) = controller.get() {
                 let preferred_lang = core
                     .model()
@@ -4807,8 +4906,8 @@ fn dispatch_state_to_core(
             current.last_time = time;
             current.last_time_dispatch = Some(now);
             time_action = Some(ActionPlayer::TimeChanged {
-                time,
-                duration: duration_secs.max(0) as u64,
+                time: secs_to_core_millis(state.time),
+                duration: secs_to_core_millis(state.duration),
                 device: PLAYER_DEVICE.to_owned(),
             });
         }
@@ -4881,6 +4980,8 @@ fn restore_stream_state(
     core: &Arc<Runtime<DesktopEnv, AppModel>>,
     controller: &Arc<OnceLock<PlaybackController>>,
     ui: &slint::Weak<MainWindow>,
+    session: &Arc<Mutex<SessionState>>,
+    state_slot: &SharedPlaybackState,
 ) {
     let Some(controller) = controller.get() else {
         return;
@@ -4913,9 +5014,21 @@ fn restore_stream_state(
             log_command(controller.send(PlaybackCommand::SetAudioTrack(Some("auto".to_string()))));
         }
         if let Some(ref subtitle) = stream_state.subtitle_track {
-            log_command(
-                controller.send(PlaybackCommand::SetSubtitleTrack(Some(subtitle.id.clone()))),
-            );
+            let track_present = read_state(state_slot)
+                .subtitle_tracks
+                .iter()
+                .any(|track| track.id == subtitle.id);
+            if subtitle.embedded || track_present {
+                lock_session(session).pending_restore_subtitle_id = None;
+                log_command(
+                    controller.send(PlaybackCommand::SetSubtitleTrack(Some(subtitle.id.clone()))),
+                );
+            } else {
+                // External addon subtitle tracks arrive asynchronously after
+                // `send_external_subtitles` issues `sub-add`; select it once
+                // libmpv reports it in `track-list`.
+                lock_session(session).pending_restore_subtitle_id = Some(subtitle.id.clone());
+            }
         } else if let Some(ref settings) = settings {
             if !settings.subtitles_auto_select
                 || settings.subtitles_language.as_deref() == Some("none")
@@ -5686,8 +5799,10 @@ fn resume_time(player: &Player) -> Option<f64> {
         .id
         .as_str();
     let item = player.library_item.as_ref()?;
-    (item.state.video_id.as_deref() == Some(selected_video))
-        .then_some(item.state.time_offset as f64)
+    if item.state.video_id.as_deref() != Some(selected_video) {
+        return None;
+    }
+    core_resume_time_secs(item.state.time_offset, item.state.duration)
 }
 
 fn play_next(core: &Arc<Runtime<DesktopEnv, AppModel>>) -> bool {

@@ -420,15 +420,23 @@ fn path_to_file_url(path: &std::path::Path) -> String {
         path.to_path_buf()
     };
 
-    let clean_path = if cfg!(target_os = "windows") {
-        let s = abs_path.to_string_lossy();
-        std::path::PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
-    } else {
-        abs_path
-    };
-    url::Url::from_file_path(&clean_path)
-        .map(|u| u.to_string())
-        .unwrap_or_else(|_| format!("file://{}", clean_path.to_string_lossy()))
+    #[cfg(target_os = "windows")]
+    {
+        // `souvlaki` on Windows strips `"file://"` literally and passes the
+        // remainder straight to `StorageFile::GetFileFromPathAsync`, which
+        // rejects leading slashes (`/C:/...`), forward slashes, verbatim
+        // prefixes (`\\?\`), and percent-encoding with `0x800700A1`.
+        let raw = abs_path.to_string_lossy();
+        let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+        let native = stripped.replace('/', "\\");
+        format!("file://{native}")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        url::Url::from_file_path(&abs_path)
+            .map(|u| u.to_string())
+            .unwrap_or_else(|_| format!("file://{}", abs_path.to_string_lossy()))
+    }
 }
 
 /// Translate an OS control event into the player's existing callbacks, which
