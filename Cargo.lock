@@ -590,7 +590,7 @@ dependencies = [
 [[package]]
 name = "async-rar"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=69defd9029a0788bb386081a8a2ce0ada3faa6eb#69defd9029a0788bb386081a8a2ce0ada3faa6eb"
+source = "git+https://github.com/m7kor/stream-server.git?rev=a66f68027434ecaedd38d6f3127d05862d9d369f#a66f68027434ecaedd38d6f3127d05862d9d369f"
 dependencies = [
  "autocxx",
  "autocxx-build",
@@ -615,7 +615,7 @@ dependencies = [
 [[package]]
 name = "async-sevenz"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=69defd9029a0788bb386081a8a2ce0ada3faa6eb#69defd9029a0788bb386081a8a2ce0ada3faa6eb"
+source = "git+https://github.com/m7kor/stream-server.git?rev=a66f68027434ecaedd38d6f3127d05862d9d369f#a66f68027434ecaedd38d6f3127d05862d9d369f"
 dependencies = [
  "autocxx",
  "autocxx-build",
@@ -1791,9 +1791,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.1"
+version = "0.18.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ddef33a339a91ea89fb53151bd0a4689cfce27055c291dfa69945475d22c747"
+checksum = "6d1051564d50bd034562c2205b1757823903e6bdf5f9cc4b0bb1d3d757889010"
 dependencies = [
  "percent-encoding",
  "time",
@@ -2206,9 +2206,9 @@ dependencies = [
 
 [[package]]
 name = "ctutils"
-version = "0.4.2"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d5515a3834141de9eafb9717ad39eea8247b5674e6066c404e8c4b365d2a29e"
+checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
 dependencies = [
  "cmov",
 ]
@@ -2877,7 +2877,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 [[package]]
 name = "enginefs"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=69defd9029a0788bb386081a8a2ce0ada3faa6eb#69defd9029a0788bb386081a8a2ce0ada3faa6eb"
+source = "git+https://github.com/m7kor/stream-server.git?rev=a66f68027434ecaedd38d6f3127d05862d9d369f#a66f68027434ecaedd38d6f3127d05862d9d369f"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5565,7 +5565,7 @@ dependencies = [
 [[package]]
 name = "libtorrent-sys"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=69defd9029a0788bb386081a8a2ce0ada3faa6eb#69defd9029a0788bb386081a8a2ce0ada3faa6eb"
+source = "git+https://github.com/m7kor/stream-server.git?rev=a66f68027434ecaedd38d6f3127d05862d9d369f#a66f68027434ecaedd38d6f3127d05862d9d369f"
 dependencies = [
  "cxx",
  "cxx-build",
@@ -7782,9 +7782,9 @@ dependencies = [
 
 [[package]]
 name = "pulldown-cmark"
-version = "0.13.4"
+version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9f068eba8e7071c5f9511831b44f32c740d5adf574e990f946ddb53db2f314e"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
 dependencies = [
  "bitflags 2.13.1",
  "getopts",
@@ -7931,9 +7931,9 @@ dependencies = [
 
 [[package]]
 name = "quinn-udp"
-version = "0.5.15"
+version = "0.5.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35a133f956daabe89a61a685c2649f13d82d5aa4bd5d12d1277e1072a21c0694"
+checksum = "af66907df18639dcf4db56ca65490cabc4b27a97dbadd96f2926cca73298f016"
 dependencies = [
  "cfg_aliases",
  "libc",
@@ -9142,7 +9142,7 @@ dependencies = [
 [[package]]
 name = "server"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=69defd9029a0788bb386081a8a2ce0ada3faa6eb#69defd9029a0788bb386081a8a2ce0ada3faa6eb"
+source = "git+https://github.com/m7kor/stream-server.git?rev=a66f68027434ecaedd38d6f3127d05862d9d369f#a66f68027434ecaedd38d6f3127d05862d9d369f"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -9228,7 +9228,7 @@ dependencies = [
 [[package]]
 name = "settings-gui"
 version = "0.1.8"
-source = "git+https://github.com/m7kor/stream-server.git?rev=69defd9029a0788bb386081a8a2ce0ada3faa6eb#69defd9029a0788bb386081a8a2ce0ada3faa6eb"
+source = "git+https://github.com/m7kor/stream-server.git?rev=a66f68027434ecaedd38d6f3127d05862d9d369f#a66f68027434ecaedd38d6f3127d05862d9d369f"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -11924,15 +11924,15 @@ dependencies = [
 
 [[package]]
 name = "webbrowser"
-version = "1.2.1"
+version = "1.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fc95580916af1e68ff6a7be07446fc5db73ebf71cf092de939bbf5f7e189f72"
+checksum = "8c39686b80869b46f4aae7bbd53eaf12c035e30dbc4b4f0840eb94241655f26e"
 dependencies = [
- "core-foundation 0.10.1",
  "jni 0.22.4",
  "log",
  "ndk-context",
  "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "url",
  "web-sys",
@@ -11940,18 +11940,18 @@ dependencies = [
 
 [[package]]
 name = "webpki-root-certs"
-version = "1.0.9"
+version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b96554aa2acc8ccdb7e1c9a58a7a68dd5d13bccc69cd124cb09406db612a1c9b"
+checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
 dependencies = [
  "rustls-pki-types",
 ]
 
 [[package]]
 name = "webpki-roots"
-version = "1.0.9"
+version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dcd9d09a39985f5344844e66b0c530a33843579125f23e21e9f0f220850f22a"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
 ]
@@ -13178,18 +13178,18 @@ dependencies = [
 
 [[package]]
 name = "zstd-safe"
-version = "7.2.4"
+version = "7.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f49c4d5f0abb602a93fb8736af2a4f4dd9512e36f7f570d66e65ff867ed3b9d"
+checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
 dependencies = [
  "zstd-sys",
 ]
 
 [[package]]
 name = "zstd-sys"
-version = "2.0.16+zstd.1.5.7"
+version = "2.2.1+zstd.1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91e19ebc2adc8f83e43039e79776e3fda8ca919132d68a1fed6a5faca2683748"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
 dependencies = [
  "cc",
  "pkg-config",

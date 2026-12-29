@@ -45,7 +45,7 @@ zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 slint = { version = "1.17.1", default-features = false }
 slint-build = "1.17.1"
 stremio-core = { git = "https://github.com/perpetus/stremio-core.git", rev = "4562b37be8ea788801e12c608a6aa3e43c646123", features = ["derive", "analytics", "env-future-send"] }
-stream-server = { git = "https://github.com/m7kor/stream-server.git", rev = "69defd9029a0788bb386081a8a2ce0ada3faa6eb", package = "server" }
+stream-server = { git = "https://github.com/m7kor/stream-server.git", rev = "a66f68027434ecaedd38d6f3127d05862d9d369f", package = "server" }
 sys-locale = "0.3.2"
 thiserror = "2.0.20"
 tokio = "1.53.1"
@@ -92,7 +92,9 @@ opt-level = 3
 # codegen bottleneck is no longer buying anything.
 lto = "thin"
 codegen-units = 16
-panic = "abort"
+# Keep unwind enabled so CatchPanicLayer in the embedded stream-server can
+# isolate a panicking HTTP request instead of aborting the whole desktop app.
+panic = "unwind"
 strip = true
 
 # Build scripts, proc macros and their dependencies never ship in the binary,
