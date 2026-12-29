@@ -11,9 +11,11 @@ use crate::{
     mpv_integration::NativePlaybackBridge, single_instance::AppCommand,
 };
 use core_env::DesktopEnv;
+#[cfg(target_os = "windows")]
+use slint::winit_030::WinitWindowAccessor;
 use slint::{
     ComponentHandle,
-    winit_030::{EventResult, WinitWindowAccessor, winit},
+    winit_030::{EventResult, winit},
 };
 use std::{
     cell::Cell,
@@ -479,6 +481,8 @@ pub fn install(
     let mut ime_editing = false;
 
     crate::window_hooks::register(ui, move |window, event| {
+        #[cfg(not(target_os = "windows"))]
+        let _ = window;
         #[cfg(target_os = "windows")]
         if !windows_drop_installed {
             windows_drop_installed = window

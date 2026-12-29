@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 #[cfg(target_os = "windows")]
 use self_update::backends::github::Update;
 use self_update::{backends::github::ReleaseList, update::Release};
+#[cfg(any(target_os = "windows", test))]
 use sha2::Digest;
 use slint::{ComponentHandle, Weak};
 use tokio::task::JoinHandle;
@@ -638,6 +639,7 @@ fn close_update_dialog(views: UpdateViews) {
     });
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn parse_sha256sums(contents: &str, filename: &str) -> Option<String> {
     for line in contents.lines() {
         let line = line.trim();
@@ -659,6 +661,7 @@ pub(crate) fn parse_sha256sums(contents: &str, filename: &str) -> Option<String>
     None
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn verify_bytes_sha256(bytes: &[u8], expected_hex: &str) -> bool {
     let expected = expected_hex.trim();
     if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
