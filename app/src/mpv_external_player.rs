@@ -18,7 +18,7 @@ pub(crate) fn external_player_args(
     subtitle_url: Option<&str>,
 ) -> Vec<String> {
     let start_whole = start_secs.max(0.0).floor() as u64;
-    let sub = subtitle_url.filter(|s| s.starts_with("http://") || s.starts_with("https://"));
+    let sub = subtitle_url.filter(|s| is_safe_external_stream_url(s));
     match kind {
         ExternalPlayerKind::Mpv => {
             let mut args = Vec::new();
@@ -71,7 +71,11 @@ pub(crate) fn external_player_args(
 }
 
 pub(crate) fn is_safe_external_stream_url(raw: &str) -> bool {
-    url::Url::parse(raw).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https"))
+    !raw.starts_with('-')
+        && !raw.chars().any(char::is_control)
+        && url::Url::parse(raw).is_ok_and(|parsed| {
+            matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
+        })
 }
 
 #[cfg(target_os = "windows")]
@@ -195,6 +199,8 @@ mod tests {
         assert!(!is_safe_external_stream_url(
             "file:///C:/Windows/System32/cmd.exe"
         ));
+        assert!(!is_safe_external_stream_url("--script=evil.lua"));
+        assert!(!is_safe_external_stream_url("https://example.com/a\nb"));
         assert_eq!(
             external_player_args(
                 ExternalPlayerKind::Mpv,

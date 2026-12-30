@@ -1,6 +1,7 @@
 use std::sync::{Arc, OnceLock, RwLock};
 
 use credential_store::{CredentialError, CredentialRef, CredentialStore, SecretKind, SecretValue};
+use zeroize::Zeroize;
 
 static STORE: OnceLock<Arc<dyn CredentialStore>> = OnceLock::new();
 static ACTIVE_PROFILE: RwLock<String> = RwLock::new(String::new());
@@ -25,9 +26,7 @@ pub async fn activate_profile(
             )
             .await?;
         persist_integration(profile_id, &reference, true).await?;
-        // Strings cannot be guaranteed to zero their capacity, but removing it
-        // from SQLite and replacing the active cache happens in this operation.
-        legacy.clear();
+        legacy.zeroize();
     }
     let configured = integration_configured(profile_id).await?;
     let key = if configured {
@@ -109,12 +108,13 @@ pub async fn delete_profile_credentials(profile_id: &str) -> Result<(), Credenti
     }
 }
 
-fn replace_cached_secret(value: Vec<u8>) {
+fn replace_cached_secret(mut value: Vec<u8>) {
     let mut cached = TIDB_API_KEY
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    cached.fill(0);
-    *cached = value;
+    cached.zeroize();
+    cached.extend_from_slice(&value);
+    value.zeroize();
 }
 
 fn tidb_reference(profile_id: &str) -> Result<CredentialRef, CredentialError> {

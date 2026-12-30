@@ -9,23 +9,19 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-#[cfg(target_os = "windows")]
-use self_update::backends::github::Update;
-use self_update::{backends::github::ReleaseList, update::Release};
+use futures::StreamExt;
+use self_update::update::Release;
 #[cfg(any(target_os = "windows", test))]
 use sha2::Digest;
 use slint::{ComponentHandle, Weak};
+#[cfg(target_os = "windows")]
+use tokio::io::AsyncWriteExt;
 use tokio::task::JoinHandle;
 
 use crate::{MainWindow, tray};
 
 const REPOSITORY_OWNER: &str = "m7kor";
 const REPOSITORY_NAME: &str = "stremio-native-enhanced";
-#[cfg(target_os = "windows")]
-const WINDOWS_ASSET_IDENTIFIER: &str = "stremio-native";
-#[cfg(target_os = "windows")]
-const WINDOWS_INSTALLER_NAME: &str = "stremio-installer";
-
 #[derive(Clone)]
 struct AvailableUpdate {
     release: Release,
@@ -243,10 +239,7 @@ impl Updater {
             false,
         );
 
-        let result = tokio::task::spawn_blocking(fetch_latest_stable)
-            .await
-            .context("update-check task failed")
-            .and_then(|result| result);
+        let result = fetch_latest_stable().await;
 
         match result {
             Ok(Some(update)) => {
@@ -321,25 +314,29 @@ impl Updater {
         project_installing(views.clone(), &update.release.version);
         let version = update.release.version.clone();
         let release_tag = canonical_release_tag(&version);
-        let staged = tokio::task::spawn_blocking(move || stage_installer(&version))
-            .await
-            .context("updater task failed")
-            .and_then(|result| result);
+        let Some((asset_name, download_url)) = native_installer_asset(&update.release) else {
+            tracing::error!("release is missing the native Windows installer asset");
+            project_install_error(views, DialogStatus::InstallFailed);
+            return;
+        };
+        let staged = stage_installer(&version, &asset_name, &download_url).await;
         let result = match staged {
-            Ok(installer) => match verify_staged_installer_checksum(&installer, &release_tag).await
-            {
-                Ok(()) => match self.installer_request.queue(installer.clone()) {
-                    Ok(()) => Ok(()),
+            Ok(installer) => {
+                match verify_staged_installer_checksum(&installer, &release_tag, &asset_name).await
+                {
+                    Ok(()) => match self.installer_request.queue(installer.clone()) {
+                        Ok(()) => Ok(()),
+                        Err(error) => {
+                            let _ = std::fs::remove_file(&installer);
+                            Err(error)
+                        }
+                    },
                     Err(error) => {
                         let _ = std::fs::remove_file(&installer);
                         Err(error)
                     }
-                },
-                Err(error) => {
-                    let _ = std::fs::remove_file(&installer);
-                    Err(error)
                 }
-            },
+            }
             Err(error) => Err(error),
         };
 
@@ -361,14 +358,76 @@ impl Updater {
     }
 }
 
-fn fetch_latest_stable() -> Result<Option<AvailableUpdate>> {
-    let releases = ReleaseList::configure()
-        .repo_owner(REPOSITORY_OWNER)
-        .repo_name(REPOSITORY_NAME)
-        .build()
-        .context("invalid GitHub release configuration")?
-        .fetch()
-        .context("failed to fetch GitHub releases")?;
+async fn fetch_latest_stable() -> Result<Option<AvailableUpdate>> {
+    const MAX_RELEASES_BODY_BYTES: usize = 2 * 1024 * 1024;
+    #[derive(serde::Deserialize)]
+    struct ApiRelease {
+        tag_name: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        body: Option<String>,
+        #[serde(default)]
+        published_at: Option<String>,
+        #[serde(default)]
+        draft: bool,
+        #[serde(default)]
+        assets: Vec<ApiAsset>,
+    }
+    #[derive(serde::Deserialize)]
+    struct ApiAsset {
+        name: String,
+        browser_download_url: String,
+    }
+
+    let url = format!("https://api.github.com/repos/{REPOSITORY_OWNER}/{REPOSITORY_NAME}/releases");
+    let response = crate::http_clients::extended()
+        .get(&url)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+        .context("failed to fetch GitHub releases")?
+        .error_for_status()
+        .context("GitHub releases request failed")?;
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_RELEASES_BODY_BYTES as u64)
+    {
+        bail!("GitHub releases response exceeds {MAX_RELEASES_BODY_BYTES} bytes");
+    }
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.context("failed to read GitHub releases response")?;
+        if body.len().saturating_add(chunk.len()) > MAX_RELEASES_BODY_BYTES {
+            bail!("GitHub releases response exceeds {MAX_RELEASES_BODY_BYTES} bytes");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let releases: Vec<ApiRelease> =
+        serde_json::from_slice(&body).context("invalid GitHub releases payload")?;
+    let releases = releases
+        .into_iter()
+        .filter(|release| !release.draft)
+        .map(|release| Release {
+            version: release
+                .tag_name
+                .trim()
+                .trim_start_matches(['v', 'V'])
+                .to_owned(),
+            name: release.name.unwrap_or_else(|| release.tag_name.clone()),
+            date: release.published_at.unwrap_or_default(),
+            body: release.body,
+            assets: release
+                .assets
+                .into_iter()
+                .map(|asset| self_update::update::ReleaseAsset {
+                    name: asset.name,
+                    download_url: asset.browser_download_url,
+                })
+                .collect(),
+        })
+        .collect::<Vec<_>>();
 
     let release = latest_stable_release(releases, env!("CARGO_PKG_VERSION"));
 
@@ -376,6 +435,25 @@ fn fetch_latest_stable() -> Result<Option<AvailableUpdate>> {
         can_install: has_native_installer(&release),
         release,
     }))
+}
+
+#[cfg(target_os = "windows")]
+fn native_installer_asset(release: &Release) -> Option<(String, String)> {
+    let tag = canonical_release_tag(&release.version);
+    if !is_safe_release_component(&tag) {
+        return None;
+    }
+    let expected = format!("StremioSetup-{tag}-x64.exe");
+    release
+        .assets
+        .iter()
+        .find(|asset| asset.name == expected && is_safe_asset_file_name(&asset.name))
+        .map(|asset| (asset.name.clone(), asset.download_url.clone()))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn native_installer_asset(_release: &Release) -> Option<(String, String)> {
+    None
 }
 
 fn latest_stable_release(
@@ -416,9 +494,7 @@ fn is_stable(version: &str) -> bool {
 
 #[cfg(target_os = "windows")]
 fn has_native_installer(release: &Release) -> bool {
-    release
-        .asset_for(self_update::get_target(), Some(WINDOWS_ASSET_IDENTIFIER))
-        .is_some()
+    native_installer_asset(release).is_some()
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -426,40 +502,147 @@ fn has_native_installer(_release: &Release) -> bool {
     false
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn is_safe_release_component(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && !value.contains("..")
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_safe_asset_file_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 160
+        && !value.starts_with('.')
+        && !value.contains('/')
+        && !value.contains('\\')
+        && !value.contains("..")
+        && !value.chars().any(|c| c.is_control() || c == ':')
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_trusted_github_download_url(url: &url::Url) -> bool {
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some_and(|port| port != 443)
+    {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    host == "github.com"
+        || host
+            .strip_suffix(".githubusercontent.com")
+            .is_some_and(|prefix| !prefix.is_empty())
+}
+
 #[cfg(target_os = "windows")]
-fn stage_installer(version: &str) -> Result<PathBuf> {
-    let update_dir = crate::paths::get().updates().join(display_version(version));
+fn github_download_client(timeout: Duration) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(timeout)
+        .user_agent("Stremio-Native/1")
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                attempt.error("too many redirects while downloading from GitHub")
+            } else if !is_trusted_github_download_url(attempt.url()) {
+                attempt.error("redirect attempted to leave trusted GitHub hosts")
+            } else {
+                attempt.follow()
+            }
+        }))
+        .build()
+        .context("failed to build GitHub download client")
+}
+
+#[cfg(target_os = "windows")]
+async fn stage_installer(version: &str, asset_name: &str, download_url: &str) -> Result<PathBuf> {
+    const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
+    let dir_component = display_version(version);
+    if !is_safe_release_component(&dir_component) {
+        bail!("invalid release version for update staging");
+    }
+    if !is_safe_asset_file_name(asset_name) || !asset_name.to_ascii_lowercase().ends_with(".exe") {
+        bail!("invalid installer asset name for update staging");
+    }
+    let release_tag = canonical_release_tag(version);
+    if !is_safe_release_component(&release_tag) {
+        bail!("invalid release tag for update staging");
+    }
+    let url = url::Url::parse(download_url).context("invalid installer download URL")?;
+    let is_github_asset_url = is_trusted_github_download_url(&url)
+        && url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("github.com"));
+    if !is_github_asset_url {
+        bail!("installer download URL must be HTTPS on github.com");
+    }
+
+    let update_dir = crate::paths::get().updates().join(dir_component);
     std::fs::create_dir_all(&update_dir)
         .with_context(|| format!("failed to create {}", update_dir.display()))?;
     let installer = update_dir.join("stremio-installer.exe");
-    if installer.exists() {
-        std::fs::remove_file(&installer)
-            .with_context(|| format!("failed to remove stale {}", installer.display()))?;
-    }
-    let release_tag = canonical_release_tag(version);
-
-    let status = Update::configure()
-        .repo_owner(REPOSITORY_OWNER)
-        .repo_name(REPOSITORY_NAME)
-        .target(self_update::get_target())
-        .identifier(WINDOWS_ASSET_IDENTIFIER)
-        .target_version_tag(&release_tag)
-        .current_version(env!("CARGO_PKG_VERSION"))
-        .bin_name(WINDOWS_INSTALLER_NAME)
-        .bin_path_in_archive("stremio-installer.exe")
-        .bin_install_path(&installer)
-        .show_download_progress(false)
-        .show_output(false)
-        .no_confirm(true)
-        .build()
-        .context("invalid GitHub updater configuration")?
-        .update()
-        .context("self_update failed to stage the installer")?;
-
-    if !status.updated() && !installer.is_file() {
-        bail!("self_update did not stage the installer");
+    let partial = update_dir.join("stremio-installer.exe.part");
+    for stale in [&installer, &partial] {
+        if stale.exists() {
+            std::fs::remove_file(stale)
+                .with_context(|| format!("failed to remove stale {}", stale.display()))?;
+        }
     }
 
+    let result: Result<()> = async {
+        let client = github_download_client(Duration::from_secs(600))?;
+        let response = client
+            .get(url)
+            .header(reqwest::header::ACCEPT, "application/octet-stream")
+            .send()
+            .await
+            .context("failed to download installer")?
+            .error_for_status()
+            .context("installer download returned an error status")?;
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_INSTALLER_BYTES)
+        {
+            bail!("installer download exceeds {MAX_INSTALLER_BYTES} bytes");
+        }
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)
+            .await
+            .context("failed to create installer staging file")?;
+        let mut downloaded = 0u64;
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.context("failed while reading installer download")?;
+            downloaded = downloaded.saturating_add(chunk.len() as u64);
+            if downloaded > MAX_INSTALLER_BYTES {
+                bail!("installer download exceeds {MAX_INSTALLER_BYTES} bytes");
+            }
+            file.write_all(&chunk)
+                .await
+                .context("failed to write installer download")?;
+        }
+        file.flush().await?;
+        drop(file);
+        tokio::fs::rename(&partial, &installer)
+            .await
+            .context("failed to finalize staged installer")?;
+        Ok(())
+    }
+    .await;
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&partial);
+        let _ = std::fs::remove_file(&installer);
+        return Err(error);
+    }
     Ok(installer)
 }
 
@@ -467,30 +650,75 @@ fn stage_installer(version: &str) -> Result<PathBuf> {
 async fn verify_staged_installer_checksum(
     installer: &std::path::Path,
     release_tag: &str,
+    asset_name: &str,
 ) -> Result<()> {
     let sums_url = format!(
         "https://github.com/{REPOSITORY_OWNER}/{REPOSITORY_NAME}/releases/download/{release_tag}/SHA256SUMS.txt"
     );
-    let sums_body = crate::http_clients::api()
+    if !is_safe_release_component(release_tag) {
+        bail!("invalid release tag for update verification");
+    }
+    const MAX_SUMS_BYTES: u64 = 1024 * 1024;
+    let response = github_download_client(Duration::from_secs(15))?
         .get(&sums_url)
-        .timeout(Duration::from_secs(15))
         .send()
         .await
         .with_context(|| format!("failed to fetch release checksums from {sums_url}"))?
         .error_for_status()
-        .context("release checksums manifest was unavailable")?
-        .text()
-        .await
-        .context("failed to read release checksums manifest")?;
-    let expected_name = format!("StremioSetup-{release_tag}-x64.exe");
+        .context("release checksums manifest was unavailable")?;
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_SUMS_BYTES)
+    {
+        bail!("release checksums manifest exceeds {MAX_SUMS_BYTES} bytes");
+    }
+    let mut sums_bytes = Vec::new();
+    let mut sums_stream = response.bytes_stream();
+    while let Some(chunk) = sums_stream.next().await {
+        let chunk = chunk.context("failed to read release checksums manifest")?;
+        if (sums_bytes.len() as u64).saturating_add(chunk.len() as u64) > MAX_SUMS_BYTES {
+            bail!("release checksums manifest exceeds {MAX_SUMS_BYTES} bytes");
+        }
+        sums_bytes.extend_from_slice(&chunk);
+    }
+    let sums_body =
+        String::from_utf8(sums_bytes).context("release checksums manifest is not valid UTF-8")?;
+    if !is_safe_asset_file_name(asset_name) {
+        bail!("invalid installer asset name for checksum verification");
+    }
+    let expected_name = asset_name.to_owned();
     let expected = parse_sha256sums(&sums_body, &expected_name)
         .with_context(|| format!("missing SHA-256 entry for {expected_name} in SHA256SUMS.txt"))?;
     let installer_path = installer.to_path_buf();
-    let bytes = tokio::task::spawn_blocking(move || std::fs::read(&installer_path))
-        .await
-        .context("checksum read task failed")?
-        .with_context(|| format!("failed to read staged installer {}", installer.display()))?;
-    if !verify_bytes_sha256(&bytes, &expected) {
+    // Hash in bounded chunks instead of loading a potentially huge installer
+    // into memory.
+    let digest = tokio::task::spawn_blocking(move || -> Result<[u8; 32]> {
+        const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
+        let mut file = std::fs::File::open(&installer_path)
+            .with_context(|| format!("failed to open {}", installer_path.display()))?;
+        let len = file.metadata()?.len();
+        if len > MAX_INSTALLER_BYTES {
+            bail!("staged installer exceeds {MAX_INSTALLER_BYTES} bytes");
+        }
+        let mut hasher = sha2::Sha256::new();
+        let mut buffer = [0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let read = std::io::Read::read(&mut file, &mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            total += read as u64;
+            if total > MAX_INSTALLER_BYTES {
+                bail!("staged installer exceeds {MAX_INSTALLER_BYTES} bytes");
+            }
+            sha2::Digest::update(&mut hasher, &buffer[..read]);
+        }
+        Ok(sha2::Digest::finalize(hasher).into())
+    })
+    .await
+    .context("checksum read task failed")??;
+    if !verify_digest_sha256(&digest, &expected) {
         bail!("SHA-256 verification failed for {expected_name}; aborting update");
     }
     tracing::info!(asset = %expected_name, "verified installer SHA-256 checksum");
@@ -501,6 +729,7 @@ async fn verify_staged_installer_checksum(
 async fn verify_staged_installer_checksum(
     _installer: &std::path::Path,
     _release_tag: &str,
+    _asset_name: &str,
 ) -> Result<()> {
     bail!("automatic installation is not available on this platform")
 }
@@ -522,7 +751,11 @@ fn launch_installer(installer: &std::path::Path) -> Result<()> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn stage_installer(_version: &str) -> Result<PathBuf> {
+async fn stage_installer(
+    _version: &str,
+    _asset_name: &str,
+    _download_url: &str,
+) -> Result<PathBuf> {
     bail!("automatic installation is not available on this platform")
 }
 
@@ -675,13 +908,18 @@ pub(crate) fn parse_sha256sums(contents: &str, filename: &str) -> Option<String>
     None
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(test)]
 pub(crate) fn verify_bytes_sha256(bytes: &[u8], expected_hex: &str) -> bool {
+    let actual: [u8; 32] = sha2::Sha256::digest(bytes).into();
+    verify_digest_sha256(&actual, expected_hex)
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn verify_digest_sha256(actual: &[u8; 32], expected_hex: &str) -> bool {
     let expected = expected_hex.trim();
     if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
         return false;
     }
-    let actual = sha2::Sha256::digest(bytes);
     let actual_hex = hex::encode(actual);
     actual_hex
         .as_bytes()
@@ -710,6 +948,68 @@ mod tests {
         assert!(verify_bytes_sha256(payload, &digest));
         assert!(!verify_bytes_sha256(b"tampered", &digest));
         assert!(!verify_bytes_sha256(payload, "not-a-digest"));
+    }
+
+    #[test]
+    fn installer_asset_names_reject_traversal() {
+        assert!(is_safe_asset_file_name("StremioSetup-v1.0.0-x64.exe"));
+        assert!(!is_safe_asset_file_name("../evil.exe"));
+        assert!(!is_safe_asset_file_name("dir\\evil.exe"));
+        assert!(!is_safe_asset_file_name(""));
+        assert!(!is_safe_asset_file_name(".hidden.exe"));
+    }
+
+    #[test]
+    fn github_download_urls_reject_untrusted_hosts_and_schemes() {
+        let parse = |value: &str| url::Url::parse(value).expect("valid test URL");
+        assert!(is_trusted_github_download_url(&parse(
+            "https://github.com/m7kor/stremio-native-enhanced/releases/download/v1.2.3/file.exe"
+        )));
+        assert!(is_trusted_github_download_url(&parse(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/file"
+        )));
+        assert!(is_trusted_github_download_url(&parse(
+            "https://objects.githubusercontent.com/file"
+        )));
+        assert!(!is_trusted_github_download_url(&parse(
+            "http://github.com/m7kor/stremio-native-enhanced/file"
+        )));
+        assert!(!is_trusted_github_download_url(&parse(
+            "https://github.com.evil.example/file"
+        )));
+        assert!(!is_trusted_github_download_url(&parse(
+            "https://github.com@evil.example/file"
+        )));
+        assert!(!is_trusted_github_download_url(&parse(
+            "https://evil.githubusercontent.com.evil.example/file"
+        )));
+        assert!(!is_trusted_github_download_url(&parse(
+            "https://github.com:8443/m7kor/stremio-native-enhanced/file"
+        )));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_installer_asset_selects_the_setup_executable() {
+        let release = Release {
+            version: "1.3.0".to_owned(),
+            assets: vec![
+                self_update::update::ReleaseAsset {
+                    name: "stremio-native-v1.3.0-x86_64-pc-windows-msvc.zip".to_owned(),
+                    download_url: "https://github.com/example/update.zip".to_owned(),
+                },
+                self_update::update::ReleaseAsset {
+                    name: "StremioSetup-v1.3.0-x64.exe".to_owned(),
+                    download_url: "https://github.com/example/StremioSetup-v1.3.0-x64.exe"
+                        .to_owned(),
+                },
+            ],
+            ..Release::default()
+        };
+        let (name, url) = native_installer_asset(&release).expect("setup executable");
+        assert_eq!(name, "StremioSetup-v1.3.0-x64.exe");
+        assert!(url.ends_with("/StremioSetup-v1.3.0-x64.exe"));
+        assert!(has_native_installer(&release));
     }
 
     #[test]

@@ -106,6 +106,8 @@ pub enum DownloadError {
     Database,
     #[error("download network operation failed")]
     Network,
+    #[error("download ended before all bytes were received")]
+    Incomplete,
     #[error("server does not support safe download resumption")]
     RangeUnsupported,
     #[error("download filesystem operation failed")]
@@ -558,17 +560,22 @@ impl DownloadManager {
             .await
             .map_err(|_| DownloadError::Filesystem)?;
         let filename = sanitize_filename(suggested_filename);
-        let destination = collision_safe_path(destination_dir, &filename).await;
+        let destination = reserve_unique_destination(destination_dir, &filename).await?;
         let id = uuid::Uuid::new_v4().to_string();
         let credential_ref = CredentialRef::new(format!("download-source/{id}"))?;
         let source_json = serde_json::to_vec(&source).map_err(|_| DownloadError::InvalidSource)?;
-        self.credentials
+        if let Err(error) = self
+            .credentials
             .put(
                 &credential_ref,
                 SecretKind::DownloadSource,
                 SecretValue::new(source_json),
             )
-            .await?;
+            .await
+        {
+            let _ = tokio::fs::remove_file(part_path(&destination)).await;
+            return Err(error.into());
+        }
         let now = chrono::Utc::now().timestamp();
         let job = DownloadJob {
             id,
@@ -587,6 +594,7 @@ impl DownloadManager {
         };
         if let Err(error) = persist_new_job(&job).await {
             let _ = self.credentials.delete(&job.credential_ref).await;
+            let _ = tokio::fs::remove_file(part_path(&job.destination)).await;
             return Err(error);
         }
         self.start(job.clone()).await;
@@ -617,11 +625,20 @@ impl DownloadManager {
             active.cancellation.cancel();
             let _ = active.task.await;
         }
+        // Cancellation is final: drop the stored source (which may contain
+        // auth headers) and any partial bytes instead of leaking them.
+        if let Ok(job) = load_job(job_id).await {
+            let _ = self.credentials.delete(&job.credential_ref).await;
+            let _ = tokio::fs::remove_file(part_path(&job.destination)).await;
+        }
         update_state(job_id, DownloadState::Cancelled, None).await
     }
 
     async fn start(&self, job: DownloadJob) {
-        if self.active.lock().await.contains_key(&job.id) {
+        // Hold the active-map lock across the spawn+insert so concurrent
+        // resume/start calls cannot launch two writers for the same job.
+        let mut active = self.active.lock().await;
+        if active.contains_key(&job.id) {
             return;
         }
         let cancellation = CancellationToken::new();
@@ -634,6 +651,17 @@ impl DownloadManager {
                 && let Err(error) = result
             {
                 let code = error_code(&error);
+                if matches!(
+                    error,
+                    DownloadError::InvalidSource
+                        | DownloadError::InvalidDestination
+                        | DownloadError::RangeUnsupported
+                ) {
+                    // These failures cannot be resumed; do not retain the
+                    // credential or partial bytes for a dead job.
+                    let _ = manager.credentials.delete(&job.credential_ref).await;
+                    let _ = tokio::fs::remove_file(part_path(&job.destination)).await;
+                }
                 let _ = update_state(&job.id, DownloadState::Failed, Some(code)).await;
                 let _ = manager.progress.send(Some(DownloadProgress {
                     job_id: job.id.clone(),
@@ -644,10 +672,7 @@ impl DownloadManager {
             }
             manager.active.lock().await.remove(&job.id);
         });
-        self.active
-            .lock()
-            .await
-            .insert(job_id, ActiveDownload { cancellation, task });
+        active.insert(job_id, ActiveDownload { cancellation, task });
     }
 
     async fn run_job(
@@ -677,28 +702,40 @@ impl DownloadManager {
             request = request.header(RANGE, format!("bytes={resume_from}-"));
         }
         let response = request.send().await.map_err(|_| DownloadError::Network)?;
+        let mut bytes_total = response
+            .content_length()
+            .map(|remaining| remaining.saturating_add(resume_from));
         if resume_from > 0 {
             if response.status() != StatusCode::PARTIAL_CONTENT {
                 return Err(DownloadError::RangeUnsupported);
             }
-            let content_range_ok = response
+            let content_range = response
                 .headers()
                 .get(reqwest::header::CONTENT_RANGE)
                 .and_then(|value| value.to_str().ok())
-                .and_then(|raw| raw.strip_prefix("bytes "))
-                .and_then(|rest| rest.split('-').next())
-                .and_then(|start| start.parse::<u64>().ok())
-                .is_some_and(|start| start == resume_from);
-            if !content_range_ok {
+                .and_then(parse_content_range);
+            let Some((start, end, total)) = content_range else {
                 return Err(DownloadError::RangeUnsupported);
+            };
+            if start != resume_from || end < start || total.is_some_and(|total| end >= total) {
+                return Err(DownloadError::RangeUnsupported);
+            }
+            bytes_total = total.or(bytes_total);
+        } else if response.status() == StatusCode::PARTIAL_CONTENT {
+            // A server may answer a non-ranged request with 206; use its range
+            // metadata instead of guessing the total from Content-Length.
+            if let Some((_, _, total)) = response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(parse_content_range)
+            {
+                bytes_total = total.or(bytes_total);
             }
         }
         if !response.status().is_success() {
             return Err(DownloadError::Network);
         }
-        let bytes_total = response
-            .content_length()
-            .map(|remaining| remaining.saturating_add(resume_from));
         update_progress(
             &job.id,
             DownloadState::Downloading,
@@ -760,6 +797,13 @@ impl DownloadManager {
         }
         file.flush().await.map_err(|_| DownloadError::Filesystem)?;
         drop(file);
+        // Never mark a truncated response as completed: keep the .part file so
+        // the job can be resumed and surface the failure to the caller.
+        if let Some(total) = bytes_total
+            && downloaded != total
+        {
+            return Err(DownloadError::Incomplete);
+        }
         tokio::fs::rename(&part_path, &job.destination)
             .await
             .map_err(|_| DownloadError::Filesystem)?;
@@ -939,8 +983,22 @@ fn parse_source_kind(value: &str) -> DownloadSourceKind {
     }
 }
 
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches([' ', '.'])
+        .to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0')
+}
+
 fn sanitize_filename(value: &str) -> String {
-    let sanitized = value
+    let mut sanitized = value
         .trim()
         .chars()
         .map(|character| {
@@ -960,17 +1018,18 @@ fn sanitize_filename(value: &str) -> String {
         .trim_matches([' ', '.'])
         .to_owned();
     if sanitized.is_empty() {
-        "video.mp4".to_owned()
-    } else {
-        sanitized
+        return "video.mp4".to_owned();
     }
+    if is_windows_reserved_name(&sanitized) {
+        sanitized.insert(0, '_');
+    }
+    sanitized
 }
 
-async fn collision_safe_path(directory: &Path, filename: &str) -> PathBuf {
-    let path = directory.join(filename);
-    if !tokio::fs::try_exists(&path).await.unwrap_or(true) {
-        return path;
-    }
+async fn reserve_unique_destination(
+    directory: &Path,
+    filename: &str,
+) -> Result<PathBuf, DownloadError> {
     let name = Path::new(filename)
         .file_stem()
         .and_then(|value| value.to_str())
@@ -978,16 +1037,54 @@ async fn collision_safe_path(directory: &Path, filename: &str) -> PathBuf {
     let extension = Path::new(filename)
         .extension()
         .and_then(|value| value.to_str());
-    for suffix in 2..=10_000 {
-        let candidate = match extension {
-            Some(extension) => directory.join(format!("{name} ({suffix}).{extension}")),
-            None => directory.join(format!("{name} ({suffix})")),
+    for suffix in 0..=10_000u32 {
+        let candidate = match suffix {
+            0 => directory.join(filename),
+            n => match extension {
+                Some(extension) => directory.join(format!("{name} ({n}).{extension}")),
+                None => directory.join(format!("{name} ({n})")),
+            },
         };
-        if !tokio::fs::try_exists(&candidate).await.unwrap_or(true) {
-            return candidate;
+        if tokio::fs::try_exists(&candidate).await.unwrap_or(true) {
+            continue;
+        }
+        let part = part_path(&candidate);
+        let reserved = tokio::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&part)
+            .await;
+        match reserved {
+            Ok(_) => return Ok(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(DownloadError::Filesystem),
         }
     }
-    directory.join(format!("{}-{filename}", uuid::Uuid::new_v4()))
+    let candidate = directory.join(format!("{}-{filename}", uuid::Uuid::new_v4()));
+    let part = part_path(&candidate);
+    match tokio::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&part)
+        .await
+    {
+        Ok(_) => Ok(candidate),
+        Err(_) => Err(DownloadError::Filesystem),
+    }
+}
+
+fn parse_content_range(value: &str) -> Option<(u64, u64, Option<u64>)> {
+    let rest = value.trim().strip_prefix("bytes ")?;
+    let (range, total) = rest.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    let start = start.trim().parse::<u64>().ok()?;
+    let end = end.trim().parse::<u64>().ok()?;
+    let total = if total.trim() == "*" {
+        None
+    } else {
+        Some(total.trim().parse::<u64>().ok()?)
+    };
+    Some((start, end, total))
 }
 
 fn part_path(destination: &Path) -> PathBuf {
@@ -1007,6 +1104,7 @@ fn error_code(error: &DownloadError) -> &'static str {
         DownloadError::Credential(_) => "credential-unavailable",
         DownloadError::Database => "database",
         DownloadError::Network => "network",
+        DownloadError::Incomplete => "incomplete",
         DownloadError::RangeUnsupported => "range-unsupported",
         DownloadError::Filesystem => "filesystem",
         DownloadError::Missing => "missing",
@@ -1036,6 +1134,26 @@ mod tests {
     fn filenames_are_sanitized_without_losing_extensions() {
         assert_eq!(sanitize_filename("A/B: Episode?.mkv"), "A_B_ Episode_.mkv");
         assert_eq!(sanitize_filename("..."), "video.mp4");
+    }
+
+    #[test]
+    fn windows_reserved_device_names_are_escaped() {
+        assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_filename("nul"), "_nul");
+        assert_eq!(sanitize_filename("COM1"), "_COM1");
+        assert_eq!(sanitize_filename("LPT9.mkv"), "_LPT9.mkv");
+        assert_eq!(sanitize_filename("COM0"), "COM0");
+        assert_eq!(sanitize_filename("console.mkv"), "console.mkv");
+    }
+
+    #[test]
+    fn content_range_parser_handles_totals_and_wildcards() {
+        assert_eq!(
+            parse_content_range("bytes 10-19/100"),
+            Some((10, 19, Some(100)))
+        );
+        assert_eq!(parse_content_range("bytes 0-0/*"), Some((0, 0, None)));
+        assert_eq!(parse_content_range("items 0-1/2"), None);
     }
 
     #[test]

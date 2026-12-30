@@ -73,7 +73,7 @@ pub struct Localizer {
 
 impl Localizer {
     pub fn new(locale: &str) -> Self {
-        let fallback_locale: LanguageIdentifier = "en-US".parse().expect("valid locale");
+        let fallback_locale: LanguageIdentifier = "en-US".parse().unwrap_or_default();
         let locale: LanguageIdentifier = locale.parse().unwrap_or_else(|_| fallback_locale.clone());
         let (resource, supported_locale) = match locale.language.as_str() {
             "pt" => (PORTUGUESE, "pt-BR"),
@@ -148,13 +148,16 @@ impl Localizer {
 }
 
 fn bundle(locale: &str, source: &str) -> FluentBundle<FluentResource> {
-    let locale = locale.parse().expect("bundled locale is valid");
-    let resource = FluentResource::try_new(source.to_owned())
-        .unwrap_or_else(|(_, errors)| panic!("invalid bundled Fluent resource: {errors:?}"));
+    let locale: LanguageIdentifier = locale.parse().unwrap_or_default();
+    let resource =
+        FluentResource::try_new(source.to_owned()).unwrap_or_else(|(resource, errors)| {
+            tracing::error!(%locale, ?errors, "invalid bundled Fluent resource");
+            resource
+        });
     let mut bundle = FluentBundle::new(vec![locale]);
-    bundle
-        .add_resource(resource)
-        .expect("bundled Fluent keys are unique");
+    if let Err(errors) = bundle.add_resource(resource) {
+        tracing::error!(?errors, "duplicate keys in bundled Fluent resource");
+    }
     bundle
 }
 

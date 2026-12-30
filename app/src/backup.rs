@@ -12,9 +12,11 @@ use chacha20poly1305::{
 };
 use rand::Rng;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const BACKUP_VERSION: u32 = 1;
+const MAX_BACKUP_DATABASE_BYTES: usize = 128 * 1024 * 1024;
 const EXPORT_TABLES: [&str; 8] = [
     "local_profiles",
     "app_state",
@@ -61,6 +63,15 @@ pub struct SecretExport {
     pub entries: Vec<SecretExportEntry>,
 }
 
+impl Drop for SecretExport {
+    fn drop(&mut self) {
+        self.passphrase.zeroize();
+        for entry in &mut self.entries {
+            entry.value.zeroize();
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum BackupError {
     #[error("backup database operation failed")]
@@ -69,6 +80,8 @@ pub enum BackupError {
     Filesystem,
     #[error("backup archive is invalid")]
     InvalidArchive,
+    #[error("backup database payload exceeds the size limit")]
+    TooLarge,
     #[error("backup schema version is unsupported")]
     UnsupportedVersion,
     #[error("backup integrity validation failed")]
@@ -89,6 +102,9 @@ pub async fn create_backup(
     // Never write Argon2 PIN hashes into plaintext `database.json` inside the ZIP.
     redact_pin_hashes(&mut payload);
     let payload_json = serde_json::to_vec(&payload).map_err(|_| BackupError::InvalidArchive)?;
+    if payload_json.len() > MAX_BACKUP_DATABASE_BYTES {
+        return Err(BackupError::TooLarge);
+    }
     let includes_secrets = secrets.is_some();
     let manifest = BackupManifestV1 {
         version: BACKUP_VERSION,
@@ -110,19 +126,49 @@ pub async fn create_backup(
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent).map_err(|_| BackupError::Filesystem)?;
         }
-        let temporary = destination.with_extension("stremio-backup.tmp");
-        let file = File::create(&temporary).map_err(|_| BackupError::Filesystem)?;
+        // Predictable temp paths can be pre-created/symlinked by another local
+        // process. Reserve a fresh unique file with exclusive creation.
+        let temp_name = format!(
+            ".{}.{}.tmp",
+            destination
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("backup"),
+            uuid::Uuid::new_v4()
+        );
+        let temporary = destination.with_file_name(temp_name);
+        let mut open_options = std::fs::OpenOptions::new();
+        open_options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open_options.mode(0o600);
+        }
+        let file = open_options
+            .open(&temporary)
+            .map_err(|_| BackupError::Filesystem)?;
         let mut archive = ZipWriter::new(file);
         let options = SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .unix_permissions(0o600);
-        write_archive_file(&mut archive, "manifest.json", &manifest_json, options)?;
-        write_archive_file(&mut archive, "database.json", &payload_json, options)?;
-        if let Some(encrypted_secrets) = encrypted_secrets {
-            write_archive_file(&mut archive, "secrets.enc", &encrypted_secrets, options)?;
+        let write_result = (|| -> Result<(), BackupError> {
+            write_archive_file(&mut archive, "manifest.json", &manifest_json, options)?;
+            write_archive_file(&mut archive, "database.json", &payload_json, options)?;
+            if let Some(encrypted_secrets) = encrypted_secrets {
+                write_archive_file(&mut archive, "secrets.enc", &encrypted_secrets, options)?;
+            }
+            archive.finish().map_err(|_| BackupError::Filesystem)?;
+            Ok(())
+        })();
+        if let Err(error) = write_result {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error);
         }
-        archive.finish().map_err(|_| BackupError::Filesystem)?;
-        std::fs::rename(&temporary, &destination).map_err(|_| BackupError::Filesystem)
+        if std::fs::rename(&temporary, &destination).is_err() {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(BackupError::Filesystem);
+        }
+        Ok(())
     })
     .await
     .map_err(|_| BackupError::Filesystem)??;
@@ -202,11 +248,12 @@ pub fn decrypt_secret_payload(
     let ciphertext = &encrypted[44..];
     let mut key = derive_key(passphrase, salt)?;
     let cipher = XChaCha20Poly1305::new((&key).into());
-    let plaintext = cipher
-        .decrypt(nonce, ciphertext)
-        .map_err(|_| BackupError::Encryption)?;
-    key.fill(0);
-    serde_json::from_slice(&plaintext).map_err(|_| BackupError::InvalidArchive)
+    let decrypted = cipher.decrypt(nonce, ciphertext);
+    key.zeroize();
+    let mut plaintext = decrypted.map_err(|_| BackupError::Encryption)?;
+    let result = serde_json::from_slice(&plaintext).map_err(|_| BackupError::InvalidArchive);
+    plaintext.zeroize();
+    result
 }
 
 pub async fn read_secret_export(
@@ -214,10 +261,14 @@ pub async fn read_secret_export(
     passphrase: &str,
 ) -> Result<Vec<SecretExportEntry>, BackupError> {
     let path = path.to_path_buf();
-    let passphrase = passphrase.to_owned();
-    tokio::task::spawn_blocking(move || read_secret_export_blocking(&path, &passphrase))
-        .await
-        .map_err(|_| BackupError::WorkerStopped)?
+    let mut passphrase = passphrase.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let result = read_secret_export_blocking(&path, &passphrase);
+        passphrase.zeroize();
+        result
+    })
+    .await
+    .map_err(|_| BackupError::WorkerStopped)?
 }
 
 fn read_secret_export_blocking(
@@ -502,22 +553,31 @@ fn encrypt_secrets(mut export: SecretExport) -> Result<Vec<u8>, BackupError> {
     if export.passphrase.chars().count() < 12 {
         return Err(BackupError::WeakPassphrase);
     }
-    let plaintext = serde_json::to_vec(&export.entries).map_err(|_| BackupError::Encryption)?;
+    let serialized = serde_json::to_vec(&export.entries);
     for entry in &mut export.entries {
-        entry.value.fill(0);
+        entry.value.zeroize();
     }
+    let mut plaintext = serialized.map_err(|_| BackupError::Encryption)?;
     let mut salt = [0_u8; 16];
     let mut nonce = [0_u8; 24];
     let mut rng = rand::rng();
     rng.fill_bytes(&mut salt);
     rng.fill_bytes(&mut nonce);
-    let mut key = derive_key(&export.passphrase, &salt)?;
+    let derived = derive_key(&export.passphrase, &salt);
+    export.passphrase.zeroize();
+    let mut key = match derived {
+        Ok(key) => key,
+        Err(error) => {
+            plaintext.zeroize();
+            return Err(error);
+        }
+    };
     let cipher = XChaCha20Poly1305::new((&key).into());
     let cipher_nonce = XNonce::from(nonce);
-    let ciphertext = cipher
-        .encrypt(&cipher_nonce, plaintext.as_ref())
-        .map_err(|_| BackupError::Encryption)?;
-    key.fill(0);
+    let encrypted = cipher.encrypt(&cipher_nonce, plaintext.as_ref());
+    plaintext.zeroize();
+    key.zeroize();
+    let ciphertext = encrypted.map_err(|_| BackupError::Encryption)?;
     let mut output = Vec::with_capacity(44 + ciphertext.len());
     output.extend_from_slice(b"SNV1");
     output.extend_from_slice(&salt);

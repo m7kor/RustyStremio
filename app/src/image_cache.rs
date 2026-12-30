@@ -174,19 +174,13 @@ fn download_state() -> &'static Cache<String, DownloadState> {
 fn client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            "Origin",
-            "https://app.strem.io".parse().expect("valid Origin"),
-        );
-        headers.insert(
-            "Referer",
-            "https://app.strem.io/".parse().expect("valid Referer"),
-        );
+        headers.insert("Origin", reqwest::header::HeaderValue::from_static("https://app.strem.io"));
+        headers.insert("Referer", reqwest::header::HeaderValue::from_static("https://app.strem.io/"));
         headers.insert(
             reqwest::header::ACCEPT,
-            "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
-                .parse()
-                .expect("valid Accept"),
+            reqwest::header::HeaderValue::from_static(
+                "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            ),
         );
 
         reqwest::Client::builder()
@@ -195,6 +189,16 @@ fn client() -> &'static reqwest::Client {
             .timeout(Duration::from_secs(20))
             .connect_timeout(Duration::from_secs(8))
             .pool_max_idle_per_host(4)
+            .dns_resolver(Arc::new(PublicImageResolver))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    attempt.stop()
+                } else if is_disallowed_image_url(attempt.url()) {
+                    attempt.error("blocked redirect to a private or non-HTTP image URL")
+                } else {
+                    attempt.follow()
+                }
+            }))
             .build()
             .unwrap_or_default()
     })
@@ -406,7 +410,89 @@ async fn download_and_cache(url: &str) -> Result<ImageEntry, FetchError> {
     Ok(decoded)
 }
 
+fn is_disallowed_image_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.is_multicast()
+                || ip.octets()[0] == 0
+                || ip.octets()[0] >= 240
+                || (ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64)
+                || (ip.octets()[0] == 192 && ip.octets()[1] == 0 && ip.octets()[2] == 0)
+                || (ip.octets()[0] == 198 && (ip.octets()[1] == 18 || ip.octets()[1] == 19))
+                || (ip.octets()[0] == 198 && ip.octets()[1] == 51 && ip.octets()[2] == 100)
+                || (ip.octets()[0] == 203 && ip.octets()[1] == 0 && ip.octets()[2] == 113)
+        }
+        std::net::IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local()
+                || ip.is_multicast()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|ip| is_disallowed_image_ip(ip.into()))
+                || (ip.segments()[0] == 0x2001 && ip.segments()[1] == 0x0db8)
+        }
+    }
+}
+
+fn is_disallowed_image_url(url: &url::Url) -> bool {
+    if !matches!(url.scheme(), "http" | "https") {
+        return true;
+    }
+    match url.host() {
+        None => true,
+        Some(url::Host::Ipv4(ip)) => is_disallowed_image_ip(ip.into()),
+        Some(url::Host::Ipv6(ip)) => is_disallowed_image_ip(ip.into()),
+        Some(url::Host::Domain(domain)) => {
+            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+            domain.is_empty()
+                || domain == "localhost"
+                || domain.ends_with(".localhost")
+                || domain.ends_with(".local")
+        }
+    }
+}
+
+/// Resolves image hosts and drops any private/loopback addresses so DNS
+/// rebinding or hostnames pointing at local services cannot reach them.
+struct PublicImageResolver;
+
+impl reqwest::dns::Resolve for PublicImageResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let lookup = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?;
+            let addrs: Vec<std::net::SocketAddr> = lookup
+                .filter(|addr| !is_disallowed_image_ip(addr.ip()))
+                .collect();
+            if addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "image host resolves only to blocked private or loopback addresses",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 async fn download_with_retry(url: &str) -> Result<Vec<u8>, FetchError> {
+    let parsed_url =
+        url::Url::parse(url).map_err(|_| FetchError::client("invalid image URL".to_owned()))?;
+    if is_disallowed_image_url(&parsed_url) {
+        return Err(FetchError::client(
+            "refusing private, loopback or non-HTTP image URL".to_owned(),
+        ));
+    }
     let mut last_error = FetchError::transient("request was not attempted".to_owned());
 
     for attempt in 0..MAX_RETRY_ATTEMPTS {

@@ -143,10 +143,10 @@ fn in_process_router() -> Result<axum::Router> {
     };
     let router = stream_server::build_router(app_state);
     let _ = IN_PROCESS_ROUTER.set(router);
-    Ok(IN_PROCESS_ROUTER
+    IN_PROCESS_ROUTER
         .get()
-        .expect("in-process router was just initialized")
-        .clone())
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("in-process router is unavailable"))
 }
 
 pub struct AppServerConnector {

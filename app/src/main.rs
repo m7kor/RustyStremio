@@ -1149,10 +1149,12 @@ fn setup_integration_management(ui: &MainWindow) {
                             .await?,
                         ),
                         "TMDB" | "OMDb" | "MDBList" | "Fanart.tv" | "RPDB" => {
+                            let Some(kind) = metadata_provider_kind(&provider) else {
+                                anyhow::bail!("unsupported metadata provider");
+                            };
                             integrations::configure_metadata_provider(
                                 profile.as_str(),
-                                metadata_provider_kind(&provider)
-                                    .expect("matched metadata provider"),
+                                kind,
                                 &secret,
                             )
                             .await?;
@@ -1244,11 +1246,11 @@ fn setup_integration_management(ui: &MainWindow) {
                             .await?
                         }
                         "TMDB" | "OMDb" | "MDBList" | "Fanart.tv" | "RPDB" => {
-                            integrations::disconnect_metadata_provider(
-                                profile.as_str(),
-                                metadata_provider_kind(&provider).expect("matched provider"),
-                            )
-                            .await?;
+                            let Some(kind) = metadata_provider_kind(&provider) else {
+                                anyhow::bail!("unsupported metadata provider");
+                            };
+                            integrations::disconnect_metadata_provider(profile.as_str(), kind)
+                                .await?;
                         }
                         "Webhook" => {
                             integrations::disconnect_notification(

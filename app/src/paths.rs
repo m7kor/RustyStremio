@@ -122,9 +122,20 @@ pub(crate) fn initialize() -> Result<&'static AppPaths> {
 }
 
 pub(crate) fn get() -> &'static AppPaths {
-    APP_PATHS
-        .get()
-        .expect("application paths must be initialized before subsystem startup")
+    if let Some(paths) = APP_PATHS.get() {
+        return paths;
+    }
+    tracing::warn!("application paths were not initialized before use; using default location");
+    APP_PATHS.get_or_init(|| {
+        let root = dirs::data_local_dir()
+            .map(|dir| dir.join("stremio-native"))
+            .unwrap_or_else(|| std::env::temp_dir().join("stremio-native"));
+        let paths = AppPaths::from_root(root);
+        if let Err(error) = paths.create_directories() {
+            tracing::error!(%error, "failed to create fallback application directories");
+        }
+        paths
+    })
 }
 
 #[cfg(test)]

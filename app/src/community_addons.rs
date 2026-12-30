@@ -401,12 +401,19 @@ pub fn validate_configuration_url(
     Ok(configuration)
 }
 
-pub fn default_client() -> &'static CommunityAddonClient {
-    static CLIENT: OnceLock<CommunityAddonClient> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        CommunityAddonClient::new("https://stremio-addons.net/api/v0/")
-            .expect("default community addon endpoint must be valid")
-    })
+pub fn default_client() -> Option<&'static CommunityAddonClient> {
+    static CLIENT: OnceLock<Option<CommunityAddonClient>> = OnceLock::new();
+    CLIENT
+        .get_or_init(
+            || match CommunityAddonClient::new("https://stremio-addons.net/api/v0/") {
+                Ok(client) => Some(client),
+                Err(error) => {
+                    tracing::warn!(%error, "default community addon endpoint is unavailable");
+                    None
+                }
+            },
+        )
+        .as_ref()
 }
 
 pub fn setup(ui: &crate::MainWindow) {
@@ -550,7 +557,10 @@ async fn fetch_and_project(
     request_revision: Arc<std::sync::atomic::AtomicU64>,
     expected_revision: u64,
 ) {
-    let result = default_client().fetch(&filters).await;
+    let result = match default_client() {
+        Some(client) => client.fetch(&filters).await,
+        None => Err(CommunityAddonError::Unavailable),
+    };
     let _ = slint::invoke_from_event_loop(move || {
         if request_revision.load(std::sync::atomic::Ordering::Acquire) != expected_revision {
             return;

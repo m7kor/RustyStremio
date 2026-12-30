@@ -142,15 +142,26 @@ fn create_sandboxed_lua() -> mlua::Result<mlua::Lua> {
         },
     );
 
-    // Remove dangerous standard library functions
+    // Remove dangerous standard library functions and escape hatches. The
+    // instruction watchdog is only effective if plugins cannot disable hooks
+    // via `debug.sethook` or load arbitrary bytecode via `string.dump`/`load`.
     let globals = lua.globals();
-    globals.raw_remove("os")?;
-    globals.raw_remove("io")?;
-    globals.raw_remove("loadfile")?;
-    globals.raw_remove("dofile")?;
-
-    // Replace `require` with a restricted version that only loads from plugin dir
-    globals.raw_remove("require")?;
+    for name in [
+        "os",
+        "io",
+        "debug",
+        "package",
+        "load",
+        "loadstring",
+        "loadfile",
+        "dofile",
+        "require",
+    ] {
+        let _ = globals.raw_remove(name);
+    }
+    if let Ok(string_lib) = globals.get::<mlua::Table>("string") {
+        let _ = string_lib.raw_remove("dump");
+    }
 
     Ok(lua)
 }

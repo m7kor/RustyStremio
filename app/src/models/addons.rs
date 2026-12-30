@@ -479,6 +479,12 @@ pub fn setup(
             let Some(transport_url) = Url::parse(transport_url.as_str()).ok() else {
                 return;
             };
+            if !matches!(transport_url.scheme(), "http" | "https")
+                || transport_url.host_str().is_none()
+            {
+                tracing::warn!("refused unsupported addon details URL scheme");
+                return;
+            }
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_addon_details_loading(true);
                 ui.set_addon_details_error("".into());

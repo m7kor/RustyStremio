@@ -122,6 +122,12 @@ pub fn embedded_server_token_for(url_str: &str) -> Option<&'static str> {
     (parsed.origin().ascii_serialization() == *expected_origin).then_some(token.as_str())
 }
 
+/// Returns the per-run token for the embedded server regardless of URL. Only
+/// for the trusted in-process router path.
+pub fn embedded_server_token() -> Option<&'static str> {
+    EMBEDDED_SERVER_AUTH.get().map(|(_, token)| token.as_str())
+}
+
 pub fn embedded_server_origin() -> Option<&'static str> {
     EMBEDDED_SERVER_AUTH
         .get()
@@ -145,8 +151,14 @@ fn is_loopback_url(url_str: &str) -> bool {
 fn get_http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
         let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert("Origin", "https://app.strem.io".parse().unwrap());
-        headers.insert("Referer", "https://app.strem.io/".parse().unwrap());
+        headers.insert(
+            "Origin",
+            reqwest::header::HeaderValue::from_static("https://app.strem.io"),
+        );
+        headers.insert(
+            "Referer",
+            reqwest::header::HeaderValue::from_static("https://app.strem.io/"),
+        );
 
         reqwest::Client::builder()
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Stremio/4.4.168 Chrome/110.0.0.0 Safari/537.36")
@@ -154,7 +166,10 @@ fn get_http_client() -> &'static reqwest::Client {
             .timeout(std::time::Duration::from_secs(15))
             .connect_timeout(std::time::Duration::from_secs(10))
             .build()
-            .expect("Failed to build HTTP client")
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "failed to build configured HTTP client; using defaults");
+                reqwest::Client::new()
+            })
     })
 }
 
@@ -165,7 +180,10 @@ fn get_loopback_http_client() -> &'static reqwest::Client {
             .timeout(std::time::Duration::from_secs(15))
             .connect_timeout(std::time::Duration::from_secs(10))
             .build()
-            .expect("Failed to build loopback HTTP client")
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "failed to build loopback HTTP client; using defaults");
+                reqwest::Client::new()
+            })
     })
 }
 
@@ -197,7 +215,16 @@ impl DesktopEnv {
             let router = in_process_router()?;
 
             // Construct the Tower request
-            let (parts, body) = request.into_parts();
+            let (mut parts, body) = request.into_parts();
+            // The in-process router enforces the same token as the HTTP server.
+            // Attach it here so trusted core requests do not 401.
+            if let Some(token) = embedded_server_token()
+                && let Ok(value) = http::HeaderValue::from_str(token)
+            {
+                parts
+                    .headers
+                    .insert(http::HeaderName::from_static("x-stremio-token"), value);
+            }
             let body_bytes = if matches!(parts.method, http::Method::GET | http::Method::HEAD) {
                 Vec::new()
             } else {
@@ -212,9 +239,11 @@ impl DesktopEnv {
                 .map_err(|e| EnvError::Fetch(e.to_string()))?;
 
             // Extract the body
-            let body_data = axum::body::to_bytes(response.into_body(), usize::MAX)
-                .await
-                .map_err(|e| EnvError::Fetch(e.to_string()))?;
+            const MAX_IN_PROCESS_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+            let body_data =
+                axum::body::to_bytes(response.into_body(), MAX_IN_PROCESS_RESPONSE_BYTES)
+                    .await
+                    .map_err(|e| EnvError::Fetch(e.to_string()))?;
 
             let result: OUT =
                 serde_json::from_slice(&body_data).map_err(|e| EnvError::Serde(e.to_string()))?;
@@ -512,10 +541,10 @@ fn in_process_router() -> Result<axum::Router, EnvError> {
     };
     let router = stream_server::build_router(app_state);
     let _ = IN_PROCESS_ROUTER.set(router);
-    Ok(IN_PROCESS_ROUTER
+    IN_PROCESS_ROUTER
         .get()
-        .expect("in-process router was just initialized")
-        .clone())
+        .cloned()
+        .ok_or_else(|| EnvError::Other("in-process router is unavailable".to_owned()))
 }
 
 /// Returned when a database is installed after core storage has already

@@ -611,7 +611,7 @@ fn parse_addons(segments: &[String]) -> anyhow::Result<DeepLink> {
     match segments.get(2).filter(|value| !value.is_empty()) {
         Some(transport_url) => {
             let parsed = Url::parse(transport_url)?;
-            if !matches!(parsed.scheme(), "http" | "https") {
+            if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
                 return Err(anyhow::anyhow!(
                     "unsupported addon URL scheme {:?}",
                     parsed.scheme()
