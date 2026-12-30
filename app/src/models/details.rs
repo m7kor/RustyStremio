@@ -43,18 +43,62 @@ fn get_search_query() -> &'static Mutex<String> {
     EPISODE_SEARCH_QUERY.get_or_init(|| Mutex::new(String::new()))
 }
 
+fn find_ready_meta_item<'a>(
+    meta_details: &'a MetaDetails,
+    selected_id: &str,
+) -> Option<&'a MetaItem> {
+    meta_details
+        .meta_items
+        .iter()
+        .find_map(|resource| match &resource.content {
+            Some(Loadable::Ready(item)) if item.preview.id == selected_id => Some(item),
+            _ => None,
+        })
+        .or_else(|| {
+            // Some addons (e.g. anime/TMDB/IMDb aliases) return ready metadata
+            // whose canonical `preview.id` differs from the requested path ID.
+            // Fall back to matching `request.path.id` so the page never hangs
+            // forever on the loading skeleton while still rejecting stale items.
+            meta_details
+                .meta_items
+                .iter()
+                .find_map(|resource| match &resource.content {
+                    Some(Loadable::Ready(item)) if resource.request.path.id == selected_id => {
+                        Some(item)
+                    }
+                    _ => None,
+                })
+        })
+}
+
+fn clear_details_presentation(ui: &MainWindow) {
+    ui.set_detail_title("".into());
+    ui.set_detail_description("".into());
+    ui.set_detail_year("".into());
+    ui.set_detail_runtime("".into());
+    ui.set_detail_rating("".into());
+    ui.set_detail_poster_url("".into());
+    ui.set_detail_poster(slint::Image::default());
+    ui.set_detail_logo_url("".into());
+    ui.set_detail_logo(slint::Image::default());
+    ui.set_detail_background_url("".into());
+    ui.set_detail_background(slint::Image::default());
+    ui.set_detail_has_trailer(false);
+    ui.set_detail_enrichment_id("".into());
+    ui.set_detail_enrichment_summary("".into());
+    ui.set_detail_enrichment_attribution_url("".into());
+    ui.set_stream_links(slint::ModelRc::new(slint::VecModel::default()));
+    ui.set_detail_episodes(slint::ModelRc::new(slint::VecModel::default()));
+    LAST_SYNCED_EPISODES.with(|cell| cell.set(None));
+}
+
 fn selected_details_are_ready(model: &AppModel, id: &str) -> bool {
     model
         .meta_details
         .selected
         .as_ref()
         .is_some_and(|selected| selected.meta_path.id == id)
-        && model.meta_details.meta_items.iter().any(|resource| {
-            matches!(
-                &resource.content,
-                Some(Loadable::Ready(item)) if item.preview.id == id
-            )
-        })
+        && find_ready_meta_item(&model.meta_details, id).is_some()
 }
 
 /// Opens the full details route and immediately reprojects a matching cached
@@ -98,6 +142,12 @@ pub fn open_details_route(
         );
         true
     });
+    if !ready {
+        // Clear the previous show's artwork and text immediately so stale
+        // backdrops cannot bleed behind the loading skeleton or be repainted
+        // by an in-flight image decode from the previous route.
+        clear_details_presentation(ui);
+    }
     ui.set_details_loading(!ready);
 }
 
@@ -853,15 +903,7 @@ pub fn sync(
     };
 
     let _span = tracing::info_span!("extract_meta_resource").entered();
-    let Some(meta_item) =
-        meta_details
-            .meta_items
-            .iter()
-            .find_map(|resource| match &resource.content {
-                Some(Loadable::Ready(item)) if item.preview.id == selected_id => Some(item),
-                _ => None,
-            })
-    else {
+    let Some(meta_item) = find_ready_meta_item(meta_details, selected_id) else {
         return;
     };
     let detail_title = meta_item.preview.name.as_str();
