@@ -23,7 +23,7 @@ enum DownloadState {
     Failed { attempts: u32, retry_at: Instant },
 }
 
-static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
 static IMAGE_CACHE: OnceLock<Cache<String, ImageEntry>> = OnceLock::new();
 static REQUIRED_IMAGE_CACHE: OnceLock<Cache<String, ImageEntry>> = OnceLock::new();
 static DOWNLOAD_STATE: OnceLock<Cache<String, DownloadState>> = OnceLock::new();
@@ -171,37 +171,45 @@ fn download_state() -> &'static Cache<String, DownloadState> {
     })
 }
 
-fn client() -> &'static reqwest::Client {
-    CLIENT.get_or_init(|| {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert("Origin", reqwest::header::HeaderValue::from_static("https://app.strem.io"));
-        headers.insert("Referer", reqwest::header::HeaderValue::from_static("https://app.strem.io/"));
-        headers.insert(
-            reqwest::header::ACCEPT,
-            reqwest::header::HeaderValue::from_static(
-                "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-            ),
-        );
+fn client() -> Option<&'static reqwest::Client> {
+    CLIENT
+        .get_or_init(|| {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert("Origin", reqwest::header::HeaderValue::from_static("https://app.strem.io"));
+            headers.insert("Referer", reqwest::header::HeaderValue::from_static("https://app.strem.io/"));
+            headers.insert(
+                reqwest::header::ACCEPT,
+                reqwest::header::HeaderValue::from_static(
+                    "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                ),
+            );
 
-        reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-            .default_headers(headers)
-            .timeout(Duration::from_secs(20))
-            .connect_timeout(Duration::from_secs(8))
-            .pool_max_idle_per_host(4)
-            .dns_resolver(Arc::new(PublicImageResolver))
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() >= 5 {
-                    attempt.stop()
-                } else if is_disallowed_image_url(attempt.url()) {
-                    attempt.error("blocked redirect to a private or non-HTTP image URL")
-                } else {
-                    attempt.follow()
+            match reqwest::Client::builder()
+                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                .default_headers(headers)
+                .timeout(Duration::from_secs(20))
+                .connect_timeout(Duration::from_secs(8))
+                .pool_max_idle_per_host(4)
+                .dns_resolver(Arc::new(PublicImageResolver))
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    if attempt.previous().len() >= 5 {
+                        attempt.stop()
+                    } else if is_disallowed_image_url(attempt.url()) {
+                        attempt.error("blocked redirect to a private or non-HTTP image URL")
+                    } else {
+                        attempt.follow()
+                    }
+                }))
+                .build()
+            {
+                Ok(client) => Some(client),
+                Err(error) => {
+                    tracing::error!(%error, "failed to build SSRF-protected image HTTP client; refusing unprotected fallback");
+                    None
                 }
-            }))
-            .build()
-            .unwrap_or_default()
-    })
+            }
+        })
+        .as_ref()
 }
 
 fn network_semaphore() -> &'static Arc<Semaphore> {
@@ -500,7 +508,12 @@ async fn download_with_retry(url: &str) -> Result<Vec<u8>, FetchError> {
             tokio::time::sleep(Duration::from_millis(250 * 2_u64.pow(attempt - 1))).await;
         }
 
-        let response = match client().get(url).send().await {
+        let Some(http_client) = client() else {
+            return Err(FetchError::client(
+                "image HTTP client unavailable".to_owned(),
+            ));
+        };
+        let response = match http_client.get(url).send().await {
             Ok(response) => response,
             Err(error) => {
                 last_error = FetchError::transient(error.without_url().to_string());

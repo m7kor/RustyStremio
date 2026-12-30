@@ -122,9 +122,10 @@ fn create_sandboxed_lua() -> mlua::Result<mlua::Lua> {
     let _ = lua.set_memory_limit(16 * 1024 * 1024);
     lua.set_app_data(LuaInstructionBudget(std::sync::atomic::AtomicU64::new(0)));
 
-    // Per-call instruction watchdog (resets before each load/event/action call
-    // so healthy plugins do not hit a lifetime cap).
-    lua.set_hook(
+    // Per-call instruction watchdog across the main thread and all coroutines
+    // (resets before each load/event/action call so healthy plugins do not hit
+    // a lifetime cap and coroutines cannot escape the hook).
+    lua.set_global_hook(
         mlua::HookTriggers::new().every_nth_instruction(LUA_INSTRUCTION_SLICE),
         |lua, _debug| {
             if let Some(budget) = lua.app_data_ref::<LuaInstructionBudget>() {

@@ -2,6 +2,22 @@
 
 This file records notable changes to Stremio Native relative to the initial source snapshot.
 
+## 1.1.2 - 2026-12-30
+
+### Critical playback, security & proxy fixes
+
+- **C1 (Scoped loopback auth token without leakage):** Forwarded `x-stremio-token` from `playback-mpv` (`load_file_options`) using libmpv `%len%` escaping strictly for embedded stream-server protected routes (`/proxy`, `/ftp`, `/zip`, `/rar`, `/7zip`, `/tar`, `/tgz`, `/nzb`, `/yt`, `/hlsv2`). External HTTP/HTTPS subtitle URLs are routed through the header-stripping `/subtitles.<ext>?from=...` proxy during those sessions so the token never leaves `127.0.0.1`.
+- **C2 (Subtitles regression):** Restored unauthenticated `GET` access for read-only subtitle endpoints (`/subtitles*`, `/{hash}/{idx}/subtitles.*`) while keeping SSRF DNS pinning, Origin/Host checks, and auth protection on metadata endpoints (`/subtitlesTracks`, `/opensubHash`).
+- **C3 (Streaming timeouts):** Separated `connect_timeout` and idle `read_timeout` from total request timeout in `net_security::safe_stream_with_redirects` for `proxy` and `ftp` HTTP streams, and replaced `curl --max-time 30` with `--connect-timeout 15 --speed-limit 1024 --speed-time 30`.
+- **C4 (HLS proxy routing in Axum 0.8):** Explicitly mounted `/proxy`, `/proxy/`, and `/proxy/{*rest}` so rewritten `/proxy/?d=...` URIs match instead of returning `404`, verified by real `axum::Router` integration tests.
+- **C5 (Archive streaming limits):** Switched archive downloads to `safe_stream_with_redirects` (30s idle read timeout instead of 60s total cut) and raised the disk-backed limit from 512 MiB to 4 GiB with clear logging.
+- **H1 (Debrid resolution & IP privacy):** Implemented Real-Debrid (`addMagnet -> selectFiles -> info -> unrestrict/link`), AllDebrid (`magnet/upload -> magnet/status -> link/unlock`), TorBox (`createtorrent -> mylist -> requestdl`), and Premiumize `content[]` parsing honoring `file_idx`, forwarded `file_idx` in `resolve_explicit_selection`, and stopped silently falling back to direct P2P torrent when an enabled Debrid provider fails.
+- **Hardening:** Made `image_cache::client()` fail closed (removing `.unwrap_or_default()` SSRF fallback), upgraded Lua plugin instruction watchdog from `set_hook` to `set_global_hook` so coroutines cannot bypass the budget, and refused unsigned auto-updates in release builds when `STREMIO_UPDATE_PUBLIC_KEY` is missing.
+
+### Linux release build fix
+
+- Fixed recurring `exit code 143` (VM out-of-memory kill during ThinLTO linking on `ubuntu-latest`) in `.github/workflows/release.yml` by freeing unused runner toolcaches, enabling a 10 GB swapfile, setting `CARGO_PROFILE_RELEASE_LTO: "off"`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"`, `CARGO_BUILD_JOBS: "2"`, and `-Wl,--no-keep-memory`.
+
 ## 1.1.1 - 2026-12-30
 
 ### Player & details UX

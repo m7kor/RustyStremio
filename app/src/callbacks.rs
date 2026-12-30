@@ -127,8 +127,22 @@ pub fn setup_ui_callbacks(
             let navigation = navigation.clone();
             tokio::spawn(async move {
                 // Debrid unrestriction only happens after this explicit click.
-                // Any provider failure leaves the original source untouched.
-                let selected = crate::integrations::resolve_explicit_selection(selected).await;
+                // Never silently leak the user's IP via direct P2P torrent when
+                // an enabled Debrid provider fails to resolve.
+                let selected = match crate::integrations::resolve_explicit_selection(selected).await
+                {
+                    Ok(selected) => selected,
+                    Err(error_message) => {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_weak.upgrade() {
+                                ui.set_player_loading(false);
+                                ui.set_player_buffering(false);
+                                ui.set_player_error(error_message.into());
+                            }
+                        });
+                        return;
+                    }
+                };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_weak.upgrade() {
                         let detail_title = ui.get_detail_title().to_string();

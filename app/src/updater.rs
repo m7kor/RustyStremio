@@ -745,10 +745,14 @@ async fn verify_staged_installer_checksum(
             String::from_utf8(sig_bytes).context("release signature is not valid UTF-8")?;
         verify_ed25519_signature(&sums_bytes, &sig_text, public_key)?;
         tracing::info!(tag = %release_tag, "verified Ed25519 signature over SHA256SUMS.txt");
+    } else if cfg!(not(debug_assertions)) {
+        bail!(
+            "refusing unsigned auto-update for {release_tag}: STREMIO_UPDATE_PUBLIC_KEY is not configured in this release build"
+        );
     } else {
         tracing::warn!(
             tag = %release_tag,
-            "STREMIO_UPDATE_PUBLIC_KEY is not configured; falling back to unsigned SHA-256 verification"
+            "STREMIO_UPDATE_PUBLIC_KEY is not configured; falling back to unsigned SHA-256 verification (debug build)"
         );
     }
     let sums_body =

@@ -378,6 +378,10 @@ pub enum PlaybackCommand {
     Load {
         url: String,
         start_at: Option<f64>,
+        /// Optional loopback server auth token attached strictly as a per-file
+        /// `http-header-fields` option (`x-stremio-token`) when loading
+        /// protected routes from the embedded stream server.
+        auth_token: Option<String>,
     },
     Stop,
     SetPaused(bool),
@@ -472,13 +476,22 @@ fn needs_ytdl(url: &str) -> bool {
 }
 
 /// Per-file `loadfile` options, or [`None`] when the defaults already suffice.
-fn load_file_options(url: &str, start_at: Option<f64>) -> Option<String> {
+fn load_file_options(url: &str, start_at: Option<f64>, auth_token: Option<&str>) -> Option<String> {
     let mut options = Vec::new();
     if needs_ytdl(url) {
         options.push("cache=yes".to_owned());
     }
     if let Some(start_at) = start_at.filter(|time| time.is_finite() && *time > 0.0) {
         options.push(format!("start={start_at:.3}"));
+    }
+    if let Some(token) = auth_token.filter(|token| {
+        !token.is_empty()
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    }) {
+        let header = format!("x-stremio-token: {token}");
+        options.push(format!("http-header-fields=%{}%{}", header.len(), header));
     }
     (!options.is_empty()).then(|| options.join(","))
 }
@@ -1613,7 +1626,11 @@ fn handle_command(
 ) -> bool {
     let fatal_error = matches!(&command, PlaybackCommand::Load { .. });
     let result = match command {
-        PlaybackCommand::Load { url, start_at } => {
+        PlaybackCommand::Load {
+            url,
+            start_at,
+            auth_token,
+        } => {
             restore_silence_skip(client, silence_skip, None, None, sink);
             abort_subtitle_commands(client, in_flight_subtitle_replies);
             addon_subtitles.cancel_all(client);
@@ -1631,7 +1648,7 @@ fn handle_command(
                 ..PlaybackState::default()
             };
             sink(PlaybackEvent::State(Arc::new(state.clone())));
-            let file_options = load_file_options(&url, start_at);
+            let file_options = load_file_options(&url, start_at, auth_token.as_deref());
             set_optional_double(client, "ab-loop-a", None)
                 .and_then(|()| set_optional_double(client, "ab-loop-b", None))
                 .and_then(|()| match file_options {
@@ -2583,9 +2600,9 @@ fn node_flag(node: &MpvNode) -> Option<bool> {
 mod logic_tests {
     use super::{
         ADD_SUBTITLE_COMMAND_REPLY_ID, ADD_SUBTITLE_TRACKED_REPLY_BASE, Chapter, HdrMode,
-        append_filter, blackout_filter, escape_lavfi_value, hdr_properties, normalize_chapter_ends,
-        parse_silence_end, prepend_decoder, subtitle_add_mode, subtitle_add_reply_id,
-        validate_ab_loop, validate_silence_target,
+        append_filter, blackout_filter, escape_lavfi_value, hdr_properties, load_file_options,
+        normalize_chapter_ends, parse_silence_end, prepend_decoder, subtitle_add_mode,
+        subtitle_add_reply_id, validate_ab_loop, validate_silence_target,
     };
 
     #[test]
@@ -2714,5 +2731,30 @@ mod logic_tests {
     #[test]
     fn hdr_properties_should_disable_passthrough_for_tone_mapping() {
         assert_eq!(hdr_properties(HdrMode::ToneMap), (false, "auto", true));
+    }
+
+    #[test]
+    fn load_file_options_should_scope_and_escape_auth_token() {
+        assert_eq!(
+            load_file_options("http://127.0.0.1:11470/abc/0", None, None),
+            None
+        );
+        assert_eq!(
+            load_file_options(
+                "http://127.0.0.1:11470/proxy/?d=https://example.com/a.m3u8",
+                Some(12.5),
+                Some("deadbeef_01")
+            ),
+            Some("start=12.500,http-header-fields=%28%x-stremio-token: deadbeef_01".to_owned())
+        );
+        // Reject unsafe header/option characters.
+        assert_eq!(
+            load_file_options("http://127.0.0.1:11470/proxy/", None, Some("bad\r\ntoken")),
+            None
+        );
+        assert_eq!(
+            load_file_options("http://127.0.0.1:11470/proxy/", None, Some("bad,token")),
+            None
+        );
     }
 }

@@ -1,4 +1,4 @@
-use crate::net_security::{self, DEFAULT_MAX_REDIRECTS, DEFAULT_REQUEST_TIMEOUT};
+use crate::net_security::{self, DEFAULT_MAX_REDIRECTS, DEFAULT_STREAM_READ_TIMEOUT};
 use crate::routes::compat;
 use crate::state::AppState;
 use axum::{
@@ -92,11 +92,11 @@ async fn stream_ftp(Path(filename): Path<String>, Query(params): Query<FtpQuery>
 }
 
 async fn stream_http(url: url::Url, filename: &str) -> Response {
-    let (response, _) = match net_security::safe_fetch_with_redirects(
+    let (response, _) = match net_security::safe_stream_with_redirects(
         Method::GET,
         url,
         HeaderMap::new(),
-        DEFAULT_REQUEST_TIMEOUT,
+        DEFAULT_STREAM_READ_TIMEOUT,
         DEFAULT_MAX_REDIRECTS,
     )
     .await
@@ -162,7 +162,11 @@ async fn stream_via_curl(url: &str, filename: &str) -> Response {
             "=ftp,ftps",
             "--proto-redir",
             "=ftp,ftps",
-            "--max-time",
+            "--connect-timeout",
+            "15",
+            "--speed-limit",
+            "1024",
+            "--speed-time",
             "30",
             "--",
             url,

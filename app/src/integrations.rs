@@ -652,36 +652,65 @@ pub async fn enabled_debrid_providers(
     Ok(providers)
 }
 
-pub async fn resolve_explicit_selection(mut selected: Selected) -> Selected {
-    let StreamSource::Torrent { info_hash, .. } = &selected.stream.source else {
-        return selected;
+pub async fn resolve_explicit_selection(mut selected: Selected) -> Result<Selected, String> {
+    let StreamSource::Torrent {
+        info_hash,
+        file_idx,
+        ..
+    } = &selected.stream.source
+    else {
+        return Ok(selected);
     };
     let hash = hex::encode(info_hash);
     let magnet = format!("magnet:?xt=urn:btih:{hash}");
+    let requested_file_idx = file_idx.map(usize::from);
     let Ok(profile_id) = crate::profiles::active_profile_id().await else {
-        return selected;
+        return Ok(selected);
     };
     let Ok(providers) = enabled_debrid_providers(profile_id.as_str()).await else {
-        return selected;
+        return Ok(selected);
     };
-    for provider in providers {
-        if !matches!(
-            provider.availability(&hash).await,
-            Ok(debrid::DebridAvailability::Cached)
-        ) {
-            continue;
-        }
-        let Ok(resolved) = provider.resolve(&magnet).await else {
-            continue;
-        };
-        let Ok(url) = resolved.url.parse() else {
-            continue;
-        };
-        selected.stream.source = StreamSource::Url { url };
-        selected.stream.behavior_hints.not_web_ready = false;
-        return selected;
+    if providers.is_empty() {
+        return Ok(selected);
     }
-    selected
+    let mut last_error: Option<String> = None;
+    for provider in providers {
+        let provider_name = provider.kind().display_name();
+        match provider.availability(&hash).await {
+            Ok(debrid::DebridAvailability::Uncached) => {
+                last_error = Some(format!("{provider_name}: source is not cached"));
+                continue;
+            }
+            Ok(debrid::DebridAvailability::Cached | debrid::DebridAvailability::Unknown) => {}
+            Err(error) => {
+                tracing::warn!(provider = provider_name, %error, "debrid availability check failed");
+                last_error = Some(format!("{provider_name}: {error}"));
+                continue;
+            }
+        }
+        match provider.resolve_torrent(&magnet, requested_file_idx).await {
+            Ok(resolved) => match resolved.url.parse() {
+                Ok(url) => {
+                    selected.stream.source = StreamSource::Url { url };
+                    selected.stream.behavior_hints.not_web_ready = false;
+                    return Ok(selected);
+                }
+                Err(_) => {
+                    last_error = Some(format!("{provider_name}: returned an invalid playback URL"));
+                }
+            },
+            Err(error) => {
+                tracing::warn!(provider = provider_name, %error, "debrid torrent resolution failed");
+                last_error = Some(format!("{provider_name}: {error}"));
+            }
+        }
+    }
+    // Do NOT silently fall back to direct P2P torrent when a Debrid provider is
+    // enabled: that would leak the user's IP address unexpectedly.
+    Err(format!(
+        "Debrid could not resolve this source ({}). Refusing silent fallback to direct P2P torrent.",
+        last_error.unwrap_or_else(|| "no provider could resolve it".to_owned())
+    ))
 }
 
 async fn persist_integration(

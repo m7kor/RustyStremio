@@ -265,10 +265,22 @@ jobs:
         with:
           path: vcpkg_installed
           key: Linux-vcpkg-x64-linux-v3-static-release-v1-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
+      - name: Free disk space and enable swap for Linux release link
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo fallocate -l 10G /mnt/swapfile || sudo dd if=/dev/zero of=/mnt/swapfile bs=1M count=10240
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h
+          df -h
       - name: Build release
         run: cargo build --locked --release --package stremio-native
         env:
           CARGO_BUILD_JOBS: "2"
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
+          RUSTFLAGS: "-C link-arg=-Wl,--no-keep-memory"
           STREMIO_UPDATE_PUBLIC_KEY: ${{ vars.STREMIO_UPDATE_PUBLIC_KEY }}
       - name: Install cargo-deb
         uses: taiki-e/install-action@v2.85.4

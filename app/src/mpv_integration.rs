@@ -45,9 +45,9 @@ use crate::mpv_render::{
 use crate::mpv_session::{
     PLAYER_DEVICE, PendingDroppedSubtitle, PlaybackEventInbox, RecoveryDisposition, SessionState,
     SharedPlaybackState, StatisticsPoll, cancel_sleep_timer, cancel_statistics_poll,
-    consume_end_sleep_timer, lock_session, lock_statistics_poll, log_command, read_state,
-    resolve_config_dir, resolve_spatial_audio_sofa_path, resolve_ytdl_path,
-    schedule_automatic_recovery, send_or_show, unload_player, youtube_watch_url,
+    consume_end_sleep_timer, embedded_server_load_token, lock_session, lock_statistics_poll,
+    log_command, read_state, resolve_config_dir, resolve_spatial_audio_sofa_path,
+    resolve_ytdl_path, schedule_automatic_recovery, send_or_show, unload_player, youtube_watch_url,
 };
 use crate::mpv_ui_sync::{
     UiStateScheduler, lock_autohide_task, mpv_sub_pos_from_offset, queue_player_status,
@@ -1176,9 +1176,11 @@ impl NativePlaybackBridge {
             self.controller
                 .send(PlaybackCommand::SetAbLoop { a: None, b: None }),
         );
+        let auth_token = embedded_server_load_token(&url);
         log_command(self.controller.send(PlaybackCommand::Load {
             url,
             start_at: None,
+            auth_token,
         }));
     }
 
@@ -1454,9 +1456,14 @@ impl NativePlaybackBridge {
                     .send(PlaybackCommand::SetAbLoop { a: None, b: None }),
             );
             self.thumbnails.begin_load(generation);
+            let auth_token = embedded_server_load_token(&url);
             send_or_show(
                 &self.controller,
-                PlaybackCommand::Load { url, start_at },
+                PlaybackCommand::Load {
+                    url,
+                    start_at,
+                    auth_token,
+                },
                 ui,
             );
             let ui_for_update = ui.clone();
@@ -1493,11 +1500,19 @@ impl NativePlaybackBridge {
             .model()
             .ok()
             .and_then(|model| model.ctx.profile.settings.subtitles_language.clone());
+        let proxy_external = {
+            let session = lock_session(&self.session);
+            session
+                .url
+                .as_deref()
+                .is_some_and(|url| embedded_server_load_token(url).is_some())
+        };
         send_external_subtitles(
             &self.controller,
             pending_subtitles,
             ui,
             preferred_lang.as_deref(),
+            proxy_external,
         );
     }
 
@@ -2197,7 +2212,12 @@ impl NativePlaybackBridge {
                     ui.set_player_loading(true);
                     ui.set_player_status_message("Retrying the same source…".into());
                 }
-                log_command(controller.send(PlaybackCommand::Load { url, start_at }));
+                let auth_token = embedded_server_load_token(&url);
+                log_command(controller.send(PlaybackCommand::Load {
+                    url,
+                    start_at,
+                    auth_token,
+                }));
             }
         });
 
@@ -3187,11 +3207,16 @@ fn handle_event(
                     .model()
                     .ok()
                     .and_then(|m| m.ctx.profile.settings.subtitles_language.clone());
+                let proxy_external = lock_session(session)
+                    .url
+                    .as_deref()
+                    .is_some_and(|url| embedded_server_load_token(url).is_some());
                 send_external_subtitles(
                     controller,
                     pending_subtitles,
                     ui,
                     preferred_lang.as_deref(),
+                    proxy_external,
                 );
                 // Discover sidecar `.srt`/`.ass`/`.ssa`/`.vtt` subtitles inside
                 // the same torrent pack (read-only, zero piece-priority impact).
@@ -3218,11 +3243,13 @@ fn handle_event(
                             guard.take_pending_subtitles()
                         };
                         if !pending.is_empty() {
+                            let proxy_external = embedded_server_load_token(&stream_url).is_some();
                             send_external_subtitles(
                                 &sidecar_controller,
                                 pending,
                                 &sidecar_ui,
                                 sidecar_lang.as_deref(),
+                                proxy_external,
                             );
                         }
                     });

@@ -271,10 +271,36 @@ pub(super) fn schedule_automatic_recovery(
                 ui.set_player_status_message("Retrying the same source (1/1)…".into());
             }
         });
-        log_command(controller.send(PlaybackCommand::Load { url, start_at }));
+        let auth_token = embedded_server_load_token(&url);
+        log_command(controller.send(PlaybackCommand::Load {
+            url,
+            start_at,
+            auth_token,
+        }));
     });
     lock_session(session).recovery_task = Some(task);
     RecoveryDisposition::Scheduled
+}
+
+/// Returns the embedded stream server's auth token strictly when `url_str`
+/// targets that server's origin AND hits a token-protected media route.
+/// Plain torrent `/{hash}/{idx}` streams intentionally return `None` so
+/// `http-header-fields` is not attached unnecessarily.
+pub(super) fn embedded_server_load_token(url_str: &str) -> Option<String> {
+    let token = core_env::embedded_server_token_for(url_str)?;
+    let parsed = url::Url::parse(url_str).ok()?;
+    let path = parsed.path();
+    let protected = path.starts_with("/proxy")
+        || path.starts_with("/ftp")
+        || path.starts_with("/zip")
+        || path.starts_with("/rar")
+        || path.starts_with("/7zip")
+        || path.starts_with("/tar")
+        || path.starts_with("/tgz")
+        || path.starts_with("/nzb")
+        || path.starts_with("/yt")
+        || path.starts_with("/hlsv2");
+    protected.then(|| token.to_owned())
 }
 
 pub(super) fn consume_end_sleep_timer(session: &Arc<Mutex<SessionState>>) -> bool {

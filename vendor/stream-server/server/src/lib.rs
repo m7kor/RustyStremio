@@ -961,7 +961,18 @@ pub fn build_router_with_security(state: AppState, security: SecurityConfig) -> 
         .nest("/tgz", routes::archive::router())
         .nest("/nzb", routes::nzb::router())
         .nest("/local-addon", local_addon::get_router())
-        .nest("/proxy", routes::proxy::router())
+        .route(
+            "/proxy",
+            axum::routing::any(routes::proxy::proxy_root_handler),
+        )
+        .route(
+            "/proxy/",
+            axum::routing::any(routes::proxy::proxy_root_handler),
+        )
+        .route(
+            "/proxy/{*rest}",
+            axum::routing::any(routes::proxy::proxy_handler),
+        )
         .nest("/ftp", routes::ftp::router())
         .route("/samples/{filename}", get(routes::system::get_samples))
         .route("/hlsv2/status", get(routes::hls::hls_status))
@@ -1136,13 +1147,8 @@ fn is_sensitive_control_path(path: &str) -> bool {
         || path.starts_with("/subtitlesTracks")
         || path.starts_with("/local-addon")
         || path.starts_with("/samples")
-        || path.starts_with("/subtitles")
         || path.ends_with("/downloader")
         || path.contains("/downloader/")
-        || path.ends_with("/subtitles.vtt")
-        || path.ends_with("/subtitles.srt")
-        || path.ends_with("/subtitles.ass")
-        || path.ends_with("/subtitles.ssa")
         || path.ends_with("/create")
         || path.ends_with("/remove")
 }
@@ -1287,6 +1293,12 @@ mod security_tests {
             .route("/heartbeat", get(|| async { "ok" }))
             .route("/settings", get(|| async { "secret" }))
             .route("/ftp/test.mp4", get(|| async { "ftp" }))
+            .route("/proxy/", get(|| async { "proxy" }))
+            .route("/subtitles.vtt", get(|| async { "WEBVTT" }))
+            .route(
+                "/{infoHash}/{fileIdx}/subtitles.vtt",
+                get(|| async { "WEBVTT" }),
+            )
             .layer(middleware::from_fn_with_state(
                 security,
                 local_security_guard,
@@ -1335,8 +1347,12 @@ mod security_tests {
         assert!(is_sensitive_control_path("/nzb/create"));
         assert!(is_sensitive_control_path("/diagnostics/logs"));
         assert!(!is_sensitive_control_path("/abc123/0"));
-        assert!(is_sensitive_control_path("/subtitles.vtt"));
-        assert!(is_sensitive_control_path("/abc123/subtitles.ass"));
+        assert!(!is_sensitive_control_path("/subtitles.vtt"));
+        assert!(!is_sensitive_control_path("/subtitles.srt"));
+        assert!(!is_sensitive_control_path("/abc123/0/subtitles.vtt"));
+        assert!(!is_sensitive_control_path("/abc123/subtitles.ass"));
+        assert!(is_sensitive_control_path("/subtitlesTracks"));
+        assert!(is_sensitive_control_path("/opensubHash"));
         assert!(is_sensitive_control_path("/device-info"));
         assert!(is_sensitive_control_path("/local-addon/catalog/x.json"));
         assert!(is_sensitive_control_path("/casting/transcode"));
@@ -1411,7 +1427,52 @@ mod security_tests {
             .body(Body::empty())
             .unwrap();
         assert_eq!(
-            app.oneshot(with_token).await.unwrap().status(),
+            app.clone().oneshot(with_token).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        let proxy_no_token = Request::builder()
+            .uri("/proxy/?d=https://example.com/master.m3u8")
+            .header(header::HOST, "127.0.0.1:11470")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(proxy_no_token).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let proxy_with_token = Request::builder()
+            .uri("/proxy/?d=https://example.com/master.m3u8")
+            .header(header::HOST, "127.0.0.1:11470")
+            .header("x-stremio-token", "secret-token")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone()
+                .oneshot(proxy_with_token)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+
+        let sub_no_token = Request::builder()
+            .uri("/subtitles.vtt?from=https://example.com/ar.vtt")
+            .header(header::HOST, "127.0.0.1:11470")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(sub_no_token).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        let embedded_sub_no_token = Request::builder()
+            .uri("/abc123/0/subtitles.vtt")
+            .header(header::HOST, "127.0.0.1:11470")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(embedded_sub_no_token).await.unwrap().status(),
             StatusCode::OK
         );
     }

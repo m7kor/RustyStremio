@@ -353,17 +353,57 @@ pub(super) fn filter_external_subtitles_for_send(
     (deduped, capped)
 }
 
+/// Routes an external HTTP/HTTPS subtitle URL through the embedded server's
+/// header-stripping `/subtitles.<ext>?from=...` proxy when `proxy_external` is
+/// active (i.e. libmpv's `http-header-fields` carries our loopback auth token).
+/// This guarantees the token never leaves `127.0.0.1` toward subtitle hosts.
+pub(super) fn proxy_external_subtitle_url(
+    url_str: &str,
+    active_origin: Option<&str>,
+    proxy_external: bool,
+) -> String {
+    if !proxy_external {
+        return url_str.to_owned();
+    }
+    let Some(origin) = active_origin else {
+        return url_str.to_owned();
+    };
+    let Ok(parsed) = url::Url::parse(url_str) else {
+        return url_str.to_owned();
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return url_str.to_owned();
+    }
+    if parsed.origin().ascii_serialization() == origin {
+        return url_str.to_owned();
+    }
+    let path_lower = parsed.path().to_ascii_lowercase();
+    let ext = if path_lower.ends_with(".srt") {
+        "srt"
+    } else if path_lower.ends_with(".ass") {
+        "ass"
+    } else if path_lower.ends_with(".ssa") {
+        "ssa"
+    } else {
+        "vtt"
+    };
+    let encoded: String = url::form_urlencoded::byte_serialize(url_str.as_bytes()).collect();
+    format!("{origin}/subtitles.{ext}?from={encoded}")
+}
+
 pub(super) fn send_external_subtitles(
     controller: &PlaybackController,
     subtitles: Vec<ExternalSubtitle>,
     _ui: &slint::Weak<MainWindow>,
     preferred_lang: Option<&str>,
+    proxy_external: bool,
 ) {
     let active_origin = core_env::embedded_server_origin();
     let subtitles = subtitles
         .into_iter()
         .map(|mut subtitle| {
-            subtitle.url = rewrite_loopback_subtitle_url(&subtitle.url, active_origin);
+            let rewritten = rewrite_loopback_subtitle_url(&subtitle.url, active_origin);
+            subtitle.url = proxy_external_subtitle_url(&rewritten, active_origin, proxy_external);
             subtitle
         })
         .collect::<Vec<_>>();
@@ -595,5 +635,27 @@ mod tests {
             ..PlaybackState::default()
         };
         assert_eq!(find_embedded_text_subtitle_ordinal(&state), Some(1));
+    }
+
+    #[test]
+    fn proxies_external_subtitles_only_when_loopback_token_is_active() {
+        let origin = Some("http://127.0.0.1:11470");
+        assert_eq!(
+            proxy_external_subtitle_url("https://subs.example.com/ar.srt", origin, false),
+            "https://subs.example.com/ar.srt"
+        );
+        let proxied = proxy_external_subtitle_url("https://subs.example.com/ar.srt", origin, true);
+        assert!(proxied.starts_with("http://127.0.0.1:11470/subtitles.srt?from="));
+        assert!(proxied.contains("https%3A%2F%2Fsubs.example.com%2Far.srt"));
+        // Already on embedded server -> leave untouched.
+        assert_eq!(
+            proxy_external_subtitle_url("http://127.0.0.1:11470/abc/0/subtitles.vtt", origin, true),
+            "http://127.0.0.1:11470/abc/0/subtitles.vtt"
+        );
+        // Local file path -> leave untouched.
+        assert_eq!(
+            proxy_external_subtitle_url(r"C:\Subs\movie.srt", origin, true),
+            r"C:\Subs\movie.srt"
+        );
     }
 }
