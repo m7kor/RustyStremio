@@ -11,6 +11,7 @@ on:
       - "Cargo.lock"
       - "**/Cargo.toml"
       - "deny.toml"
+      - ".cargo/audit.toml"
       - ".github/workflows/security-audit.yml"
   pull_request:
     branches: [main]
@@ -19,6 +20,7 @@ on:
       - "Cargo.lock"
       - "**/Cargo.toml"
       - "deny.toml"
+      - ".cargo/audit.toml"
       - ".github/workflows/security-audit.yml"
 
 jobs:

@@ -1,0 +1,11 @@
+# cargo-audit configuration.
+# Keep ignores strictly scoped to advisories with no compatible fix available.
+[advisories]
+ignore = [
+    # Reachable only through the optional, disabled-by-default `librqbit`
+    # feature (`librqbit 9.1.0` -> `librqbit-utp 0.7.0` -> `ringbuf ^0.4.7`).
+    # `librqbit-utp 0.7.0` is the latest release on crates.io and is not
+    # compiled into default `libtorrent` builds of `stremio-native` or `server`.
+    # Remove once `librqbit-utp` upgrades to `ringbuf >= 0.5.2`.
+    "RUSTSEC-2026-0293",
+]
