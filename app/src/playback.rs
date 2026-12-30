@@ -50,6 +50,7 @@ pub struct StreamSelectionView {
     pub score: i32,
     pub score_reasons: Vec<String>,
     pub filtered: bool,
+    pub display: stream_ranking::StreamDisplayMeta,
 }
 
 #[derive(Clone)]
@@ -246,6 +247,7 @@ impl PlaybackSelections {
                     score: 0,
                     score_reasons: Vec::new(),
                     filtered: false,
+                    display: stream_ranking::StreamDisplayMeta::default(),
                 });
                 rank_inputs.push(stream_ranking::RankInput {
                     id,
@@ -282,18 +284,25 @@ impl PlaybackSelections {
                         format!("{prefix}{} {}", reason.points, reason.label)
                     })
                     .collect::<Vec<_>>();
+                let display =
+                    stream_ranking::format_stream_display_meta(&ranked.input, &ranked.parsed, "");
                 (
                     ranked.input.id,
-                    (position, ranked.score, reasons, ranked.filtered),
+                    (position, ranked.score, reasons, ranked.filtered, display),
                 )
             })
             .collect::<HashMap<_, _>>();
         views.retain(|view| ranking.contains_key(&view.id));
         for view in &mut views {
-            if let Some((_, score, reasons, filtered)) = ranking.get(&view.id) {
+            if let Some((_, score, reasons, filtered, display)) = ranking.get(&view.id) {
                 view.score = *score;
                 view.score_reasons.clone_from(reasons);
                 view.filtered = *filtered;
+                let mut display = display.clone();
+                if display.badge_provider.is_empty() {
+                    display.badge_provider = view.provider.clone();
+                }
+                view.display = display;
             }
         }
         views.sort_by_key(|view| {

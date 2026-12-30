@@ -3,10 +3,53 @@ import { ButtonSurface } from "button.slint";
 import { FallbackImage } from "fallback_image.slint";
 import { SkeletonBlock } from "feedback.slint";
 
+component StreamMetaChip inherits Rectangle {
+    in property <length> unit: 16px;
+    in property <string> label;
+    in property <color> tint: Theme.surface-light;
+    in property <bool> emphasized: false;
+
+    height: 1.25 * root.unit;
+    width: chip-text.preferred-width + 0.72 * root.unit;
+    border-radius: 0.32 * root.unit;
+    background: root.emphasized
+        ? root.tint.with-alpha(0.18)
+        : Theme.surface-light.with-alpha(0.06);
+    border-width: 1px;
+    border-color: root.emphasized
+        ? root.tint.with-alpha(0.38)
+        : Theme.surface-light.with-alpha(0.09);
+
+    chip-text := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        color: root.emphasized ? root.tint : Theme.text-secondary;
+        font-size: 0.64 * root.unit;
+        font-weight: root.emphasized ? 700 : 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 export component StreamRow inherits Rectangle {
     in property <length> unit: 16px;
     in property <string> name;
     in property <string> description;
+    in property <string> title: "";
+    in property <string> badge-provider: "";
+    in property <string> quality-label: "";
+    in property <int> quality-tier: 0;
+    in property <string> dynamic-range: "";
+    in property <string> source-tag: "";
+    in property <string> codec-tag: "";
+    in property <string> audio-tag: "";
+    in property <string> language-tag: "";
+    in property <int> seeders-count: -1;
+    in property <string> seeders-label: "";
+    in property <string> size-label: "";
+    in property <string> indexer-label: "";
+    in property <bool> cached: false;
     in property <string> score-label: "";
     in property <string> score-details: "";
     in property <bool> filtered: false;
@@ -17,12 +60,56 @@ export component StreamRow inherits Rectangle {
     callback play;
     callback context-requested(length, length);
 
-    height: 5.6 * root.unit;
-    border-radius: Theme.border-radius;
-    background: root.selected || area.has-hover ? Theme.overlay-hover : transparent;
+    private property <string> display-title: root.title != "" ? root.title : root.description;
+    private property <string> display-provider: root.badge-provider != "" ? root.badge-provider : root.name;
+    private property <bool> has-tags: root.source-tag != ""
+        || root.codec-tag != ""
+        || root.audio-tag != ""
+        || root.language-tag != "";
+    private property <bool> has-meta: root.seeders-label != ""
+        || root.size-label != ""
+        || root.indexer-label != "";
+    private property <bool> is-active: root.selected || area.has-hover;
+    // Semantic tier colors harmonized with Theme tokens.
+    private property <color> tier-color: root.filtered
+        ? Theme.danger
+        : root.cached
+            ? Theme.success
+            : root.quality-tier >= 4
+                ? #f5b942
+                : root.quality-tier == 3
+                    ? #c084fc
+                    : root.quality-tier == 2
+                        ? Theme.accent-hover
+                        : root.quality-tier == 1
+                            ? #38bdf8
+                            : Theme.text-secondary;
+    private property <color> seeders-color: root.seeders-count >= 100
+        ? Theme.success
+        : root.seeders-count >= 10
+            ? #f5b942
+            : Theme.text-muted;
+
+    height: 6.45 * root.unit;
+    border-radius: 0.65 * root.unit;
+    clip: true;
+    background: root.is-active
+        ? Theme.surface-light.with-alpha(0.085)
+        : root.filtered
+            ? Theme.danger.with-alpha(0.06)
+            : Theme.card-background.with-alpha(0.76);
+    border-width: 1px;
+    border-color: root.is-active
+        ? root.tier-color.with-alpha(0.52)
+        : root.filtered
+            ? Theme.danger.with-alpha(0.28)
+            : Theme.surface-light.with-alpha(0.075);
+
+    animate background { duration: Theme.motion-fast; }
+    animate border-color { duration: Theme.motion-fast; }
 
     accessible-role: button;
-    accessible-label: root.name + " " + root.description + " " + root.score-details;
+    accessible-label: root.display-provider + " " + root.quality-label + " " + root.display-title + " " + root.score-details;
     accessible-action-default => { root.play(); }
 
     area := TouchArea {
@@ -35,17 +122,33 @@ export component StreamRow inherits Rectangle {
         }
     }
 
-    HorizontalLayout {
-        padding-left: root.unit;
-        padding-right: root.unit;
-        spacing: root.unit;
-        alignment: center;
+    // Left vertical quality/status accent strip.
+    Rectangle {
+        x: 0px;
+        y: 0.6 * root.unit;
+        width: 3px;
+        height: parent.height - 1.2 * root.unit;
+        border-radius: 1.5px;
+        background: root.is-active
+            ? root.tier-color
+            : root.tier-color.with-alpha(0.7);
+    }
 
+    HorizontalLayout {
+        padding-left: 0.78 * root.unit;
+        padding-right: 0.72 * root.unit;
+        padding-top: 0.6 * root.unit;
+        padding-bottom: 0.6 * root.unit;
+        spacing: 0.75 * root.unit;
+
+        // Column 1: Fixed-width quality & provider tile so every row aligns.
         stream-info := Rectangle {
-            width: 7.5 * root.unit;
-            height: 4.2 * root.unit;
-            border-radius: 0.35 * root.unit;
-            background: Theme.overlay-color;
+            width: 5.55 * root.unit;
+            height: parent.height - 1.2 * root.unit;
+            border-radius: 0.48 * root.unit;
+            background: root.tier-color.with-alpha(root.is-active ? 0.18 : 0.11);
+            border-width: 1px;
+            border-color: root.tier-color.with-alpha(root.is-active ? 0.4 : 0.22);
             clip: true;
 
             if (root.has-thumbnail) : FallbackImage {
@@ -57,33 +160,89 @@ export component StreamRow inherits Rectangle {
                 Image {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
-                    width: 1.5 * root.unit;
-                    height: 1.5 * root.unit;
+                    width: 1.35 * root.unit;
+                    height: 1.35 * root.unit;
                     source: @image-url("../assets/images/icons/link.svg");
                     colorize: Theme.text-secondary;
                     image-fit: contain;
                 }
             }
 
-            if (!root.has-thumbnail) : Text {
-                x: 0.65 * root.unit;
-                width: parent.width - 1.3 * root.unit;
-                height: parent.height;
-                text: root.name;
-                color: Theme.text-primary;
-                opacity: 0.88;
-                font-size: 0.9 * root.unit;
-                font-weight: 600;
-                overflow: elide;
-                vertical-alignment: center;
-                horizontal-alignment: center;
+            if (!root.has-thumbnail) : VerticalLayout {
+                padding-left: 0.3 * root.unit;
+                padding-right: 0.3 * root.unit;
+                padding-top: 0.35 * root.unit;
+                padding-bottom: 0.35 * root.unit;
+                spacing: 0.14 * root.unit;
+                alignment: center;
+
+                Text {
+                    text: root.display-provider;
+                    color: Theme.text-secondary;
+                    font-size: 0.62 * root.unit;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: root.quality-label != "" ? root.quality-label : "SD";
+                    color: root.tier-color;
+                    font-size: 0.96 * root.unit;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+
+                if (root.dynamic-range != "" || root.cached) : HorizontalLayout {
+                    alignment: center;
+                    spacing: 0.2 * root.unit;
+
+                    if (root.dynamic-range != "") : Rectangle {
+                        width: dr-label.preferred-width + 0.45 * root.unit;
+                        height: 0.98 * root.unit;
+                        border-radius: 0.24 * root.unit;
+                        background: root.dynamic-range == "DV"
+                            ? #c084fc.with-alpha(0.28)
+                            : #f5b942.with-alpha(0.24);
+
+                        dr-label := Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: root.dynamic-range;
+                            color: root.dynamic-range == "DV" ? #e9d5ff : #fde68a;
+                            font-size: 0.54 * root.unit;
+                            font-weight: 800;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if (root.cached && root.dynamic-range == "") : Rectangle {
+                        width: cached-label.preferred-width + 0.45 * root.unit;
+                        height: 0.98 * root.unit;
+                        border-radius: 0.24 * root.unit;
+                        background: Theme.success.with-alpha(0.24);
+
+                        cached-label := Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: "FAST";
+                            color: Theme.success;
+                            font-size: 0.52 * root.unit;
+                            font-weight: 800;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
             }
 
             if (root.progress > 0) : Rectangle {
-                y: parent.height - 0.3 * root.unit;
+                y: parent.height - 0.26 * root.unit;
                 width: parent.width;
-                height: 0.3 * root.unit;
-                background: Theme.background.with-alpha(0.7);
+                height: 0.26 * root.unit;
+                background: Theme.background.with-alpha(0.75);
 
                 Rectangle {
                     width: parent.width * root.progress.clamp(0, 1);
@@ -93,66 +252,201 @@ export component StreamRow inherits Rectangle {
             }
         }
 
-        VerticalLayout {
+        // Column 2: Cleanly stacked title, compact spec chips, and icon meta bar.
+        Rectangle {
             horizontal-stretch: 1;
-            alignment: center;
-            spacing: 0.2 * root.unit;
+            height: parent.height - 1.2 * root.unit;
+            clip: true;
 
-            Text {
-                text: root.description;
-                color: Theme.text-primary;
-                opacity: 0.88;
-                font-size: 0.95 * root.unit;
-                wrap: word-wrap;
-                overflow: elide;
-            }
-        }
-
-        if (root.score-label != "") : Rectangle {
-            width: 3.75 * root.unit;
-            height: 1.8 * root.unit;
-            border-radius: self.height / 2;
-            background: root.filtered
-                ? Theme.danger.with-alpha(0.22)
-                : Theme.accent.with-alpha(0.2);
-
-            Text {
+            VerticalLayout {
                 width: parent.width;
                 height: parent.height;
-                text: root.score-label;
-                color: root.filtered ? Theme.danger : Theme.accent;
-                font-size: 0.78 * root.unit;
-                font-weight: 650;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+                alignment: space-between;
+                spacing: 0.24 * root.unit;
 
-            TouchArea {
-                mouse-cursor: help;
-                accessible-role: text;
-                accessible-label: root.score-details;
+                Text {
+                    height: root.has-tags ? 2.15 * root.unit : 3.25 * root.unit;
+                    text: root.display-title;
+                    color: root.is-active ? Theme.surface-light : Theme.text-primary;
+                    font-size: 0.8 * root.unit;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    vertical-alignment: top;
+                }
+
+                if (root.has-tags) : HorizontalLayout {
+                    height: 1.25 * root.unit;
+                    spacing: 0.3 * root.unit;
+                    alignment: start;
+
+                    if (root.source-tag != "") : StreamMetaChip {
+                        unit: root.unit;
+                        label: root.source-tag;
+                    }
+
+                    if (root.codec-tag != "") : StreamMetaChip {
+                        unit: root.unit;
+                        label: root.codec-tag;
+                        tint: root.codec-tag == "AV1" ? #38bdf8 : Theme.accent-hover;
+                        emphasized: root.codec-tag == "AV1" || root.codec-tag == "HEVC";
+                    }
+
+                    if (root.audio-tag != "") : StreamMetaChip {
+                        unit: root.unit;
+                        label: root.audio-tag;
+                    }
+
+                    if (root.language-tag != "") : StreamMetaChip {
+                        unit: root.unit;
+                        label: root.language-tag;
+                    }
+                }
+
+                if (root.has-meta) : HorizontalLayout {
+                    height: 1.15 * root.unit;
+                    spacing: 0.62 * root.unit;
+                    alignment: start;
+
+                    if (root.seeders-label != "") : HorizontalLayout {
+                        spacing: 0.24 * root.unit;
+                        alignment: center;
+
+                        Image {
+                            width: 0.78 * root.unit;
+                            height: 0.78 * root.unit;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("../assets/images/icons/person.svg");
+                            colorize: root.seeders-color;
+                            image-fit: contain;
+                        }
+
+                        Text {
+                            text: root.seeders-label;
+                            color: root.seeders-color;
+                            font-size: 0.7 * root.unit;
+                            font-weight: 650;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if (root.size-label != "") : HorizontalLayout {
+                        spacing: 0.24 * root.unit;
+                        alignment: center;
+
+                        Image {
+                            width: 0.78 * root.unit;
+                            height: 0.78 * root.unit;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("../assets/images/icons/memory.svg");
+                            colorize: Theme.text-secondary;
+                            image-fit: contain;
+                        }
+
+                        Text {
+                            text: root.size-label;
+                            color: Theme.text-secondary;
+                            font-size: 0.7 * root.unit;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if (root.indexer-label != "") : HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 0.24 * root.unit;
+                        alignment: start;
+
+                        Image {
+                            width: 0.76 * root.unit;
+                            height: 0.76 * root.unit;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("../assets/images/icons/network.svg");
+                            colorize: Theme.text-muted;
+                            image-fit: contain;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.indexer-label;
+                            color: Theme.text-muted;
+                            font-size: 0.68 * root.unit;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
             }
         }
 
-        if (root.selected || area.has-hover) : Rectangle {
-            width: 3 * root.unit;
-            height: parent.height;
+        // Column 3: Fixed-width slot for score pill (top) and hover play button (bottom)
+        // so hovering never reflows or jumps the card text.
+        Rectangle {
+            width: 3.15 * root.unit;
+            height: parent.height - 1.2 * root.unit;
             background: transparent;
 
+            if (root.score-label != "") : Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: 0px;
+                width: 3.1 * root.unit;
+                height: 1.5 * root.unit;
+                border-radius: self.height / 2;
+                background: root.filtered
+                    ? Theme.danger.with-alpha(0.22)
+                    : root.cached
+                        ? Theme.success.with-alpha(0.2)
+                        : Theme.accent.with-alpha(0.18);
+                border-width: 1px;
+                border-color: root.filtered
+                    ? Theme.danger.with-alpha(0.4)
+                    : root.cached
+                        ? Theme.success.with-alpha(0.38)
+                        : Theme.accent.with-alpha(0.32);
+
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.score-label;
+                    color: root.filtered
+                        ? Theme.danger
+                        : root.cached
+                            ? Theme.success
+                            : Theme.accent-hover;
+                    font-size: 0.72 * root.unit;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                TouchArea {
+                    mouse-cursor: help;
+                    accessible-role: text;
+                    accessible-label: root.score-details;
+                }
+            }
+
             play-button := Rectangle {
-                y: (parent.height - self.height) / 2;
-                width: 3 * root.unit;
-                height: 3 * root.unit;
+                x: (parent.width - self.width) / 2;
+                y: parent.height - self.height;
+                width: 2.55 * root.unit;
+                height: 2.55 * root.unit;
                 border-radius: self.width / 2;
                 background: Theme.success;
+                opacity: root.is-active ? 1.0 : 0.0;
+                drop-shadow-blur: 10px;
+                drop-shadow-color: Theme.success.with-alpha(0.45);
+
+                animate opacity { duration: Theme.motion-fast; }
 
                 Image {
-                    x: (parent.width - self.width) / 2;
+                    x: (parent.width - self.width) / 2 + 1px;
                     y: (parent.height - self.height) / 2;
-                    width: 1.4 * root.unit;
-                    height: 1.4 * root.unit;
+                    width: 1.15 * root.unit;
+                    height: 1.15 * root.unit;
                     source: @image-url("../assets/images/icons/play.svg");
-                    colorize: Theme.text-primary;
+                    colorize: Theme.surface-light;
                     image-fit: contain;
                 }
             }

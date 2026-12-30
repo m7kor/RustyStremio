@@ -451,15 +451,17 @@ fn parse_size_token(token: &str) -> Option<u64> {
 }
 
 pub fn parse_seeders_from_text(text: &str) -> Option<u32> {
-    if let Some(idx) = text.find('👤') {
-        let after = &text[idx + '👤'.len_utf8()..];
-        let num_str: String = after
-            .chars()
-            .skip_while(|c| !c.is_ascii_digit())
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
-        if let Ok(val) = num_str.parse::<u32>() {
-            return Some(val);
+    for marker in ['👤', '🌱'] {
+        if let Some(idx) = text.find(marker) {
+            let after = &text[idx + marker.len_utf8()..];
+            let num_str: String = after
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(val) = num_str.parse::<u32>() {
+                return Some(val);
+            }
         }
     }
     let upper = text.to_ascii_uppercase();
@@ -503,6 +505,285 @@ pub fn format_size(bytes: u64) -> String {
     } else {
         let mib = bytes as f64 / 1_048_576.0;
         format!("{:.1} MB", mib)
+    }
+}
+
+/// Structured, emoji-free presentation metadata extracted from a ranked stream
+/// so UI cards stay crisp, uniformly aligned, and free of wrapped raw glyphs.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct StreamDisplayMeta {
+    pub title: String,
+    pub badge_provider: String,
+    pub quality_label: String,
+    pub quality_bucket: String,
+    pub quality_tier: u8,
+    pub dynamic_range: String,
+    pub source: String,
+    pub codec: String,
+    pub audio: String,
+    pub language: String,
+    pub seeders_count: Option<u32>,
+    pub seeders_label: String,
+    pub size_label: String,
+    pub indexer: String,
+    pub cached: bool,
+}
+
+pub fn parse_indexer_from_text(text: &str) -> Option<String> {
+    for marker in ["⚙️", "⚙", "≡"] {
+        if let Some(idx) = text.find(marker) {
+            let after = &text[idx + marker.len()..];
+            let token = after
+                .split(['\n', '|', '•', ',', ';', '👤', '💾', '🌱', '⚡', '🗓', '📺'])
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '.' | '-' | '_'));
+            if !token.is_empty() && token.len() <= 32 {
+                return Some(token.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn format_seeders_compact(seeders: u32) -> String {
+    if seeders >= 10_000 {
+        format!("{}k", seeders / 1_000)
+    } else if seeders >= 1_000 {
+        format!("{:.1}k", seeders as f64 / 1_000.0)
+    } else {
+        seeders.to_string()
+    }
+}
+
+fn is_metadata_line(line: &str) -> bool {
+    let upper = line.to_ascii_uppercase();
+    line.contains('👤')
+        || line.contains('💾')
+        || line.contains('⚙')
+        || line.contains('≡')
+        || line.contains('🗓')
+        || line.contains('📺')
+        || line.contains('⚡')
+        || line.contains('🧲')
+        || line.contains('🌱')
+        || upper.contains("SEEDERS")
+        || upper.contains("SEEDS")
+}
+
+fn clean_display_title(raw: &str) -> String {
+    let stripped: String = raw
+        .chars()
+        .filter(|c| {
+            !matches!(
+                *c,
+                '👤' | '💾' | '⚙' | '≡' | '🗓' | '📺' | '⚡' | '🧲' | '🌱' | '️'
+            )
+        })
+        .collect();
+    let trimmed = stripped
+        .trim()
+        .trim_matches(|c: char| matches!(c, '•' | '|' | '—'));
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    // Scene names packed with dots (`Dexter.S02.1080p.BluRay.x265-RARBG`) break
+    // badly inside narrow sidebars; turn dot/underscore separators into spaces
+    // while keeping decimal tokens like `5.1` and `H.264` intact.
+    let dot_count = trimmed.matches('.').count();
+    let space_count = trimmed.matches(' ').count();
+    let normalized = if dot_count >= 3 && dot_count > space_count {
+        let chars: Vec<char> = trimmed.chars().collect();
+        let mut out = String::with_capacity(trimmed.len());
+        for (i, &ch) in chars.iter().enumerate() {
+            if ch == '.' || ch == '_' {
+                let prev_digit = i > 0 && chars[i - 1].is_ascii_digit();
+                let next_digit = i + 1 < chars.len() && chars[i + 1].is_ascii_digit();
+                let is_channel_decimal = prev_digit
+                    && next_digit
+                    && (i < 2 || !chars[i - 2].is_ascii_alphanumeric())
+                    && (i + 2 >= chars.len() || !chars[i + 2].is_ascii_alphanumeric());
+                let is_h_codec = i > 0
+                    && chars[i - 1].eq_ignore_ascii_case(&'h')
+                    && next_digit
+                    && (i < 2 || !chars[i - 2].is_ascii_alphanumeric());
+                if ch == '.' && (is_channel_decimal || is_h_codec) {
+                    out.push('.');
+                } else {
+                    out.push(' ');
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    } else {
+        trimmed.replace('_', " ")
+    };
+    normalized.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn clean_badge_provider(name: &str, provider: &str) -> String {
+    let first_line = name
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or(provider);
+    let cleaned: String = first_line
+        .chars()
+        .filter(|c| !matches!(*c, '📺' | '⚡' | '🧲' | '⚙' | '️' | '➕' | '✅'))
+        .collect();
+    let tokens: Vec<&str> = cleaned.split_whitespace().collect();
+    let mut kept = Vec::new();
+    for token in tokens {
+        let upper = token.to_ascii_uppercase();
+        if matches!(
+            upper.as_str(),
+            "4K" | "8K"
+                | "2160P"
+                | "1440P"
+                | "1080P"
+                | "720P"
+                | "576P"
+                | "540P"
+                | "480P"
+                | "360P"
+                | "HDR"
+                | "HDR10"
+                | "HDR10+"
+                | "DV"
+                | "DOVI"
+                | "HLG"
+                | "SD"
+        ) {
+            break;
+        }
+        kept.push(token);
+    }
+    let candidate = kept.join(" ");
+    let final_name = if candidate.trim().is_empty() {
+        provider.trim()
+    } else {
+        candidate.trim()
+    };
+    // Keep the left badge compact so every row aligns vertically.
+    final_name
+        .chars()
+        .take(14)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn compact_audio_label(audio: &str) -> String {
+    match audio {
+        "TRUEHD ATMOS" | "ATMOS" => "Atmos",
+        "TRUEHD" => "TrueHD",
+        "DTS-HD" => "DTS-HD",
+        "DTS" => "DTS",
+        "EAC3" => "EAC3",
+        "DDP" => "DDP",
+        "AAC" => "AAC",
+        other => other,
+    }
+    .to_owned()
+}
+
+pub fn format_stream_display_meta(
+    input: &RankInput,
+    parsed: &ParsedStream,
+    provider_name: &str,
+) -> StreamDisplayMeta {
+    let raw_lines: Vec<&str> = input
+        .description
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let title_source = raw_lines
+        .iter()
+        .copied()
+        .find(|line| !is_metadata_line(line))
+        .unwrap_or_else(|| raw_lines.first().copied().unwrap_or(input.name.as_str()));
+    let mut title = clean_display_title(title_source);
+    if title.is_empty() {
+        title = clean_display_title(&input.name);
+    }
+    if title.is_empty() {
+        title = provider_name.to_owned();
+    }
+
+    let (quality_label, quality_bucket, quality_tier) = match parsed.quality_height {
+        Some(h) if h >= 4320 => ("8K".to_owned(), "4K".to_owned(), 4),
+        Some(h) if h >= 2160 => ("4K".to_owned(), "4K".to_owned(), 4),
+        Some(h) if h >= 1440 => ("1440p".to_owned(), "4K".to_owned(), 3),
+        Some(h) if h >= 1080 => ("1080p".to_owned(), "1080p".to_owned(), 2),
+        Some(h) if h >= 720 => ("720p".to_owned(), "720p".to_owned(), 1),
+        Some(h) => (format!("{h}p"), "SD".to_owned(), 0),
+        None => ("SD".to_owned(), "SD".to_owned(), 0),
+    };
+
+    let dynamic_range = if parsed.dolby_vision {
+        "DV".to_owned()
+    } else if parsed.hdr {
+        "HDR".to_owned()
+    } else {
+        String::new()
+    };
+
+    let seeders_count = input
+        .seeders
+        .or_else(|| parse_seeders_from_text(&input.description))
+        .or_else(|| parse_seeders_from_text(&input.name));
+    let seeders_label = seeders_count
+        .map(format_seeders_compact)
+        .unwrap_or_default();
+
+    let size_bytes = input
+        .size_bytes
+        .or_else(|| parse_size_bytes_from_text(&input.description))
+        .or_else(|| parse_size_bytes_from_text(&input.name));
+    let size_label = size_bytes.map(format_size).unwrap_or_default();
+
+    let indexer = parse_indexer_from_text(&input.description)
+        .or_else(|| parse_indexer_from_text(&input.name))
+        .unwrap_or_default();
+
+    let upper = format!("{} {}", input.name, input.description).to_ascii_uppercase();
+    let language = if upper.contains("DUAL-AUDIO") || upper.contains("DUAL AUDIO") {
+        "Dual".to_owned()
+    } else if upper.contains("MULTI-AUDIO")
+        || upper.contains("MULTI AUDIO")
+        || upper.contains("MULTI-SUBS")
+    {
+        "Multi".to_owned()
+    } else if let Some(first_lang) = parsed.languages.first() {
+        first_lang.clone()
+    } else {
+        String::new()
+    };
+
+    StreamDisplayMeta {
+        title,
+        badge_provider: clean_badge_provider(&input.name, provider_name),
+        quality_label,
+        quality_bucket,
+        quality_tier,
+        dynamic_range,
+        source: parsed.source.clone().unwrap_or_default(),
+        codec: parsed.codec.clone().unwrap_or_default(),
+        audio: parsed
+            .audio
+            .as_deref()
+            .map(compact_audio_label)
+            .unwrap_or_default(),
+        language,
+        seeders_count,
+        seeders_label,
+        size_label,
+        indexer,
+        cached: matches!(input.debrid, Some(DebridAvailability::Cached)),
     }
 }
 
@@ -688,5 +969,55 @@ mod tests {
         assert!(formatted.contains("👤 12"));
         assert!(formatted.contains("💾 1.24 GB"));
         assert_eq!(formatted.lines().count(), 2);
+    }
+
+    #[test]
+    fn builds_clean_display_meta_for_torrentio_and_cin_streams() {
+        let torrentio_input = RankInput {
+            id: "1".to_owned(),
+            name: "Torrentio\n4k HDR".to_owned(),
+            description:
+                "Dexter.S02.2160p.BluRay.x265.10bit.HDR.Atmos-RARBG\n👤 385 💾 4.78 GB ≡ 1337x"
+                    .to_owned(),
+            addon: "https://torrentio.strem.fun".to_owned(),
+            original_index: 0,
+            size_bytes: None,
+            seeders: None,
+            debrid: Some(DebridAvailability::Cached),
+        };
+        let parsed = parse_stream(&torrentio_input);
+        let meta = format_stream_display_meta(&torrentio_input, &parsed, "Torrentio");
+        assert_eq!(meta.badge_provider, "Torrentio");
+        assert_eq!(meta.quality_label, "4K");
+        assert_eq!(meta.quality_bucket, "4K");
+        assert_eq!(meta.quality_tier, 4);
+        assert_eq!(meta.dynamic_range, "HDR");
+        assert_eq!(meta.source, "BluRay");
+        assert_eq!(meta.codec, "HEVC");
+        assert_eq!(meta.audio, "Atmos");
+        assert_eq!(meta.seeders_label, "385");
+        assert_eq!(meta.size_label, "4.78 GB");
+        assert_eq!(meta.indexer, "1337x");
+        assert!(meta.cached);
+        assert!(!meta.title.contains("👤"));
+        assert!(meta.title.contains("Dexter S02 2160p"));
+
+        let cin_input = RankInput {
+            id: "2".to_owned(),
+            name: "CIN 📺 1080p".to_owned(),
+            description: "🧲 Torrent\n💾 442 MB • 🌱 12".to_owned(),
+            addon: "https://cin.example".to_owned(),
+            original_index: 1,
+            size_bytes: None,
+            seeders: None,
+            debrid: None,
+        };
+        let cin_parsed = parse_stream(&cin_input);
+        let cin_meta = format_stream_display_meta(&cin_input, &cin_parsed, "CIN");
+        assert_eq!(cin_meta.badge_provider, "CIN");
+        assert_eq!(cin_meta.quality_label, "1080p");
+        assert_eq!(cin_meta.seeders_count, Some(12));
+        assert_eq!(cin_meta.seeders_label, "12");
+        assert_eq!(cin_meta.size_label, "442.0 MB");
     }
 }

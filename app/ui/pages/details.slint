@@ -23,6 +23,21 @@ export struct StreamLink {
     score-reasons: [string],
     score-summary: string,
     filtered: bool,
+    title: string,
+    badge-provider: string,
+    quality-label: string,
+    quality-bucket: string,
+    quality-tier: int,
+    dynamic-range: string,
+    source-tag: string,
+    codec-tag: string,
+    audio-tag: string,
+    language-tag: string,
+    seeders-count: int,
+    seeders-label: string,
+    size-label: string,
+    indexer-label: string,
+    cached: bool,
 }
 
 export struct EpisodeItem {
@@ -127,9 +142,10 @@ export component DetailsPage inherits Rectangle {
     callback close;
 
     in property <length> unit: Theme.root-font-size;
-    property <length> drawer-width: 30 * root.unit;
+    property <length> drawer-width: 33.5 * root.unit;
     in-out property <bool> stream-filter-open: false;
     in-out property <bool> ranking-filter-open: false;
+    private property <string> active-quality-filter: "All";
     private property <int> first-season: root.available-seasons.length > 0
         ? root.available-seasons[0] : root.active-season;
     private property <int> last-season: root.available-seasons.length > 0
@@ -283,19 +299,25 @@ export component DetailsPage inherits Rectangle {
         height: parent.height - 6 * root.unit;
         border-top-left-radius: Theme.border-radius;
         border-bottom-left-radius: Theme.border-radius;
-        background: Theme.drawer-background;
+        background: Theme.modal-color.with-alpha(0.76);
         clip: true;
 
-        // Base inset is the web's 1rem, shared by `.videos-container`,
-        // `.streams-container` and `.select-choices-wrapper`. Sections the web
-        // insets further (notifications, search bar, seasons bar) add their own
-        // padding on top of this.
+        // Subtle glass edge separator between hero artwork and drawer panel.
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 1px;
+            height: parent.height;
+            background: Theme.surface-light.with-alpha(0.08);
+            z: 2;
+        }
+
         VerticalLayout {
-            padding-top: 1.5 * root.unit;
+            padding-top: 1.15 * root.unit;
             padding-left: root.unit;
             padding-right: root.unit;
             padding-bottom: 0.75 * root.unit;
-            spacing: 0.75 * root.unit;
+            spacing: 0.62 * root.unit;
 
             if (!root.is-series || root.in-stream-view) : HorizontalLayout {
                 height: 2.75 * root.unit;
@@ -338,14 +360,88 @@ export component DetailsPage inherits Rectangle {
                 }
             }
 
+            if ((!root.is-series || root.in-stream-view) && root.streams.length > 0) : HorizontalLayout {
+                height: 2.1 * root.unit;
+                spacing: 0.4 * root.unit;
+                alignment: start;
+
+                for quality in ["All", "4K", "1080p", "720p", "SD"] : Rectangle {
+                    private property <bool> is-selected: root.active-quality-filter == quality;
+                    width: q-label.preferred-width + 1.25 * root.unit;
+                    height: 1.85 * root.unit;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: self.height / 2;
+                    background: self.is-selected
+                        ? (quality == "4K"
+                            ? #f5b942.with-alpha(0.24)
+                            : quality == "720p"
+                                ? #38bdf8.with-alpha(0.22)
+                                : Theme.accent.with-alpha(0.28))
+                        : q-area.has-hover
+                            ? Theme.surface-light.with-alpha(0.09)
+                            : Theme.surface-light.with-alpha(0.045);
+                    border-width: 1px;
+                    border-color: self.is-selected
+                        ? (quality == "4K"
+                            ? #f5b942.with-alpha(0.6)
+                            : quality == "720p"
+                                ? #38bdf8.with-alpha(0.55)
+                                : Theme.accent.with-alpha(0.65))
+                        : Theme.surface-light.with-alpha(0.08);
+
+                    animate background { duration: Theme.motion-fast; }
+                    animate border-color { duration: Theme.motion-fast; }
+
+                    q-label := Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: quality;
+                        color: parent.is-selected
+                            ? (quality == "4K" ? #fde68a : quality == "720p" ? #bae6fd : Theme.surface-light)
+                            : Theme.text-secondary;
+                        font-size: 0.72 * root.unit;
+                        font-weight: parent.is-selected ? 700 : 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    q-area := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.active-quality-filter = quality; }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: transparent;
+                }
+
+                Rectangle {
+                    width: count-label.preferred-width + 0.9 * root.unit;
+                    height: 1.5 * root.unit;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: self.height / 2;
+                    background: Theme.surface-light.with-alpha(0.06);
+
+                    count-label := Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.streams.length;
+                        color: Theme.text-muted;
+                        font-size: 0.68 * root.unit;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
             if ((!root.is-series || root.in-stream-view) && root.streams.length > 0) : Rectangle {
-                height: 2.25 * root.unit;
+                height: 2.05 * root.unit;
                 background: transparent;
 
-                // Toggle rows sit at the web's 1.5rem inset: 1rem from the
-                // container plus 0.5rem here.
                 ToggleSwitch {
-                    x: 0.5 * root.unit;
+                    x: 0.15 * root.unit;
                     y: (parent.height - self.height) / 2;
                     unit: root.unit;
                     checked <=> root.show-filtered;
@@ -353,15 +449,20 @@ export component DetailsPage inherits Rectangle {
                 }
 
                 Text {
-                    x: 4.7 * root.unit;
-                    width: parent.width - self.x - 0.5 * root.unit;
+                    x: 4.35 * root.unit;
+                    width: parent.width - self.x - 0.25 * root.unit;
                     height: parent.height;
                     text: @tr("STREAM_SHOW_FILTERED" => "Show suspicious or filtered sources");
                     color: Theme.text-secondary;
-                    font-size: 0.9 * root.unit;
+                    font-size: 0.82 * root.unit;
                     vertical-alignment: center;
                     overflow: elide;
                 }
+            }
+
+            if ((!root.is-series || root.in-stream-view) && root.streams.length > 0) : Rectangle {
+                height: 1px;
+                background: Theme.surface-light.with-alpha(0.07);
             }
 
             if (root.is-series && !root.in-stream-view && root.is-in-library) : Rectangle {
@@ -579,22 +680,40 @@ export component DetailsPage inherits Rectangle {
                     private property <bool> matches-provider:
                         root.active-stream-provider == "All"
                             || stream.provider == root.active-stream-provider;
+                    private property <bool> matches-quality:
+                        root.active-quality-filter == "All"
+                            || stream.quality-bucket == root.active-quality-filter;
+                    private property <bool> matches-filters:
+                        self.matches-provider && self.matches-quality;
                     width: parent.width;
-                    // The additional 0.1rem preserves the web row gap while
-                    // allowing ListView to virtualize off-screen streams.
-                    height: self.matches-provider ? 5.8 * root.unit : 0px;
+                    // 6.45rem card + 0.55rem clean vertical gap while keeping ListView virtualized.
+                    height: self.matches-filters ? 7.0 * root.unit : 0px;
                     clip: true;
                     background: transparent;
 
                     StreamRow {
-                        visible: stream-delegate.matches-provider;
+                        visible: stream-delegate.matches-filters;
                         x: 0px;
                         y: 0px;
-                        width: parent.width;
-                        height: 5.6 * root.unit;
+                        width: parent.width - 0.35 * root.unit;
+                        height: 6.45 * root.unit;
                         unit: root.unit;
                         name: stream.name;
                         description: stream.description;
+                        title: stream.title;
+                        badge-provider: stream.badge-provider;
+                        quality-label: stream.quality-label;
+                        quality-tier: stream.quality-tier;
+                        dynamic-range: stream.dynamic-range;
+                        source-tag: stream.source-tag;
+                        codec-tag: stream.codec-tag;
+                        audio-tag: stream.audio-tag;
+                        language-tag: stream.language-tag;
+                        seeders-count: stream.seeders-count;
+                        seeders-label: stream.seeders-label;
+                        size-label: stream.size-label;
+                        indexer-label: stream.indexer-label;
+                        cached: stream.cached;
                         score-label: root.ranking-mode == "Original" ? "" : (stream.score >= 0 ? "+" + stream.score : "" + stream.score);
                         score-details: stream.score-summary;
                         filtered: stream.filtered;

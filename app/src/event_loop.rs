@@ -43,6 +43,7 @@ pub(crate) fn project_stream_selection_views(
         .into_iter()
         .map(|link| {
             let score_summary = link.score_reasons.join(", ");
+            let display = link.display;
             StreamLink {
                 id: link.id.into(),
                 name: link.name.into(),
@@ -65,6 +66,24 @@ pub(crate) fn project_stream_selection_views(
                 )),
                 score_summary: score_summary.into(),
                 filtered: link.filtered,
+                title: display.title.into(),
+                badge_provider: display.badge_provider.into(),
+                quality_label: display.quality_label.into(),
+                quality_bucket: display.quality_bucket.into(),
+                quality_tier: display.quality_tier as i32,
+                dynamic_range: display.dynamic_range.into(),
+                source_tag: display.source.into(),
+                codec_tag: display.codec.into(),
+                audio_tag: display.audio.into(),
+                language_tag: display.language.into(),
+                seeders_count: display
+                    .seeders_count
+                    .map(|value| value.min(i32::MAX as u32) as i32)
+                    .unwrap_or(-1),
+                seeders_label: display.seeders_label.into(),
+                size_label: display.size_label.into(),
+                indexer_label: display.indexer.into(),
+                cached: display.cached,
             }
         })
         .collect();
