@@ -121,21 +121,38 @@ jobs:
         shell: pwsh
         run: |
           $roots = @(
+            'C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\Llvm\x64\bin',
             'C:\Program Files\LLVM\bin',
             'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin',
             'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin'
           )
           function Find-LibClang {
+            param([int] $MinMajor = 22)
             foreach ($root in $roots) {
-              if (Test-Path (Join-Path $root 'libclang.dll')) { return $root }
+              if (-not (Test-Path (Join-Path $root 'libclang.dll'))) { continue }
+              $clang = Join-Path $root 'clang.exe'
+              if (Test-Path $clang) {
+                $verLine = & $clang --version | Select-Object -First 1
+                if ($verLine -match 'version (\d+)\.') {
+                  $major = [int]$Matches[1]
+                  Write-Output "Found $root ($verLine)"
+                  if ($major -ge $MinMajor) { return $root }
+                }
+              }
             }
             return $null
           }
-          $llvmBin = Find-LibClang
+          $llvmBin = Find-LibClang -MinMajor 22
           if (-not $llvmBin) {
-            Write-Output 'libclang.dll not present on the image; installing LLVM'
-            choco install llvm --no-progress --yes
-            $llvmBin = Find-LibClang
+            Write-Output 'Clang 22+ libclang.dll not present on the image; upgrading/installing LLVM'
+            choco upgrade llvm --no-progress --yes
+            $llvmBin = Find-LibClang -MinMajor 22
+          }
+          if (-not $llvmBin) {
+            # Fall back to any available libclang if VS image matches it.
+            foreach ($root in $roots) {
+              if (Test-Path (Join-Path $root 'libclang.dll')) { $llvmBin = $root; break }
+            }
           }
           if (-not $llvmBin) {
             throw "libclang.dll not found after installing LLVM; searched: $($roots -join '; ')"
