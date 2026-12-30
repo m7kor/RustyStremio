@@ -152,6 +152,7 @@ fn project_subtitle_style_to_ui(ui: &MainWindow, style: &crate::subtitle_sync::S
     );
     ui.set_player_subtitle_back_opacity(clean.back_opacity);
     ui.set_player_subtitle_override_ass(clean.override_ass);
+    ui.set_player_subtitle_show_style_panel(clean.show_style_panel);
 }
 
 fn select_subtitle_sync_pair(
@@ -2466,16 +2467,37 @@ impl NativePlaybackBridge {
             }
         });
 
+        ui.on_settings_change_subtitle_style_panel({
+            let session = self.session.clone();
+            let weak = ui.as_weak();
+            move |enabled| {
+                let style = {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_style.show_style_panel = enabled;
+                    guard.subtitle_style.sanitized()
+                };
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_player_subtitle_show_style_panel(enabled);
+                }
+                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+            }
+        });
+
         ui.on_player_reset_subtitle_style({
             let controller = self.controller.clone();
             let session = self.session.clone();
             let weak = ui.as_weak();
             move || {
-                let style = crate::subtitle_sync::SubtitleStyle::default();
-                {
+                let style = {
                     let mut guard = lock_session(&session);
-                    guard.subtitle_style = style.clone();
-                }
+                    let show_style_panel = guard.subtitle_style.show_style_panel;
+                    let reset = crate::subtitle_sync::SubtitleStyle {
+                        show_style_panel,
+                        ..Default::default()
+                    };
+                    guard.subtitle_style = reset.clone();
+                    reset
+                };
                 apply_subtitle_style_to_mpv(&controller, &style);
                 if let Some(ui) = weak.upgrade() {
                     project_subtitle_style_to_ui(&ui, &style);

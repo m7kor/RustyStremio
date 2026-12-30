@@ -14,6 +14,7 @@ use futures::StreamExt;
 use sha2::Digest;
 
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 struct ReleaseAsset {
     name: String,
     download_url: String,
@@ -27,6 +28,7 @@ struct Release {
     #[allow(dead_code)]
     date: String,
     body: Option<String>,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     assets: Vec<ReleaseAsset>,
 }
 
@@ -61,6 +63,7 @@ const REPOSITORY_NAME: &str = "stremio-native-enhanced";
 /// Optional build-time Ed25519 public key (64 hex chars) used to verify
 /// `SHA256SUMS.txt.sig` detached signatures over `SHA256SUMS.txt`.
 /// When set in release builds, missing or invalid signatures abort updates.
+#[cfg(target_os = "windows")]
 const UPDATE_SIGNING_PUBLIC_KEY: Option<&str> = option_env!("STREMIO_UPDATE_PUBLIC_KEY");
 #[cfg(any(target_os = "windows", test))]
 const MAX_SIG_BYTES: u64 = 1024;

@@ -40,6 +40,7 @@ pub struct SubtitleStyle {
     pub back_color: String,
     pub back_opacity: f32,
     pub override_ass: bool,
+    pub show_style_panel: bool,
 }
 
 impl Default for SubtitleStyle {
@@ -53,6 +54,7 @@ impl Default for SubtitleStyle {
             back_color: "#000000".to_owned(),
             back_opacity: 0.0,
             override_ass: false,
+            show_style_panel: false,
         }
     }
 }
@@ -84,6 +86,7 @@ impl SubtitleStyle {
             back_color: sanitize_hex(&self.back_color, "#000000"),
             back_opacity: self.back_opacity.clamp(0.0, 100.0),
             override_ass: self.override_ass,
+            show_style_panel: self.show_style_panel,
         }
     }
 

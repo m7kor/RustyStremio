@@ -492,6 +492,7 @@ export component PlayerPage inherits Rectangle {
     in-out property <int> subtitle-back-color-idx: 0;
     in-out property <float> subtitle-back-opacity: 0.0;
     in-out property <bool> subtitle-override-ass: false;
+    in-out property <bool> show-subtitle-style-panel: false;
     in-out property <bool> subtitle-auto-sync: false;
     in-out property <bool> subtitle-sync-recheck: true;
     in property <string> subtitle-sync-status: "Auto-sync off";
@@ -1388,60 +1389,74 @@ export component PlayerPage inherits Rectangle {
     }
 
     if (show-skip-button) : Rectangle {
-        x: parent.width - self.width - 48px;
-        y: parent.height - self.height - (controls-visible ? 230px : 120px);
-        width: max(170px, skip-content.preferred-width + 32px);
-        height: 48px;
-        background: touch-area.has-hover ? Theme.card-background.with-alpha(0.95) : Theme.modal-background.with-alpha(0.85);
+        x: parent.width - self.width - 28px;
+        y: parent.height - self.height - (controls-visible ? 172px : 32px);
+        width: skip-content.preferred-width + 26px;
+        height: 36px;
+        background: skip-touch.has-hover
+            ? Theme.card-background.with-alpha(0.92)
+            : Theme.modal-background.with-alpha(0.62);
         border-radius: self.height / 2;
         border-width: 1px;
-        border-color: Theme.divider;
+        border-color: skip-touch.has-hover
+            ? Theme.accent.with-alpha(0.65)
+            : Theme.surface-light.with-alpha(0.16);
+        opacity: skip-touch.has-hover ? 1.0 : 0.8;
         z: 160;
 
         animate y { duration: Theme.motion-panel; easing: ease-out; }
         animate background { duration: Theme.motion-fast; }
+        animate border-color { duration: Theme.motion-fast; }
+        animate opacity { duration: Theme.motion-fast; }
 
-        touch-area := TouchArea {
+        skip-touch := TouchArea {
+            mouse-cursor: pointer;
             clicked => { root.skip-segment(); }
         }
 
         skip-content := HorizontalLayout {
+            height: parent.height;
             alignment: center;
             spacing: 8px;
-            padding-left: 16px;
-            padding-right: 16px;
-
-            Image {
-                source: @image-url("../assets/images/icons/chevron-forward.svg");
-                width: 18px;
-                height: 18px;
-                colorize: Theme.text-primary;
-            }
+            padding-left: 14px;
+            padding-right: 12px;
 
             Text {
                 text: root.skip-button-label;
-                color: Theme.text-primary;
-                font-size: 14px;
+                color: Theme.surface-light;
+                font-size: 13px;
                 font-weight: 600;
                 vertical-alignment: center;
             }
 
             if (root.skip-button-hotkey != "") : Rectangle {
-                height: 22px;
-                width: max(28px, skip-hotkey-text.preferred-width + 12px);
-                border-radius: 6px;
-                background: Theme.overlay-color;
+                y: (parent.height - self.height) / 2;
+                height: 20px;
+                width: max(28px, skip-hotkey-text.preferred-width + 10px);
+                border-radius: 5px;
+                background: Theme.surface-light.with-alpha(0.1);
                 border-width: 1px;
-                border-color: Theme.divider;
+                border-color: Theme.surface-light.with-alpha(0.16);
 
                 skip-hotkey-text := Text {
+                    width: parent.width;
+                    height: parent.height;
                     text: root.skip-button-hotkey;
                     color: Theme.text-secondary;
-                    font-size: 11px;
-                    font-weight: 600;
+                    font-size: 10px;
+                    font-weight: 700;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
+            }
+
+            Image {
+                y: (parent.height - self.height) / 2;
+                source: @image-url("../assets/images/icons/chevron-forward.svg");
+                width: 14px;
+                height: 14px;
+                colorize: skip-touch.has-hover ? Theme.accent-hover : Theme.text-secondary;
+                image-fit: contain;
             }
         }
     }
@@ -2355,12 +2370,15 @@ export component PlayerPage inherits Rectangle {
     if (controls-visible && show-subtitles-menu) : subtitles-menu := PopupMenuSurface {
         x: parent.width - subtitles-menu.width - 28px;
         y: parent.height - subtitles-menu.height - 108px;
-        width: min(864px, parent.width - 72px);
-        height: min(352px, parent.height - 196px);
-        background: Theme.card-background;
+        width: root.show-subtitle-style-panel
+            ? min(896px, parent.width - 56px)
+            : min(620px, parent.width - 56px);
+        height: min(358px, parent.height - 196px);
+        background: Theme.card-background.with-alpha(0.96);
         border-radius: Theme.border-radius;
         border-width: 1px;
-        border-color: Theme.divider;
+        border-color: Theme.surface-light.with-alpha(0.1);
+        clip: true;
         z: 180;
 
         HorizontalLayout {
@@ -2508,7 +2526,8 @@ export component PlayerPage inherits Rectangle {
 
             // Column 3: Timing, Size, Position + Auto-Sync.
             VerticalLayout {
-                width: 218px;
+                width: root.show-subtitle-style-panel ? 222px : 232px;
+                horizontal-stretch: root.show-subtitle-style-panel ? 0 : 1;
                 spacing: 0px;
 
                 HorizontalLayout {
@@ -2626,10 +2645,10 @@ export component PlayerPage inherits Rectangle {
                 }
             }
 
-            Rectangle { width: 1px; background: Theme.overlay-color; }
+            if (root.show-subtitle-style-panel) : Rectangle { width: 1px; background: Theme.overlay-color; }
 
-            // Column 4: Live Subtitle Style (no fake preview card — applies directly on video).
-            VerticalLayout {
+            // Column 4: Optional Live Subtitle Style (enabled from Settings).
+            if (root.show-subtitle-style-panel) : VerticalLayout {
                 horizontal-stretch: 1;
                 spacing: 0px;
 
@@ -2646,11 +2665,13 @@ export component PlayerPage inherits Rectangle {
                         vertical-alignment: center;
                     }
                     ButtonSurface {
-                        width: 58px;
+                        width: 60px;
                         height: 24px;
                         y: (parent.height - self.height) / 2;
                         border-radius: 12px;
-                        background: self.has-hover ? Theme.overlay-pressed : Theme.overlay;
+                        background: self.has-hover ? Theme.overlay-pressed : Theme.surface-light.with-alpha(0.08);
+                        border-width: 1px;
+                        border-color: Theme.surface-light.with-alpha(0.1);
                         clicked => { root.reset-subtitle-style(); }
                         Text {
                             text: @tr("Reset");

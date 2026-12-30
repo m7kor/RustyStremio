@@ -704,6 +704,7 @@ export component MainWindow inherits Window {
     in-out property <int> player-subtitle-back-color-idx: 0;
     in-out property <float> player-subtitle-back-opacity: 0.0;
     in-out property <bool> player-subtitle-override-ass: false;
+    in-out property <bool> player-subtitle-show-style-panel: false;
     in-out property <bool> player-subtitle-auto-sync: false;
     in-out property <bool> player-subtitle-sync-recheck: true;
     in-out property <string> player-subtitle-sync-status: "Auto-sync off";
@@ -915,6 +916,7 @@ export component MainWindow inherits Window {
     callback settings-change-omniphony-bool(string, bool);
     callback settings-recenter-omniphony-head();
     callback settings-change-ass-subtitles-styling(bool);
+    callback settings-change-subtitle-style-panel(bool);
     callback settings-change-subtitles-text-color(color);
     callback settings-change-subtitles-background-color(color);
     callback settings-change-subtitles-outline-color(color);
@@ -2154,6 +2156,8 @@ export component MainWindow inherits Window {
                         change-omniphony-bool(key, val) => { settings-change-omniphony-bool(key, val); }
                         recenter-omniphony-head => { settings-recenter-omniphony-head(); }
                         change-ass-subtitles-styling(val) => { settings-change-ass-subtitles-styling(val); }
+                        show-subtitle-style-panel: player-subtitle-show-style-panel;
+                        change-subtitle-style-panel(val) => { settings-change-subtitle-style-panel(val); }
                         change-subtitles-text-color(val) => { settings-change-subtitles-text-color(val); }
                         change-subtitles-background-color(val) => { settings-change-subtitles-background-color(val); }
                         change-subtitles-outline-color(val) => { settings-change-subtitles-outline-color(val); }
@@ -2561,6 +2565,7 @@ export component MainWindow inherits Window {
             subtitle-back-color-idx: player-subtitle-back-color-idx;
             subtitle-back-opacity: player-subtitle-back-opacity;
             subtitle-override-ass: player-subtitle-override-ass;
+            show-subtitle-style-panel: player-subtitle-show-style-panel;
             subtitle-auto-sync: player-subtitle-auto-sync;
             subtitle-sync-recheck: player-subtitle-sync-recheck;
             subtitle-sync-status: player-subtitle-sync-status;
