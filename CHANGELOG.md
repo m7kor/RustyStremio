@@ -2,7 +2,20 @@
 
 This file records notable changes to Stremio Native relative to the initial source snapshot.
 
-## Unreleased
+## 1.1.0 - 2026-12-30
+
+### Security, auto-update signing, and dependency upgrades
+
+- Added mandatory Ed25519 manifest signature verification (`SHA256SUMS.txt.sig`) for auto-updates when `STREMIO_UPDATE_PUBLIC_KEY` is configured at build time, with automated release signing in GitHub Actions.
+- Hardened embedded `stream-server` security (CSRF/Origin/Host checks, sensitive path protection, atomic owner-only settings writes, `btProxyPassword` OS keyring migration with safe fallback, `panic = "unwind"`, and removal of `unsafe set_var("PATH")`).
+- Hardened client downloads, backups (`zeroize`), Lua plugin sandbox, image cache SSRF guard, external player URL checks, and ZIP archive extraction (`enclosed_name()`, symlink rejection, and size limits).
+- Removed `self_update`, replaced `sevenz-rust` with `sevenz-rust2`, upgraded `zip` 9.10.1, `quick-xml` 0.43.0, `tao` 0.37.3, `librqbit` 9.1.0, `zbus` 5.19.2, `zvariant` 5.15.2, `zstd` 0.14.6, `tiny_http` 0.12.2, and `ab_glyph` 0.2.33, achieving a green `Security Audit` (`cargo-audit` + `cargo-deny`).
+- Updated pinned Windows MPV runtime in `mpv.lock.json` to `20261210` (API `2.7`, compatible with `2.5+`) and fixed Cargo profile directory detection in `playback-mpv/build.rs`.
+
+### Streams sidebar and player UX
+
+- Redesigned the details streams sidebar with structured, emoji-free `StreamDisplayMeta` cards (`clip: true`, quality-colored accent bars, aligned fixed provider/quality tiles, spec chips, SVG metadata bar, fixed top-right score badge, smooth hover play overlay, quick quality filter chips `All` / `4K` / `1080p` / `720p` / `SD`, and wider `33.5 * unit` layout).
+- Added double right-click on the player video surface to toggle fullscreen without flickering the single right-click context menu.
 
 ### Subtitles and drag-and-drop
 

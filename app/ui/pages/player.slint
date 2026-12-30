@@ -910,12 +910,24 @@ export component PlayerPage inherits Rectangle {
         }
     }
 
+    // Distinguishes double right-click (toggle fullscreen) from a single
+    // right-click (open the player context menu) without flickering the menu.
+    right-click-timer := Timer {
+        interval: 320ms;
+        running: false;
+        triggered => {
+            self.stop();
+            root.show-context-menu = true;
+        }
+    }
+
     // Interactive Screen Area (to toggle controls visibility)
     screen-touch := TouchArea {
         width: 100%;
         height: 100%;
         mouse-cursor: controls-visible ? default : none;
         clicked => {
+            right-click-timer.stop();
             if (show-context-menu) {
                 show-context-menu = false;
                 controls-visible = true;
@@ -948,9 +960,19 @@ export component PlayerPage inherits Rectangle {
                 root.activity();
             }
             if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
-                root.context-menu-x = self.absolute-position.x + self.mouse-x;
-                root.context-menu-y = self.absolute-position.y + self.mouse-y;
-                root.show-context-menu = true;
+                if (right-click-timer.running) {
+                    right-click-timer.stop();
+                    root.show-context-menu = false;
+                    root.toggle-fullscreen();
+                    controls-visible = true;
+                    root.activity();
+                } else if (root.show-context-menu) {
+                    root.show-context-menu = false;
+                } else {
+                    root.context-menu-x = self.absolute-position.x + self.mouse-x;
+                    root.context-menu-y = self.absolute-position.y + self.mouse-y;
+                    right-click-timer.restart();
+                }
             }
         }
     }

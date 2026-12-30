@@ -27,34 +27,44 @@ jobs:
       - name: Provide libclang for autocxx bindings
         shell: pwsh
         run: |
-          # async-sevenz and async-rar run autocxx-bindgen, which needs
-          # libclang. The Linux job gets it from libclang-dev; on Windows it is
-          # only there when the runner image happens to ship LLVM, and the
-          # Blacksmith image does not. Prefer a copy already on the image (VS
-          # Build Tools bundles one), install LLVM only as a fallback, and pin
-          # LIBCLANG_PATH so clang-sys does not have to guess.
           $roots = @(
+            'C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\Llvm\x64\bin',
             'C:\Program Files\LLVM\bin',
             'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin',
             'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin'
           )
           function Find-LibClang {
+            param([int] $MinMajor = 22)
             foreach ($root in $roots) {
-              if (Test-Path (Join-Path $root 'libclang.dll')) { return $root }
+              if (-not (Test-Path (Join-Path $root 'libclang.dll'))) { continue }
+              $clang = Join-Path $root 'clang.exe'
+              if (Test-Path $clang) {
+                $verLine = & $clang --version | Select-Object -First 1
+                if ($verLine -match 'version (\d+)\.') {
+                  $major = [int]$Matches[1]
+                  Write-Host "Found $root ($verLine)"
+                  if ($major -ge $MinMajor) { return $root }
+                }
+              }
             }
             return $null
           }
 
-          $llvmBin = Find-LibClang
+          $llvmBin = Find-LibClang -MinMajor 22
           if (-not $llvmBin) {
-            Write-Output 'libclang.dll not present on the image; installing LLVM'
-            choco install llvm --no-progress --yes
-            $llvmBin = Find-LibClang
+            Write-Host 'Clang 22+ libclang.dll not present on the image; upgrading/installing LLVM'
+            choco upgrade llvm --no-progress --yes
+            $llvmBin = Find-LibClang -MinMajor 22
+          }
+          if (-not $llvmBin) {
+            foreach ($root in $roots) {
+              if (Test-Path (Join-Path $root 'libclang.dll')) { $llvmBin = $root; break }
+            }
           }
           if (-not $llvmBin) {
             throw "libclang.dll not found after installing LLVM; searched: $($roots -join '; ')"
           }
-          Write-Output "Using libclang from $llvmBin"
+          Write-Host "Using libclang from $llvmBin"
           "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Export GitHub Actions cache environment for vcpkg
         uses: actions/github-script@v9
@@ -136,6 +146,7 @@ jobs:
           VCPKG_INSTALLED_DIR: ${{ github.workspace }}/vcpkg_installed
           VCPKGRS_TRIPLET: x64-windows-v3-static-md-release
           PKG_CONFIG_PATH: ${{ github.workspace }}/vcpkg_installed/x64-windows-v3-static-md-release/lib/pkgconfig
+          STREMIO_UPDATE_PUBLIC_KEY: ${{ vars.STREMIO_UPDATE_PUBLIC_KEY }}
       - name: Stage app-local MSVC runtime
         shell: pwsh
         run: ./scripts/stage_windows_msvc_runtime.ps1 -BuildRoot ./target/release
@@ -251,6 +262,8 @@ jobs:
           key: Linux-vcpkg-x64-linux-v3-static-release-v1-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
       - name: Build release
         run: cargo build --locked --release --package stremio-native
+        env:
+          STREMIO_UPDATE_PUBLIC_KEY: ${{ vars.STREMIO_UPDATE_PUBLIC_KEY }}
       - name: Install cargo-deb
         uses: taiki-e/install-action@v2.85.4
         with:
@@ -295,7 +308,7 @@ jobs:
           pkgrel=1
           pkgdesc="High-performance native Stremio client built with Rust and Slint"
           arch=('x86_64')
-          url="https://github.com/stremio-native/stremio-native"
+          url="https://github.com/m7kor/stremio-native-enhanced"
           license=('GPL-3.0')
           depends=('openssl' 'mpv' 'gtk3' 'libayatana-appindicator' 'fontconfig' 'freetype2' 'libxkbcommon' 'libxcursor' 'libx11' 'wayland')
           options=('!strip' '!debug')
@@ -443,6 +456,34 @@ jobs:
 
           (cd release && sha256sum * > SHA256SUMS.txt)
           find release -maxdepth 1 -type f -printf '%f\n' | sort
+      - name: Sign SHA256SUMS.txt with Ed25519
+        shell: bash
+        env:
+          STREMIO_UPDATE_PRIVATE_KEY: ${{ secrets.STREMIO_UPDATE_PRIVATE_KEY }}
+          STREMIO_UPDATE_PUBLIC_KEY: ${{ vars.STREMIO_UPDATE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${STREMIO_UPDATE_PRIVATE_KEY:-}" || -z "${STREMIO_UPDATE_PUBLIC_KEY:-}" ]]; then
+            echo "ERROR: STREMIO_UPDATE_PRIVATE_KEY secret and STREMIO_UPDATE_PUBLIC_KEY variable are required for signed releases" >&2
+            exit 1
+          fi
+          priv_der="$(mktemp)"
+          pub_der="$(mktemp)"
+          sig_bin="$(mktemp)"
+          trap 'rm -f "$priv_der" "$pub_der" "$sig_bin"' EXIT
+          python3 -c '
+          import os, pathlib, sys
+          seed = bytes.fromhex(os.environ["STREMIO_UPDATE_PRIVATE_KEY"].strip())
+          pub = bytes.fromhex(os.environ["STREMIO_UPDATE_PUBLIC_KEY"].strip())
+          if len(seed) != 32 or len(pub) != 32:
+              sys.exit("Ed25519 keys must be 32 bytes (64 hex chars)")
+          pathlib.Path(sys.argv[1]).write_bytes(bytes.fromhex("302e020100300506032b657004220420") + seed)
+          pathlib.Path(sys.argv[2]).write_bytes(bytes.fromhex("302a300506032b6570032100") + pub)
+          ' "$priv_der" "$pub_der"
+          openssl pkeyutl -sign -inkey "$priv_der" -keyform DER -rawin -in release/SHA256SUMS.txt -out "$sig_bin"
+          openssl pkeyutl -verify -pubin -inkey "$pub_der" -keyform DER -rawin -in release/SHA256SUMS.txt -sigfile "$sig_bin"
+          python3 -c 'import pathlib, sys; pathlib.Path(sys.argv[2]).write_text(pathlib.Path(sys.argv[1]).read_bytes().hex() + "\n", encoding="ascii")' "$sig_bin" release/SHA256SUMS.txt.sig
+          echo "Signed and verified release/SHA256SUMS.txt.sig"
       - name: Prepare release notes
         shell: bash
         run: |

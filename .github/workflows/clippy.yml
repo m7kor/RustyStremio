@@ -135,7 +135,7 @@ jobs:
                 $verLine = & $clang --version | Select-Object -First 1
                 if ($verLine -match 'version (\d+)\.') {
                   $major = [int]$Matches[1]
-                  Write-Output "Found $root ($verLine)"
+                  Write-Host "Found $root ($verLine)"
                   if ($major -ge $MinMajor) { return $root }
                 }
               }
