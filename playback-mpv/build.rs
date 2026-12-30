@@ -154,9 +154,9 @@ fn validate_windows_lock(lock: &MpvLock) -> Result<(), io::Error> {
             lock.linkage
         )));
     }
-    if (lock.client_api.major, lock.client_api.minor) != (CLIENT_API_MAJOR, CLIENT_API_MINOR) {
+    if lock.client_api.major != CLIENT_API_MAJOR || lock.client_api.minor < CLIENT_API_MINOR {
         return Err(io::Error::other(format!(
-            "MPV client API pin mismatch: build expects {CLIENT_API_MAJOR}.{CLIENT_API_MINOR}, lock contains {}.{}",
+            "MPV client API pin mismatch: build requires {CLIENT_API_MAJOR}.{CLIENT_API_MINOR}+, lock contains {}.{}",
             lock.client_api.major, lock.client_api.minor
         )));
     }
@@ -470,9 +470,15 @@ fn cargo_profile_dir() -> Result<PathBuf, io::Error> {
     let out_dir = PathBuf::from(
         env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("Cargo did not provide OUT_DIR"))?,
     );
+    // Cargo's build-script layout differs between versions (`build/pkg-hash/out`
+    // and `build/pkg/hash/out`), and custom profiles (e.g. `debugging` or
+    // `release-fast`) report `PROFILE` as `debug`/`release` rather than the
+    // target directory name. Walk up to the innermost `build` directory and
+    // return its parent.
     out_dir
-        .parent()
-        .and_then(Path::parent)
+        .ancestors()
+        .skip(1)
+        .find(|ancestor| ancestor.file_name().and_then(|name| name.to_str()) == Some("build"))
         .and_then(Path::parent)
         .map(Path::to_path_buf)
         .ok_or_else(|| {

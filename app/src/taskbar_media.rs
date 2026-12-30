@@ -201,10 +201,16 @@ mod windows_impl {
         if umsg == WM_NCDESTROY {
             unsafe {
                 let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID);
-                let mut state = Box::from_raw(refdata as *mut ThumbState);
-                destroy_icons(&mut state);
+                if refdata != 0 {
+                    let mut state = Box::from_raw(refdata as *mut ThumbState);
+                    destroy_icons(&mut state);
+                }
             }
             HWND_BITS.store(0, Ordering::Relaxed);
+            return unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) };
+        }
+
+        if refdata == 0 {
             return unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) };
         }
 

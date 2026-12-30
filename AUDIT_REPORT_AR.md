@@ -342,6 +342,11 @@ tracing::debug!("update_settings: received payload: {:?}", payload);
 - **H1/M6/M7:** `app/src/downloads.rs`: خطأ `DownloadError::Incomplete`، تحقق كامل من البايتات/`Content-Range`/`Content-Length` قبل الـ rename، فحص الاستئناف، تنظيف الاعتماد/`.part` عند الإلغاء/الفشل النهائي، قفل خريطة المهام النشطة، تعقيم أسماء Windows المحجوزة (`CON`, `NUL`, `COM1`...)، وحجز اسم الوجهة بـ `create_new` لتجنب TOCTOU، مع اختبارات وحدة.
 - **M9:** `backup.rs`: حد 128MiB لقاعدة البيانات، ملف مؤقت حصري مع تنظيف، وتصفير كلمة المرور/النص الصريح/المفاتيح عبر `zeroize`. `secure_settings.rs`: تصفير المفتاح القديم وذاكرة `Vec<u8>` المخبأة. أُضيف اعتماد `zeroize` للـ workspace والتطبيق.
 - **M10/M11/M12/M14/M15:** إزالة `expect`/`unwrap` من `paths.rs`، `localization.rs`، `diagnostics.rs`، `main.rs`، `community_addons.rs` (`default_client` يعيد `Option` عند الفشل)، و`updater.rs`. في `deep_link.rs` و`models/addons.rs`: رفض أي مخطط غير HTTP/HTTPS أو بلا host لروابط تفاصيل الإضافة. في `plugins.rs`: إزالة `debug`/`package`/`load`/`loadstring`/`loadfile`/`dofile`/`require`/`string.dump` من صندوق Lua. في `image_cache.rs`: حظر عناوين IP الخاصة/المحجوزة (IPv4/IPv6)، تصفية نتائج DNS، والتحقق من كل تحويل HTTPS/http، وبناء الترويسات بأمان. في `mpv_external_player.rs`: رفض الروابط التي تبدأ بـ `-` أو محارف تحكم أو بلا host وفحص مخطط الترجمة، مع اختبارات.
+- **M18/L2/بناء:**
+  - `playback-mpv/build.rs`: إصلاح `cargo_profile_dir()` ليبحث عن أقرب مجلد `build` للأعلى بدل افتراض عدد مستويات ثابت أو الاعتماد على قيمة `PROFILE` (توافقًا مع هيكل `build/pkg/hash/out` في Cargo 1.99 والـ profiles المخصصة مثل `debugging` و`release-fast`).
+  - `playback-mpv/src/actor.rs`: إضافة `WakeupCallbackGuard` يحتفظ بنسخة `Arc<ActorWake>` لضمان إلغاء تسجيل `wakeup_callback` في libmpv قبل تحرير `wake` حتى عند حدوث panic أو unwinding.
+  - `app/src/taskbar_media.rs`: إضافة فحص `refdata != 0` في `subclass_proc` قبل فك المؤشر في `WM_NCDESTROY` وبقية الرسائل.
+  - `app/src/local_library.rs`: تسجيل أخطاء `list_roots` و`manager.scan` و`repair_index` بدل تجاهلها بصمت. (اتضح أن `window_events.rs::read_wide_from_hglobal` يحرّر `GlobalUnlock` بالفعل، وأن `local_library.rs` يعطل `follow_links` ويتجاهل الروابط الرمزية.)
 - **L3:** `.github/workflows/clippy.yml` أُضيف وظيفة `clippy-windows` (Windows runner، vcpkg، clippy/tests). `.github/workflows/security-audit.yml` أُزيل `continue-on-error` وأُضيف `cargo-deny`؛ وأُنشئ `deny.toml` (سياسات advisories/bans/sources وallowlist تراخيص).
 
 ### 8.3 تصحيح نتيجة سابقة حول الترجمات
@@ -354,14 +359,15 @@ tracing::debug!("update_settings: received payload: {:?}", payload);
 
 - **الخادم:** `cargo check -p server --lib --offline` نجح (مع `VCPKG_INSTALLED_DIR` و`VCPKGRS_TRIPLET=x64-windows-v3-static-md-release`). و`cargo test -p server --lib --offline` نجح: **61 نجحت، 0 فشلت، 1 متجاهلة** (منها 6 اختبارات `security_tests`).
 - **العميل:** `cargo check -p core-env -p server-connector -p stremio-native --all-targets --offline` مع `STREMIO_MPV_DIR` (بسبب عدم توفر أصل MPV المثبت في الشبكة المحلية) نجح بعد إصلاح تحذير الدالة غير المستخدمة. و`cargo test -p core-env -p server-connector -p stremio-native --offline` نجح: **227 اختبارًا (214 في `stremio-native` + 13 في `core-env`) بلا فشل**.
+- **جولة التحصين اللاحقة:** `cargo test -p playback-mpv --lib --offline` نجح: **58 نجحت، 0 فشلت** (تشمل تهيئة libmpv الحي مع `mpv.lock.json` المحدّث إلى `20261210` / API `2.7`). و`cargo test -p server --lib --offline -- state::tests updater::assets::tests` نجح: **6 نجحت، 0 فشلت**. و`cargo test -p stremio-native --bin stremio-native --offline -- updater::tests` نجح: **11 نجحت، 0 فشلت**. (وفي جولة سابقة نجح `cargo check -p stremio-native --all-targets --offline` و`local_library`: **2 نجحت، 0 فشلت**.)
 - **التنسيق:** `cargo fmt --all -- --check` نجح في المستودع الجذر ومجلد `vendor/stream-server`.
 - **CI:** لم يُشغَّل Workflow فعليًا؛ تم التحقق من صياغة الملفات فقط. وظيفة `clippy-windows` ستعتمد على رابط أصل MPV المثبت ما لم يُحدَّث `mpv.lock.json` (انظر 8.5).
 
 ### 8.5 المخاطر المتبقية (مقصودة/غير قابلة للإغلاق هنا)
 
-1. **توقيع التحديثات (H2):** لا يوجد توقيع Minisign/Ed25519 أو مفاتيح إصدار؛ التحقق يبقى SHA-256 ضد نفس مصدر الإصدار. يلزم إنشاء بنية توقيع وإصدار خارجية.
-2. **`bt_proxy_password`:** ما زال يُخزَّن في `settings.json` رغم الكتابة الذرية بصلاحيات المالك وتنقيح السجلات؛ النقل إلى keyring يحتاج تغيير عقد الإعدادات والهجرة.
+1. **توقيع التحديثات (H2):** البنية التشفيرية (Ed25519 عبر `ring`) مُنفّذة ومختبرة في العميل (`app/src/updater.rs`) والخادم (`vendor/stream-server/server/src/updater/{assets,staging}.rs`) عبر التحقق من `SHA256SUMS.txt.sig` عند ضبط `STREMIO_UPDATE_PUBLIC_KEY` (64 hex chars) وقت البناء. يتبقى فقط توليد مفاتيح الإصدار الخاصة بالمشروع خارجيًا وحقن المفتاح العام في CI الإصدارات مع رفع `SHA256SUMS.txt.sig` لكل إصدار.
+2. **`bt_proxy_password`:** تم نقله إلى OS keyring (`keyring 3.6.3` على Windows وLinux) مع ترحيل تلقائي ومسح النص الصريح من `settings.json` عند نجاح التخزين في keyring؛ ويبقى fallback آمن بصلاحيات المالك فقط (`0600` على Unix) في الأنظمة بلا keyring (headless/Android).
 3. **تغطية المسارات:** حماية CSRF تعتمد على فحص الأصل/الـ Host/Fetch-Site وليس allowlist كاملًا لكل المسارات؛ standalone ما زال يسمح بالتوكن الاختياري افتراضيًا.
 4. **`cargo audit`/`cargo deny`:** لم يُشغَّلا محليًا (غير مثبتين)؛ CI فقط هو من سيفرضهما عند الدفع.
 5. **`unsafe` وFFI الكبيرة (L1/L2):** لم يُعَد تدقيق كل مواقع `unsafe` في `mpv_integration.rs`/`window_events.rs`/`playback-mpv`؛ الإصلاحات ركزت على المسارات الأمنية والوظيفية.
-6. **mpv pinned URL 404:** رابط أصل MPV المثبت في `mpv.lock.json` يعيد 404 حاليًا؛ التحقق المحلي استخدم كاش `STREMIO_MPV_DIR`، ووظيفة `clippy-windows`/الإصدار ستحتاج تحديث `mpv.lock.json` أو توفير كاش/أصل بديل قبل الاعتماد عليها.
+6. **`mpv.lock.json`:** **مُغلق.** تم التحديث إلى إصدار `20261210` (`v0.41.0-1721-gafd386480c`، API `2.7`) بعد التحقق من SHA-256 للأرشيف و`libmpv-2.dll` و`libmpv.dll.a` والترويسات والرخص، مع إبقاء الحد الأدنى المطلوب `2.5` في `pinned.rs` و`build.rs`.

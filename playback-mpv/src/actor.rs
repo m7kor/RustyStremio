@@ -599,11 +599,11 @@ impl PlaybackRuntime {
             .name("mpv-player".to_owned())
             .spawn(move || {
                 // Register wakeup callback inside the worker thread so a failed
-                // spawn can never leave libmpv holding a dangling raw pointer.
-                client.set_wakeup_callback(
-                    Some(wakeup_actor),
-                    Arc::as_ptr(&wake).cast_mut().cast::<c_void>(),
-                );
+                // spawn can never leave libmpv holding a dangling raw pointer,
+                // and guard unregistration so even a panic clears the callback
+                // before `wake` is dropped.
+                let _wakeup_guard =
+                    WakeupCallbackGuard::register(client.clone(), Arc::clone(&wake));
                 actor_loop(client, receiver, sink, wake, spatial_audio);
             })
             .map_err(|_| MpvError::ActorPanicked)?;
@@ -1477,6 +1477,33 @@ impl ActorWake {
             pending = guard;
         }
         *pending = false;
+    }
+}
+
+struct WakeupCallbackGuard {
+    client: Arc<MpvClient>,
+    // Keep one Arc reference alive until after `Drop` unregisters the callback
+    // so libmpv can never observe a dangling context pointer even if
+    // `actor_loop` unwinds after consuming its own `Arc<ActorWake>`.
+    _wake: Arc<ActorWake>,
+}
+
+impl WakeupCallbackGuard {
+    fn register(client: Arc<MpvClient>, wake: Arc<ActorWake>) -> Self {
+        client.set_wakeup_callback(
+            Some(wakeup_actor),
+            Arc::as_ptr(&wake).cast_mut().cast::<c_void>(),
+        );
+        Self {
+            client,
+            _wake: wake,
+        }
+    }
+}
+
+impl Drop for WakeupCallbackGuard {
+    fn drop(&mut self) {
+        self.client.set_wakeup_callback(None, std::ptr::null_mut());
     }
 }
 

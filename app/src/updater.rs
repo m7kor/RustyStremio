@@ -22,6 +22,12 @@ use crate::{MainWindow, tray};
 
 const REPOSITORY_OWNER: &str = "m7kor";
 const REPOSITORY_NAME: &str = "stremio-native-enhanced";
+/// Optional build-time Ed25519 public key (64 hex chars) used to verify
+/// `SHA256SUMS.txt.sig` detached signatures over `SHA256SUMS.txt`.
+/// When set in release builds, missing or invalid signatures abort updates.
+const UPDATE_SIGNING_PUBLIC_KEY: Option<&str> = option_env!("STREMIO_UPDATE_PUBLIC_KEY");
+#[cfg(any(target_os = "windows", test))]
+const MAX_SIG_BYTES: u64 = 1024;
 #[derive(Clone)]
 struct AvailableUpdate {
     release: Release,
@@ -681,6 +687,45 @@ async fn verify_staged_installer_checksum(
         }
         sums_bytes.extend_from_slice(&chunk);
     }
+    if let Some(public_key) = UPDATE_SIGNING_PUBLIC_KEY
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let sig_url = format!(
+            "https://github.com/{REPOSITORY_OWNER}/{REPOSITORY_NAME}/releases/download/{release_tag}/SHA256SUMS.txt.sig"
+        );
+        let sig_response = github_download_client(Duration::from_secs(15))?
+            .get(&sig_url)
+            .send()
+            .await
+            .with_context(|| format!("failed to fetch release signature from {sig_url}"))?
+            .error_for_status()
+            .context("release signature SHA256SUMS.txt.sig was unavailable")?;
+        if sig_response
+            .content_length()
+            .is_some_and(|length| length > MAX_SIG_BYTES)
+        {
+            bail!("release signature exceeds {MAX_SIG_BYTES} bytes");
+        }
+        let mut sig_bytes = Vec::new();
+        let mut sig_stream = sig_response.bytes_stream();
+        while let Some(chunk) = sig_stream.next().await {
+            let chunk = chunk.context("failed to read release signature")?;
+            if (sig_bytes.len() as u64).saturating_add(chunk.len() as u64) > MAX_SIG_BYTES {
+                bail!("release signature exceeds {MAX_SIG_BYTES} bytes");
+            }
+            sig_bytes.extend_from_slice(&chunk);
+        }
+        let sig_text =
+            String::from_utf8(sig_bytes).context("release signature is not valid UTF-8")?;
+        verify_ed25519_signature(&sums_bytes, &sig_text, public_key)?;
+        tracing::info!(tag = %release_tag, "verified Ed25519 signature over SHA256SUMS.txt");
+    } else {
+        tracing::warn!(
+            tag = %release_tag,
+            "STREMIO_UPDATE_PUBLIC_KEY is not configured; falling back to unsigned SHA-256 verification"
+        );
+    }
     let sums_body =
         String::from_utf8(sums_bytes).context("release checksums manifest is not valid UTF-8")?;
     if !is_safe_asset_file_name(asset_name) {
@@ -723,6 +768,33 @@ async fn verify_staged_installer_checksum(
     }
     tracing::info!(asset = %expected_name, "verified installer SHA-256 checksum");
     Ok(())
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn verify_ed25519_signature(
+    message: &[u8],
+    signature_hex: &str,
+    public_key_hex: &str,
+) -> Result<()> {
+    let public_key =
+        hex::decode(public_key_hex.trim()).context("update signing public key is not valid hex")?;
+    if public_key.len() != 32 {
+        bail!(
+            "update signing public key must be 32 bytes (64 hex chars), got {} bytes",
+            public_key.len()
+        );
+    }
+    let signature =
+        hex::decode(signature_hex.trim()).context("release signature is not valid hex")?;
+    if signature.len() != 64 {
+        bail!(
+            "release Ed25519 signature must be 64 bytes (128 hex chars), got {} bytes",
+            signature.len()
+        );
+    }
+    let key = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &public_key);
+    key.verify(message, &signature)
+        .map_err(|_| anyhow::anyhow!("Ed25519 signature verification failed for SHA256SUMS.txt"))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1051,6 +1123,33 @@ mod tests {
             ..Release::default()
         };
         assert!(release_notes_text(&release).chars().count() < 6_010);
+    }
+
+    #[test]
+    fn ed25519_signature_verification_accepts_valid_and_rejects_tampered() {
+        use ring::{
+            rand::SystemRandom,
+            signature::{Ed25519KeyPair, KeyPair},
+        };
+
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).expect("generate ed25519 keypair");
+        let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("load keypair");
+        let public_key_hex = hex::encode(key_pair.public_key().as_ref());
+
+        let message = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  StremioSetup-v1.3.0-x64.exe\n";
+        let sig_hex = format!("{}\n", hex::encode(key_pair.sign(message).as_ref()));
+
+        verify_ed25519_signature(message, &sig_hex, &public_key_hex)
+            .expect("valid signature must pass");
+        assert!(verify_ed25519_signature(b"tampered manifest", &sig_hex, &public_key_hex).is_err());
+
+        let other_pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).expect("generate second keypair");
+        let other_key = Ed25519KeyPair::from_pkcs8(other_pkcs8.as_ref()).expect("load keypair");
+        let other_pub_hex = hex::encode(other_key.public_key().as_ref());
+        assert!(verify_ed25519_signature(message, &sig_hex, &other_pub_hex).is_err());
+        assert!(verify_ed25519_signature(message, "not-hex", &public_key_hex).is_err());
+        assert!(verify_ed25519_signature(message, &sig_hex, "abcd").is_err());
     }
 
     #[test]

@@ -445,11 +445,21 @@ pub fn setup(
             let manager = manager.clone();
             let ui_weak = ui_weak.clone();
             tokio::spawn(async move {
-                let roots = list_roots().await.unwrap_or_default();
+                let roots = match list_roots().await {
+                    Ok(roots) => roots,
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to list local library roots for rescan");
+                        return;
+                    }
+                };
                 for root in roots.into_iter().filter(|root| root.enabled) {
-                    let _ = manager.scan(root).await;
+                    if let Err(error) = manager.scan(root).await {
+                        tracing::warn!(%error, "local library scan failed");
+                    }
                 }
-                let _ = repair_index().await;
+                if let Err(error) = repair_index().await {
+                    tracing::warn!(%error, "failed to repair local library index");
+                }
                 project(ui_weak).await;
             });
         }

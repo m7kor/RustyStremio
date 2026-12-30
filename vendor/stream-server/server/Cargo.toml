@@ -41,6 +41,7 @@ async_zip = { version = "0.0.18", features = ["deflate", "tokio"] }
 base64 = "0.22.1"
 walkdir = "2.5.0"
 url = "2.5.7"
+ring = "0.17.14"
 mime_guess = "2.0.5"
 async-rar = { path = "../bindings/async-rar" }
 lz-str = "0.2.1"
@@ -87,11 +88,13 @@ tray-icon = { version = "0.24.1", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tray-icon = { version = "0.24.1", default-features = false, features = ["gtk"] }
+keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "vendored"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 rustls-platform-verifier = "0.7.0"
 
 [target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
