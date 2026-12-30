@@ -38,6 +38,10 @@
 # Local CPU v4 triplet override
 /triplets/x64-windows-v4-static-release.cmake
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # OS metadata
 .DS_Store
 Thumbs.db
