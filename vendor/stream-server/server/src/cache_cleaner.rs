@@ -362,7 +362,18 @@ pub async fn get_cache_summary(
 
 fn validate_relative_cache_path(raw: &str) -> Option<std::path::PathBuf> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || trimmed.contains(':')
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+    {
+        return None;
+    }
+    if trimmed
+        .split(['/', '\\'])
+        .any(|part| part.is_empty() || part == "." || part == ".." || part == ".metadata")
+    {
         return None;
     }
     let path = std::path::Path::new(trimmed);
@@ -457,6 +468,10 @@ mod tests {
         assert!(validate_relative_cache_path("show/../../secret").is_none());
         assert!(validate_relative_cache_path("/etc/passwd").is_none());
         assert!(validate_relative_cache_path(r"C:\Windows\System32\cmd.exe").is_none());
+        assert!(validate_relative_cache_path("C:/Windows/System32/cmd.exe").is_none());
+        assert!(validate_relative_cache_path(r"\\server\share\file.mkv").is_none());
+        assert!(validate_relative_cache_path(r"show\..\secret").is_none());
+        assert!(validate_relative_cache_path("show/file.mkv:stream").is_none());
         assert!(validate_relative_cache_path(".metadata/foo.meta").is_none());
         assert!(validate_relative_cache_path("").is_none());
         assert!(validate_relative_cache_path("Show/Ep01.mkv").is_some());
