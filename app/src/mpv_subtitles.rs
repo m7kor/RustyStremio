@@ -34,6 +34,73 @@ pub(super) fn subtitle_origins() -> &'static RwLock<HashMap<String, String>> {
     SUBTITLE_ORIGINS.get_or_init(Default::default)
 }
 
+pub(super) fn apply_subtitle_style_to_mpv(
+    controller: &PlaybackController,
+    style: &crate::subtitle_sync::SubtitleStyle,
+) {
+    fn log_result(result: Result<(), playback_mpv::MpvError>) {
+        if let Err(error) = result {
+            tracing::warn!(%error, "MPV command failed");
+        }
+    }
+    let clean = style.sanitized();
+    log_result(controller.send(PlaybackCommand::SetSubtitleFont(clean.font.clone())));
+    log_result(controller.send(PlaybackCommand::SetSubtitleColor(clean.text_color.clone())));
+    log_result(controller.send(PlaybackCommand::SetSubtitleBorderColor(
+        clean.border_color.clone(),
+    )));
+    log_result(
+        controller.send(PlaybackCommand::SetSubtitleBorderSize(f64::from(
+            clean.border_size,
+        ))),
+    );
+    log_result(
+        controller.send(PlaybackCommand::SetSubtitleShadowOffset(f64::from(
+            clean.shadow_offset,
+        ))),
+    );
+    log_result(controller.send(PlaybackCommand::SetSubtitleBorderStyle(
+        clean.mpv_border_style().to_owned(),
+    )));
+    log_result(controller.send(PlaybackCommand::SetSubtitleBackColor(
+        clean.mpv_back_color(),
+    )));
+    log_result(controller.send(PlaybackCommand::SetSubtitleAssOverride(
+        clean.mpv_ass_override().to_owned(),
+    )));
+}
+
+pub(super) fn project_subtitle_style_to_ui(
+    ui: &MainWindow,
+    style: &crate::subtitle_sync::SubtitleStyle,
+) {
+    let clean = style.sanitized();
+    ui.set_player_subtitle_font_idx(clean.font_index());
+    ui.set_player_subtitle_text_color_idx(
+        crate::subtitle_sync::SUBTITLE_TEXT_COLORS
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(&clean.text_color))
+            .unwrap_or(0) as i32,
+    );
+    ui.set_player_subtitle_border_color_idx(
+        crate::subtitle_sync::SUBTITLE_BORDER_COLORS
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(&clean.border_color))
+            .unwrap_or(0) as i32,
+    );
+    ui.set_player_subtitle_border_size(clean.border_size);
+    ui.set_player_subtitle_shadow_offset(clean.shadow_offset);
+    ui.set_player_subtitle_back_color_idx(
+        crate::subtitle_sync::SUBTITLE_BACK_COLORS
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(&clean.back_color))
+            .unwrap_or(0) as i32,
+    );
+    ui.set_player_subtitle_back_opacity(clean.back_opacity);
+    ui.set_player_subtitle_override_ass(clean.override_ass);
+    ui.set_player_subtitle_show_style_panel(clean.show_style_panel);
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ExternalSubtitle {
     pub url: String,

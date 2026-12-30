@@ -32,6 +32,7 @@ ASSET_PATTERNS = (
     ("*.pkg.tar.zst", "Arch Linux Package"),
     ("*.rpm", "Fedora / RedHat RPM Package"),
     ("SHA256SUMS.txt", "SHA-256 checksums"),
+    ("SHA256SUMS.txt.sig", "Ed25519 signature over SHA256SUMS.txt"),
 )
 
 CATEGORY_ORDER = (

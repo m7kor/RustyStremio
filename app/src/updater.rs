@@ -65,7 +65,7 @@ const REPOSITORY_NAME: &str = "stremio-native-enhanced";
 /// When set in release builds, missing or invalid signatures abort updates.
 #[cfg(target_os = "windows")]
 const UPDATE_SIGNING_PUBLIC_KEY: Option<&str> = option_env!("STREMIO_UPDATE_PUBLIC_KEY");
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 const MAX_SIG_BYTES: u64 = 1024;
 #[derive(Clone)]
 struct AvailableUpdate {
@@ -533,7 +533,7 @@ fn has_native_installer(_release: &Release) -> bool {
     false
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 fn is_safe_release_component(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64

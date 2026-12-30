@@ -649,6 +649,8 @@ export component MainWindow inherits Window {
     in-out property <string> detail-background-url: "";
     in-out property <[EpisodeItem]> detail-episodes: [];
     in-out property <bool> detail-in-stream-view: false;
+    in-out property <string> detail-active-stream-provider: "All";
+    in-out property <string> detail-active-quality-filter: "All";
     in-out property <string> detail-episode-search-query: "";
     in-out property <string> detail-share-url: "";
 
@@ -2415,6 +2417,8 @@ export component MainWindow inherits Window {
                     || root.debug-preview-state == "details-loading")
                 ? [] : stream-links;
             stream-providers: detail-stream-providers;
+            active-stream-provider <=> root.detail-active-stream-provider;
+            active-quality-filter <=> root.detail-active-quality-filter;
             ranking-mode <=> root.detail-ranking-mode;
             show-filtered <=> root.detail-show-filtered;
             stream-loading-count: root.debug-preview-enabled && root.debug-preview-page == 7

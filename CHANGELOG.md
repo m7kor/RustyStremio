@@ -2,6 +2,25 @@
 
 This file records notable changes to Stremio Native relative to the initial source snapshot.
 
+## 1.1.1 - 2026-12-30
+
+### Player & details UX
+
+- Made the subtitle **Style** column optional via Settings (hidden by default; popup adapts cleanly between 3 and 4 columns) and preserved the toggle across Style Reset.
+- Redesigned the **Skip Intro** pill as a compact, translucent bottom-right pill (`Skip Intro [Tab] ›`) that stays out of the viewer's way.
+- Fixed stale artwork/metadata persisting when switching between series on the Details page by clearing presentation state and matching fallback `request.path.id` metadata keys.
+- Added active stream filter reset chip (`×`) and `"Filtered · N"` count badge, and promoted quality filter state into `app.slint` so it resets cleanly between titles.
+
+### Architecture & maintainability
+
+- Modularized `app/src/mpv_integration.rs` from 6,107 lines down to 3,697 lines (**-2,410 lines / -39.5%**) into focused, one-way DAG modules: `mpv_episodes.rs`, `mpv_render.rs`, `mpv_ui_sync.rs`, `mpv_session.rs`, `mpv_core_sync.rs`, and expanded `mpv_subtitles.rs`.
+
+### CI, security & release engineering
+
+- Fixed Linux-only `dead_code` warnings in `app/src/updater.rs` (`ReleaseAsset`, `UPDATE_SIGNING_PUBLIC_KEY`, `MAX_SIG_BYTES`, `is_safe_release_component`).
+- Unified all repository links in `README.md` and `app/src/models/onboarding.rs` to `m7kor/stremio-native-enhanced`.
+- Hardened `.github/workflows/release.yml` with `CARGO_BUILD_JOBS: "2"` and explicit `timeout-minutes: 60` for Linux and Windows release builds, and added `SHA256SUMS.txt.sig` to `scripts/generate_release_notes.py`.
+
 ## 1.1.0 - 2026-12-30
 
 ### Security, auto-update signing, and dependency upgrades
