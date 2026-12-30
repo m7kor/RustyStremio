@@ -371,3 +371,25 @@ tracing::debug!("update_settings: received payload: {:?}", payload);
 4. **`cargo audit`/`cargo deny`:** لم يُشغَّلا محليًا (غير مثبتين)؛ CI فقط هو من سيفرضهما عند الدفع.
 5. **`unsafe` وFFI الكبيرة (L1/L2):** لم يُعَد تدقيق كل مواقع `unsafe` في `mpv_integration.rs`/`window_events.rs`/`playback-mpv`؛ الإصلاحات ركزت على المسارات الأمنية والوظيفية.
 6. **`mpv.lock.json`:** **مُغلق.** تم التحديث إلى إصدار `20261210` (`v0.41.0-1721-gafd386480c`، API `2.7`) بعد التحقق من SHA-256 للأرشيف و`libmpv-2.dll` و`libmpv.dll.a` والترويسات والرخص، مع إبقاء الحد الأدنى المطلوب `2.5` في `pinned.rs` و`build.rs`.
+
+### 8.6 جولة تحصين لاحقة (فوق v1.1.2)
+
+- **نموذج allowlist افتراضي الرفض في الخادم (M1/C2):** عند ضبط التوكن أصبحت جميع المسارات تتطلب `X-Stremio-Token` باستثناء قائمة قراءة صريحة فقط: `/`، `/heartbeat`، `/favicon.ico`، `/thumb.jpg`، مسارات البث `/{hash}/{idx}` و`/stream/{hash}/{idx}`، ومسارات الترجمة `/subtitles.*` و`/{hash}/{idx}/subtitles.*`. أي مسار جديد محمي تلقائيًا. أُضيفت اختبارات وحدة واختبار تكامل حقيقي على الراوتر المدمج (`tests/embed.rs`) تتحقق من 401 بدون توكن و403 لأصل مختلف و200 للأصل نفسه.
+- **توكن إلزامي للوضع المستقل:** `server` المستقل ينشئ/يقرأ `<config-dir>/auth-token` (256-bit، صلاحيات 0600 على Unix) عند غياب `STREMIO_SERVER_AUTH_TOKEN`، بدل ترك مسارات التحكم مفتوحة.
+- **دورة حياة الجلسات:** إضافة `session-reaper` دوري (كل 60 ثانية) وتنظيف الجلسات المنتهية قبل فحص الخمول حتى لا تمنع جلسات الأرشيف/NZB المهجورة تحديثات الخمول أو تستنزف الذاكرة.
+- **حداثة راوتر in-process (C1 المتبقي):** عدّاد أجيال `STATE_GENERATION` في `stream-server` يزداد عند تهيئة/إيقاف الحالة أو تغيير إعدادات الأمان؛ `core-env` يعيد بناء الراوتر المخبأ عند تغيّر الجيل بدل `OnceLock` الدائم.
+- **مصادقة ترجمات sidecar:** إرفاق `x-stremio-token` في `mpv_subtitles::fetch_sidecar_subtitles` بعد تحويل المسارات إلى allowlist.
+- **SBOM:** `scripts/generate_sbom.py` يولّد CycloneDX 1.5 حتميًا من `Cargo.lock` (1230 مكوّنًا) ويُدرج في أصول الإصدار الموقّعة ضمن `.github/workflows/release.yml`.
+- **أداء المكتبة المحلية:** `item_by_id` يستعلم عن السجل المطلوب فقط بدل تحميل كل المكتبة، واكتشاف الترجمات الجانبية يقرأ كل مجلد مرة واحدة لكل نداء بدل مرة لكل فيديو (`app/src/local_library.rs`).
+- **حد فك الأرشيف للمسارات المتزامنة:** حد 8 GiB ضد قنابل فك الضغط أصبح مطبقًا على `SyncCacheWriter` أيضًا (مسارات 7z/RAR) وليس فقط الكاتب غير المتزامن (`archives/cache.rs`)، مع اختبار للحد.
+- **التحقق:** `cargo test -p server --lib --offline`: 69 نجحت (1 متجاهلة)؛ `cargo test -p server --test embed --offline`: 2 نجحت؛ `cargo test -p core-env --features in-process --offline`: 14 نجحت (تشمل اختبار إعادة بناء الراوتر عند تغيّر الجيل)؛ `cargo test -p stremio-native --bin stremio-native --offline local_library::tests`: 3 نجحت؛ `cargo clippy -p server --lib --tests --offline -- -D warnings` و`cargo clippy -p core-env --features in-process --all-targets --offline -- -D warnings` و`cargo clippy -p stremio-native --bin stremio-native --offline -- -D warnings` و`cargo fmt --check` نجحت.
+
+### 8.7 هندسة المخاطر البنيوية (جولة لاحقة)
+
+- **تجمع اتصالات قاعدة البيانات (`app/src/db_pool.rs`):** استبدال الاتصال الواحد العام (`AsyncMutex<Option<Connection>>`) بتجمع محدود (4 افتراضيًا، حد أقصى 8، قابل للضبط عبر `STREMIO_DB_POOL_SIZE`) مع `busy_timeout = 5s`. العمليات المستقلة يمكن أن تتوازى، وإغلاق التطبيق ينتظر كل الاستعارات ثم ينفذ WAL checkpoint. اختبارات: استئمارة اتصالين مع حجب الثالث، وانتظار الإغلاق للاستعارات النشطة ورفض الجديدة.
+- **تفكيك `playback-mpv/src/actor.rs`:** نقل الأنظمة إلى `actor/nodes.rs` و`options.rs` و`properties.rs` و`silence.rs` و`subtitles.rs` مع إبقاء الواجهة العامة. تقليل الملف الرئيسي من ~2612 إلى ~1958 سطرًا.
+- **تحصين قراءة عقد MPV:** `MAX_MPV_NODE_LIST_ENTRIES = 65_536`، التحقق الموحد من `values/keys/num` قبل بناء أي slice، واختبارات للعقد التالفة والقيم الفارغة وتهيئة الفصول.
+- **تفكيك `app/src/mpv_integration.rs`:** فصل `install_callbacks` إلى `mpv_integration/callbacks.rs` و`handle_event` إلى `mpv_integration/events.rs`؛ انخفض الملف الرئيسي من ~3562 إلى ~1706 أسطر دون تغيير السلوك أو الواجهة.
+- **هندسة نقل التنزيلات:** استخراج `transfer_response_to_part` مع `TransferControl`، واختبارات حقن أعطال عبر خادم TCP محلي: اكتمال عادي، رد مقطوع يحتفظ بـ `.part` ولا يكتمل، استئناف 206 يلحق البيانات ويصل للإجمالي، وإيقاف مؤقت يفرغ البيانات دون إكمال.
+- **حد فك الضغط المتزامن:** إضافة اختبار فعلي يثبت أن `SyncCacheWriter` يرفض الكتابة فوق الحد ويسجل الخطأ.
+- **التحقق النهائي:** `cargo test -p server --lib --offline`: 70 نجحت (1 متجاهلة)؛ `cargo test -p playback-mpv --lib --offline`: 62 نجحت؛ `cargo test -p core-env --features in-process --offline`: 14 نجحت؛ `cargo test -p stremio-native --bin stremio-native --offline -- db_pool::tests downloads::tests local_library::tests`: 13 نجحت؛ `cargo clippy -D warnings` لـ server و playback-mpv و stremio-native و core-env؛ `cargo fmt --check` للجذر والخادم.

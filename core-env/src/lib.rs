@@ -24,7 +24,8 @@ mod http_cache;
 static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 static TOKIO_HANDLE: OnceLock<Handle> = OnceLock::new();
 #[cfg(feature = "in-process")]
-static IN_PROCESS_ROUTER: OnceLock<axum::Router> = OnceLock::new();
+static IN_PROCESS_ROUTER: LazyLock<std::sync::Mutex<Option<(u64, axum::Router)>>> =
+    LazyLock::new(|| std::sync::Mutex::new(None));
 type SequentialFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 const SEQUENTIAL_QUEUE_CAPACITY: usize = 64;
 const SEQUENTIAL_WORKER_STACK_BYTES: usize = 512 * 1024;
@@ -526,25 +527,49 @@ async fn rehydrate_profile_from_vault(
 }
 
 #[cfg(feature = "in-process")]
-fn in_process_router() -> Result<axum::Router, EnvError> {
-    if let Some(router) = IN_PROCESS_ROUTER.get() {
+fn cached_router_for_generation(
+    cache: &std::sync::Mutex<Option<(u64, axum::Router)>>,
+    generation: u64,
+    build: impl FnOnce() -> Result<axum::Router, EnvError>,
+) -> Result<axum::Router, EnvError> {
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((cached_generation, router)) = guard.as_ref()
+        && *cached_generation == generation
+    {
         return Ok(router.clone());
     }
+    let router = build()?;
+    *guard = Some((generation, router.clone()));
+    Ok(router)
+}
 
-    let app_state = {
-        let guard = stream_server::GLOBAL_STATE
-            .read()
-            .map_err(|e| EnvError::Other(format!("Failed to read GLOBAL_STATE lock: {e}")))?;
-        guard.clone().ok_or_else(|| {
-            EnvError::Other("stream-server AppState is not initialized".to_owned())
-        })?
-    };
-    let router = stream_server::build_router(app_state);
-    let _ = IN_PROCESS_ROUTER.set(router);
-    IN_PROCESS_ROUTER
-        .get()
-        .cloned()
-        .ok_or_else(|| EnvError::Other("in-process router is unavailable".to_owned()))
+#[cfg(feature = "in-process")]
+fn in_process_router() -> Result<axum::Router, EnvError> {
+    // Rebuild when the server state/security generation changes instead of
+    // pinning the first router forever in a `OnceLock`.
+    for _ in 0..3 {
+        let generation = stream_server::state_generation();
+        match cached_router_for_generation(&IN_PROCESS_ROUTER, generation, || {
+            let app_state = {
+                let guard = stream_server::GLOBAL_STATE.read().map_err(|e| {
+                    EnvError::Other(format!("Failed to read GLOBAL_STATE lock: {e}"))
+                })?;
+                guard.clone().ok_or_else(|| {
+                    EnvError::Other("stream-server AppState is not initialized".to_owned())
+                })?
+            };
+            Ok(stream_server::build_router(app_state))
+        }) {
+            Ok(router) if stream_server::state_generation() == generation => return Ok(router),
+            Err(error) if stream_server::state_generation() == generation => return Err(error),
+            _ => continue,
+        }
+    }
+    Err(EnvError::Other(
+        "stream-server state kept changing while building the in-process router".to_owned(),
+    ))
 }
 
 /// Returned when a database is installed after core storage has already
@@ -776,11 +801,62 @@ impl Env for DesktopEnv {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "in-process")]
+    use super::cached_router_for_generation;
     use super::{SequentialFuture, run_sequential, sanitized_url_for_log, submit_sequential};
     use std::{
         sync::{Arc, Mutex, mpsc},
         time::Duration,
     };
+
+    #[cfg(feature = "in-process")]
+    #[tokio::test]
+    async fn cached_in_process_router_rebuilds_when_generation_changes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tower::ServiceExt;
+
+        fn router(body: &'static str) -> axum::Router {
+            axum::Router::new().route("/", axum::routing::get(move || async move { body }))
+        }
+
+        async fn body_of(router: axum::Router) -> String {
+            let request = axum::http::Request::builder()
+                .uri("/")
+                .body(axum::body::Body::empty())
+                .expect("request");
+            let response = router.oneshot(request).await.expect("response");
+            let bytes = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .expect("body");
+            String::from_utf8(bytes.to_vec()).expect("utf8")
+        }
+
+        let cache = Mutex::new(None);
+        let builds = AtomicUsize::new(0);
+
+        let first = cached_router_for_generation(&cache, 1, || {
+            builds.fetch_add(1, Ordering::SeqCst);
+            Ok(router("one"))
+        })
+        .expect("first router");
+        assert_eq!(body_of(first).await, "one");
+
+        let cached = cached_router_for_generation(&cache, 1, || {
+            builds.fetch_add(1, Ordering::SeqCst);
+            Ok(router("unexpected"))
+        })
+        .expect("cached router");
+        assert_eq!(body_of(cached).await, "one");
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+
+        let rebuilt = cached_router_for_generation(&cache, 2, || {
+            builds.fetch_add(1, Ordering::SeqCst);
+            Ok(router("two"))
+        })
+        .expect("rebuilt router");
+        assert_eq!(body_of(rebuilt).await, "two");
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
+    }
 
     #[tokio::test]
     async fn sequential_executor_awaits_each_effect_in_submission_order() {

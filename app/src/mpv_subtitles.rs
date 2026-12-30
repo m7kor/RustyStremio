@@ -513,12 +513,13 @@ pub(super) async fn fetch_sidecar_subtitles(stream_url: &str) -> Vec<ExternalSub
         "{}/{info_hash}/{file_idx}/sidecarSubtitles",
         origin.trim_end_matches('/')
     );
-    let Ok(resp) = crate::http_clients::api()
+    let mut request = crate::http_clients::api()
         .get(&endpoint)
-        .timeout(std::time::Duration::from_secs(5))
-        .send()
-        .await
-    else {
+        .timeout(std::time::Duration::from_secs(5));
+    if let Some(token) = core_env::embedded_server_token_for(&endpoint) {
+        request = request.header("x-stremio-token", token);
+    }
+    let Ok(resp) = request.send().await else {
         return Vec::new();
     };
     if !resp.status().is_success() {

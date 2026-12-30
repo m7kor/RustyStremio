@@ -1,3 +1,4 @@
+use crate::db_pool::{ConnectionPool, PooledConnection, configured_pool_size};
 use std::sync::{
     Mutex, MutexGuard, OnceLock,
     atomic::{AtomicUsize, Ordering},
@@ -7,16 +8,13 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use tokio::sync::{
-    MappedMutexGuard as AsyncMappedMutexGuard, Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard,
-};
 use turso::{Builder, Connection, Database};
 
 static DB: OnceLock<Mutex<Option<Database>>> = OnceLock::new();
-static DB_CONNECTION: OnceLock<AsyncMutex<Option<Connection>>> = OnceLock::new();
+static DB_POOL: OnceLock<std::sync::Arc<ConnectionPool>> = OnceLock::new();
 static LOG_INSERTS_SINCE_CLEANUP: AtomicUsize = AtomicUsize::new(0);
 
-const DB_BUSY_TIMEOUT_MS: u64 = 1_000;
+const DB_BUSY_TIMEOUT_MS: u64 = crate::db_pool::DB_BUSY_TIMEOUT_MS;
 const SHUTDOWN_CHECKPOINT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 const MAX_LOG_ROWS: i64 = 10_000;
 const LOG_CLEANUP_INTERVAL: usize = 64;
@@ -96,13 +94,15 @@ pub async fn init_db(database_path: &Path) -> anyhow::Result<()> {
 
     run_migrations(&mut conn).await?;
     mark_profile_migration_initialized(database_path)?;
+    drop(conn);
 
+    let pool = ConnectionPool::new(db.clone(), configured_pool_size()).await?;
     let core_database = db.clone();
     DB.set(Mutex::new(Some(db)))
         .map_err(|_| anyhow::anyhow!("DB already initialized"))?;
-    DB_CONNECTION
-        .set(AsyncMutex::new(Some(conn)))
-        .map_err(|_| anyhow::anyhow!("DB connection already initialized"))?;
+    DB_POOL
+        .set(pool)
+        .map_err(|_| anyhow::anyhow!("DB connection pool already initialized"))?;
     if let Err(error) = core_env::install_database(core_database) {
         tracing::debug!(%error, "core storage database was initialized before app storage");
     }
@@ -408,20 +408,14 @@ async fn run_startup_maintenance() -> anyhow::Result<()> {
     insert_log("INFO", "Embedded Turso database initialized successfully.").await
 }
 
-pub type ConnectionGuard<'a> = AsyncMappedMutexGuard<'a, Connection>;
-
-pub async fn get_conn() -> anyhow::Result<ConnectionGuard<'static>> {
-    let slot = DB_CONNECTION
+/// Leases a connection from the bounded Turso connection pool. Independent
+/// reads/writes can run concurrently; the guard returns the connection when
+/// dropped.
+pub async fn get_conn() -> anyhow::Result<PooledConnection> {
+    let pool = DB_POOL
         .get()
         .ok_or_else(|| anyhow::anyhow!("DB not initialized"))?;
-    active_connection(slot.lock().await)
-}
-
-fn active_connection(
-    guard: AsyncMutexGuard<'_, Option<Connection>>,
-) -> anyhow::Result<ConnectionGuard<'_>> {
-    AsyncMutexGuard::try_map(guard, Option::as_mut)
-        .map_err(|_| anyhow::anyhow!("DB is shutting down"))
+    pool.acquire().await
 }
 
 fn lock_slot<T>(slot: &Mutex<Option<T>>) -> MutexGuard<'_, Option<T>> {
@@ -596,8 +590,8 @@ pub async fn get_logs(limit: usize) -> anyhow::Result<Vec<String>> {
 /// the database handles retained by the app and core storage environment.
 #[cfg_attr(feature = "profiling", hotpath::measure)]
 pub async fn close_and_checkpoint_db() {
-    let connection = if let Some(slot) = DB_CONNECTION.get() {
-        slot.lock().await.take()
+    let connection = if let Some(pool) = DB_POOL.get() {
+        pool.close().await
     } else {
         None
     };
@@ -646,8 +640,6 @@ async fn checkpoint_wal(conn: &Connection) -> anyhow::Result<(i64, i64, i64)> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     async fn memory_connection() -> Connection {
@@ -657,31 +649,6 @@ mod tests {
             .expect("build in-memory database")
             .connect()
             .expect("connect to in-memory database")
-    }
-
-    #[tokio::test]
-    async fn connection_guard_waits_until_previous_operation_finishes() {
-        let slot = Arc::new(AsyncMutex::new(Some(memory_connection().await)));
-        let first = active_connection(slot.lock().await).expect("first connection guard");
-        let second_slot = slot.clone();
-        let mut second =
-            tokio::spawn(
-                async move { active_connection(second_slot.lock().await).map(|_guard| ()) },
-            );
-
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(25), &mut second)
-                .await
-                .is_err(),
-            "a second database operation acquired the connection concurrently"
-        );
-
-        drop(first);
-        tokio::time::timeout(std::time::Duration::from_secs(1), second)
-            .await
-            .expect("second operation should resume after guard release")
-            .expect("second operation task should finish")
-            .expect("second operation should acquire the connection");
     }
 
     #[tokio::test]

@@ -3,9 +3,16 @@ use enginefs::EngineFS;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
 use crate::local_addon::LocalIndex;
+
+pub const ARCHIVE_SESSION_TTL: Duration = Duration::from_secs(2 * 60 * 60);
+pub const NZB_SESSION_TTL: Duration = Duration::from_secs(2 * 60 * 60);
+pub const MAX_ARCHIVE_SESSIONS: usize = 64;
+pub const MAX_NZB_SESSIONS: usize = 64;
+pub const SESSION_CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct AppState {
@@ -37,6 +44,23 @@ impl AppState {
         } else {
             self.engine.clone()
         }
+    }
+
+    /// Removes expired archive/NZB sessions immediately. Callers should invoke
+    /// this periodically (the server runs a background reaper) so idle checks
+    /// are not pinned forever by abandoned sessions.
+    pub fn prune_expired_sessions(&self) -> usize {
+        let archives = retain_fresh_sessions(
+            &self.archive_cache,
+            |session| session.created,
+            ARCHIVE_SESSION_TTL,
+        );
+        let nzbs = retain_fresh_sessions(
+            &self.nzb_sessions,
+            |session| session.created,
+            NZB_SESSION_TTL,
+        );
+        archives + nzbs
     }
 
     #[allow(unused)]
@@ -157,6 +181,25 @@ impl AppState {
         tracing::info!("Using default settings");
         defaults.clone()
     }
+}
+
+fn retain_fresh_sessions<K, V>(
+    map: &dashmap::DashMap<K, V>,
+    created_at: impl Fn(&V) -> Instant,
+    ttl: Duration,
+) -> usize
+where
+    K: Eq + std::hash::Hash,
+{
+    let mut removed = 0usize;
+    map.retain(|_, session| {
+        let fresh = created_at(session).elapsed() < ttl;
+        if !fresh {
+            removed += 1;
+        }
+        fresh
+    });
+    removed
 }
 
 /// Wrapper for TrackerStorage that bridges sync trait with async AppState
@@ -472,5 +515,28 @@ mod tests {
         let json = serialize_settings_with_backend(&settings, |_| Err("locked".to_string()))
             .expect("serialize settings");
         assert!(json.contains("fallback-password"));
+    }
+
+    #[test]
+    fn retain_fresh_sessions_prunes_only_expired_entries() {
+        struct Entry {
+            created: Instant,
+        }
+        let map = dashmap::DashMap::new();
+        let now = Instant::now();
+        map.insert("fresh", Entry { created: now });
+        map.insert(
+            "expired",
+            Entry {
+                created: now - Duration::from_secs(10),
+            },
+        );
+        assert_eq!(
+            retain_fresh_sessions(&map, |entry| entry.created, Duration::from_secs(5)),
+            1
+        );
+        assert!(map.contains_key("fresh"));
+        assert!(!map.contains_key("expired"));
+        assert_eq!(map.len(), 1);
     }
 }

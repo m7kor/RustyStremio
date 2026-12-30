@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 #[cfg(not(feature = "profiling"))]
 #[global_allocator]
@@ -45,6 +46,7 @@ mod config;
 pub mod crash_handler;
 pub mod customization;
 pub mod db;
+mod db_pool;
 mod deep_link;
 pub mod diagnostics;
 pub mod downloads;

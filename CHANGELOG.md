@@ -2,6 +2,24 @@
 
 This file records notable changes to Stremio Native relative to the initial source snapshot.
 
+## 1.2.0 - 2026-12-31
+
+### Security hardening & engineering
+
+- **Default-deny stream-server auth allowlist:** Configuring a token now protects every route except an explicit read-only allowlist (`/`, `/heartbeat`, torrent stream playback `/{hash}/{idx}`, and subtitle proxy/sidecar routes). Newly added control routes can no longer ship unauthenticated by omission from a sensitive-path blacklist.
+- **Mandatory standalone token:** Standalone `server` runs without `STREMIO_SERVER_AUTH_TOKEN` now generate a 256-bit token and persist it in `<config-dir>/auth-token` (owner-only on Unix) instead of serving control routes without authentication.
+- **Session lifecycle:** Added a periodic archive/NZB session reaper plus pruning before idle checks so abandoned sessions release resources and no longer block idle-time updates.
+- **In-process router freshness:** `stream-server` now exposes a state/security generation counter; `core-env` rebuilds its cached in-process router when the server state changes instead of pinning the first router forever.
+- **Sidecar subtitle auth:** The client now attaches `x-stremio-token` when requesting `sidecarSubtitles` from the embedded server.
+- **Release SBOM:** `scripts/generate_sbom.py` produces a deterministic CycloneDX 1.5 SBOM from `Cargo.lock`, included in signed release assets.
+- **Local library performance:** `item_by_id` now queries only the requested row instead of loading the whole library, and sidecar subtitle discovery lists each media directory once per call instead of once per video.
+- **Archive extraction cap for sync readers:** The 8 GiB decompression-bomb limit now applies to both async and sync archive writers (7z/RAR paths included).
+- **Database connection pool:** Replaced the single global Turso connection guard with a bounded pool (`app/src/db_pool.rs`, 4 connections by default, configurable via `STREMIO_DB_POOL_SIZE`, max 8, 5s busy timeout). Independent reads/writes can proceed concurrently, and shutdown drains all leases before the WAL checkpoint.
+- **Modular playback internals:** Split `playback-mpv/src/actor.rs` into focused `actor/{nodes,options,properties,silence,subtitles}.rs` modules and documented/bounded MPV node parsing (`MAX_MPV_NODE_LIST_ENTRIES`, validated key/value arrays) with malformed-node tests.
+- **Modular integration layer:** Split `app/src/mpv_integration.rs` into `mpv_integration/{callbacks,events}.rs`, cutting the root module by over half while keeping the public bridge API unchanged.
+- **Download transfer fault-injection tests:** Extracted the HTTP response-to-`.part` pipeline into `transfer_response_to_part` with a `TransferControl` observer, and added local-server tests for full completion, truncated bodies retaining `.part`, ranged resume, and paused transfers.
+- **Unsafe-op enforcement & FFI inventory:** The desktop binary now denies `unsafe_op_in_unsafe_fn` alongside `playback-mpv`, and `FFI_SAFETY.md` documents the native ownership/null/bounds invariants for libmpv, taskbar subclassing, drop targets, and callbacks.
+
 ## 1.1.2 - 2026-12-30
 
 ### Critical playback, security & proxy fixes

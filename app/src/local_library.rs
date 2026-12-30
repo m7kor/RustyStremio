@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -286,66 +287,86 @@ pub async fn list_roots() -> Result<Vec<LocalRoot>, LocalLibraryError> {
     Ok(roots)
 }
 
+const LOCAL_ITEM_COLUMNS: &str = "id, root_id, path, size_bytes, modified_at, fingerprint, \
+    media_type, title, season, episode, metadata_json";
+
+fn local_item_from_row(row: &turso::Row) -> Result<LocalMediaItem, LocalLibraryError> {
+    let path = PathBuf::from(
+        row.get::<String>(2)
+            .map_err(|_| LocalLibraryError::Database)?,
+    );
+    let media_type = match row
+        .get::<String>(6)
+        .map_err(|_| LocalLibraryError::Database)?
+        .as_str()
+    {
+        "movie" => LocalMediaType::Movie,
+        "episode" => LocalMediaType::Episode,
+        _ => LocalMediaType::Unknown,
+    };
+    let metadata_json = row
+        .get::<String>(10)
+        .map_err(|_| LocalLibraryError::Database)?;
+    Ok(LocalMediaItem {
+        id: row.get(0).map_err(|_| LocalLibraryError::Database)?,
+        root_id: row.get(1).map_err(|_| LocalLibraryError::Database)?,
+        path,
+        size_bytes: row
+            .get::<i64>(3)
+            .map_err(|_| LocalLibraryError::Database)?
+            .max(0) as u64,
+        modified_at: row.get(4).map_err(|_| LocalLibraryError::Database)?,
+        fingerprint: row.get(5).map_err(|_| LocalLibraryError::Database)?,
+        media_type,
+        title: row.get(7).map_err(|_| LocalLibraryError::Database)?,
+        season: row
+            .get::<Option<i64>>(8)
+            .map_err(|_| LocalLibraryError::Database)?
+            .and_then(|value| u32::try_from(value).ok()),
+        episode: row
+            .get::<Option<i64>>(9)
+            .map_err(|_| LocalLibraryError::Database)?
+            .and_then(|value| u32::try_from(value).ok()),
+        subtitles: Vec::new(),
+        metadata: serde_json::from_str(&metadata_json).unwrap_or_default(),
+    })
+}
+
 pub async fn list_items() -> Result<Vec<LocalMediaItem>, LocalLibraryError> {
     let conn = crate::db::get_conn()
         .await
         .map_err(|_| LocalLibraryError::Database)?;
+    let query = format!(
+        "SELECT {LOCAL_ITEM_COLUMNS} FROM local_media_items \
+         ORDER BY title COLLATE NOCASE, path"
+    );
     let mut rows = conn
-        .query(
-            "SELECT id, root_id, path, size_bytes, modified_at, fingerprint,
-                    media_type, title, season, episode, metadata_json
-             FROM local_media_items ORDER BY title COLLATE NOCASE, path",
-            (),
-        )
+        .query(query, ())
         .await
         .map_err(|_| LocalLibraryError::Database)?;
     let mut items = Vec::new();
     while let Some(row) = rows.next().await.map_err(|_| LocalLibraryError::Database)? {
-        let path = PathBuf::from(
-            row.get::<String>(2)
-                .map_err(|_| LocalLibraryError::Database)?,
-        );
-        let media_type = match row
-            .get::<String>(6)
-            .map_err(|_| LocalLibraryError::Database)?
-            .as_str()
-        {
-            "movie" => LocalMediaType::Movie,
-            "episode" => LocalMediaType::Episode,
-            _ => LocalMediaType::Unknown,
-        };
-        let metadata_json = row
-            .get::<String>(10)
-            .map_err(|_| LocalLibraryError::Database)?;
-        items.push(LocalMediaItem {
-            id: row.get(0).map_err(|_| LocalLibraryError::Database)?,
-            root_id: row.get(1).map_err(|_| LocalLibraryError::Database)?,
-            path: path.clone(),
-            size_bytes: row
-                .get::<i64>(3)
-                .map_err(|_| LocalLibraryError::Database)?
-                .max(0) as u64,
-            modified_at: row.get(4).map_err(|_| LocalLibraryError::Database)?,
-            fingerprint: row.get(5).map_err(|_| LocalLibraryError::Database)?,
-            media_type,
-            title: row.get(7).map_err(|_| LocalLibraryError::Database)?,
-            season: row
-                .get::<Option<i64>>(8)
-                .map_err(|_| LocalLibraryError::Database)?
-                .and_then(|value| u32::try_from(value).ok()),
-            episode: row
-                .get::<Option<i64>>(9)
-                .map_err(|_| LocalLibraryError::Database)?
-                .and_then(|value| u32::try_from(value).ok()),
-            subtitles: discover_subtitles(&path),
-            metadata: serde_json::from_str(&metadata_json).unwrap_or_default(),
-        });
+        items.push(local_item_from_row(&row)?);
     }
+    attach_subtitles(&mut items);
     Ok(items)
 }
 
 pub async fn item_by_id(id: &str) -> Result<Option<LocalMediaItem>, LocalLibraryError> {
-    Ok(list_items().await?.into_iter().find(|item| item.id == id))
+    let conn = crate::db::get_conn()
+        .await
+        .map_err(|_| LocalLibraryError::Database)?;
+    let query = format!("SELECT {LOCAL_ITEM_COLUMNS} FROM local_media_items WHERE id = ?");
+    let mut rows = conn
+        .query(query, [id])
+        .await
+        .map_err(|_| LocalLibraryError::Database)?;
+    let Some(row) = rows.next().await.map_err(|_| LocalLibraryError::Database)? else {
+        return Ok(None);
+    };
+    let mut item = local_item_from_row(&row)?;
+    attach_subtitles(std::slice::from_mut(&mut item));
+    Ok(Some(item))
 }
 
 pub async fn project(ui_weak: slint::Weak<crate::MainWindow>) {
@@ -776,28 +797,58 @@ fn xml_tag(contents: &str, tag: &str) -> Option<String> {
     Some(contents[start..end].trim().to_owned())
 }
 
-fn discover_subtitles(video_path: &Path) -> Vec<PathBuf> {
-    let Some(parent) = video_path.parent() else {
-        return Vec::new();
-    };
-    let stem = video_path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    let mut subtitles = std::fs::read_dir(parent)
+fn subtitle_files_in_dir(parent: &Path) -> Vec<PathBuf> {
+    let mut files = std::fs::read_dir(parent)
         .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| is_subtitle(path))
+        .filter(|path| path.is_file() && is_subtitle(path))
+        .collect::<Vec<_>>();
+    files.sort();
+    files
+}
+
+fn subtitles_matching_stem(entries: &[PathBuf], video_path: &Path) -> Vec<PathBuf> {
+    let stem = video_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    let mut subtitles = entries
+        .iter()
         .filter(|path| {
             path.file_stem()
                 .and_then(|value| value.to_str())
                 .is_some_and(|subtitle_stem| subtitle_matches_video_stem(subtitle_stem, stem))
         })
+        .cloned()
         .collect::<Vec<_>>();
     subtitles.sort();
     subtitles
+}
+
+/// Attaches sidecar subtitles while reading each media directory only once per
+/// call instead of re-listing it for every video in the same folder.
+fn attach_subtitles(items: &mut [LocalMediaItem]) {
+    let mut directory_entries: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+    for item in items {
+        item.subtitles.clear();
+        let Some(parent) = item.path.parent() else {
+            continue;
+        };
+        let entries = directory_entries
+            .entry(parent.to_path_buf())
+            .or_insert_with(|| subtitle_files_in_dir(parent));
+        item.subtitles = subtitles_matching_stem(entries, &item.path);
+    }
+}
+
+fn discover_subtitles(video_path: &Path) -> Vec<PathBuf> {
+    let Some(parent) = video_path.parent() else {
+        return Vec::new();
+    };
+    let entries = subtitle_files_in_dir(parent);
+    subtitles_matching_stem(&entries, video_path)
 }
 
 fn subtitle_matches_video_stem(subtitle_stem: &str, video_stem: &str) -> bool {
@@ -862,6 +913,24 @@ mod tests {
         assert_eq!(
             xml_tag("<movie><title>Arrival</title></movie>", "title"),
             Some("Arrival".to_owned())
+        );
+    }
+
+    #[test]
+    fn subtitle_matching_keeps_same_stem_and_numbered_variants_only() {
+        let video = Path::new("/media/Show.S01E01.mkv");
+        let entries = vec![
+            PathBuf::from("/media/Show.S01E01.en.srt"),
+            PathBuf::from("/media/Show.S01E01.ass"),
+            PathBuf::from("/media/Show.S01E02.en.srt"),
+            PathBuf::from("/media/Other.Show.S01E01.srt"),
+        ];
+        assert_eq!(
+            subtitles_matching_stem(&entries, video),
+            vec![
+                PathBuf::from("/media/Show.S01E01.ass"),
+                PathBuf::from("/media/Show.S01E01.en.srt"),
+            ]
         );
     }
 }

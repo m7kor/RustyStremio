@@ -1,6 +1,6 @@
 use std::{
-    collections::{HashSet, VecDeque},
-    ffi::{CStr, c_char, c_int, c_void},
+    collections::HashSet,
+    ffi::{CStr, c_void},
     fs,
     net::UdpSocket,
     path::{Path, PathBuf},
@@ -18,22 +18,32 @@ use crate::{
         END_FILE_EOF, END_FILE_ERROR, END_FILE_QUIT, END_FILE_REDIRECT, END_FILE_STOP,
         EVENT_CLIENT_MESSAGE, EVENT_COMMAND_REPLY, EVENT_END_FILE, EVENT_FILE_LOADED, EVENT_NONE,
         EVENT_PLAYBACK_RESTART, EVENT_PROPERTY_CHANGE, EVENT_QUEUE_OVERFLOW, EVENT_SHUTDOWN,
-        EVENT_START_FILE, FORMAT_DOUBLE, FORMAT_FLAG, FORMAT_INT64, FORMAT_NODE, FORMAT_NODE_ARRAY,
-        FORMAT_NODE_MAP, FORMAT_NONE, FORMAT_STRING, MpvApi, MpvClient, MpvError, MpvEvent,
-        MpvEventClientMessage, MpvEventEndFile, MpvEventProperty, MpvNode, MpvNodeList,
+        EVENT_START_FILE, FORMAT_DOUBLE, FORMAT_FLAG, FORMAT_INT64, FORMAT_NODE, FORMAT_STRING,
+        MpvApi, MpvClient, MpvError, MpvEvent, MpvEventClientMessage, MpvEventEndFile,
     },
     spatial_audio::{OrenderProbe, probe_orender},
 };
 
-const ADD_SUBTITLE_COMMAND_REPLY_ID: u64 = 1;
-const ADD_SUBTITLE_ADDON_REPLY_BASE: u64 = 1 << 31;
-const ADD_SUBTITLE_TRACKED_REPLY_BASE: u64 = 1 << 32;
-const MAX_IN_FLIGHT_ADDON_SUBTITLES: usize = 8;
-const SILENCE_DETECT_LABEL: &str = "stremio_silencedetect";
-const SILENCE_BLACKOUT_LABEL: &str = "stremio_blackout";
-const SILENCE_SKIP_MIN_OFFSET_SECS: f64 = 1.0;
-const SILENCE_SKIP_TIMEOUT: Duration = Duration::from_secs(20);
-const SILENCE_SKIP_SPEED: f64 = 100.0;
+const MAX_MPV_NODE_LIST_ENTRIES: usize = 65_536;
+
+mod nodes;
+mod options;
+mod properties;
+mod silence;
+mod subtitles;
+
+pub(crate) use options::ytdl_script_opt;
+use options::{
+    append_filter, escape_lavfi_value, hardware_decoding_option, load_file_options, prepend_decoder,
+};
+use properties::{PropertyUpdate, update_property};
+use silence::{
+    SilenceSkipState, check_silence_metadata_event, restore_silence_skip, start_silence_skip,
+};
+use subtitles::{
+    ADD_SUBTITLE_TRACKED_REPLY_BASE, AddonSubtitleQueue, PendingAddonSubtitle,
+    abort_subtitle_commands, is_addon_subtitle_reply_id, subtitle_add_mode, subtitle_add_reply_id,
+};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AudioTrack {
@@ -455,56 +465,6 @@ pub struct PlayerConfig {
     pub ytdl_path: Option<PathBuf>,
 }
 
-/// Sites whose streams MPV can only play by way of `ytdl_hook`.
-///
-/// YouTube hands out one signed URL per track, so the hook stitches the chosen
-/// video and audio back together as an EDL. Those URLs also reject the
-/// open-ended range requests FFmpeg issues when nothing buffers ahead of it,
-/// which is why the demuxer cache has to be forced on for them even though
-/// local streams are better off without it.
-fn needs_ytdl(url: &str) -> bool {
-    const HOSTS: [&str; 4] = [
-        "youtube.com/",
-        "youtu.be/",
-        "www.youtube.com/",
-        "m.youtube.com/",
-    ];
-    let trimmed = url
-        .trim_start_matches("https://")
-        .trim_start_matches("http://");
-    HOSTS.iter().any(|host| trimmed.starts_with(host))
-}
-
-/// Per-file `loadfile` options, or [`None`] when the defaults already suffice.
-fn load_file_options(url: &str, start_at: Option<f64>, auth_token: Option<&str>) -> Option<String> {
-    let mut options = Vec::new();
-    if needs_ytdl(url) {
-        options.push("cache=yes".to_owned());
-    }
-    if let Some(start_at) = start_at.filter(|time| time.is_finite() && *time > 0.0) {
-        options.push(format!("start={start_at:.3}"));
-    }
-    if let Some(token) = auth_token.filter(|token| {
-        !token.is_empty()
-            && token
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    }) {
-        let header = format!("x-stremio-token: {token}");
-        options.push(format!("http-header-fields=%{}%{}", header.len(), header));
-    }
-    (!options.is_empty()).then(|| options.join(","))
-}
-
-/// Formats an explicit extractor path as an MPV `script-opts` entry.
-///
-/// The `%len%` prefix is MPV's escaping for key/value list entries; without it a
-/// comma anywhere in the path would be read as the start of another option.
-pub(crate) fn ytdl_script_opt(path: &std::path::Path) -> String {
-    let path = path.to_string_lossy();
-    format!("ytdl_hook-ytdl_path=%{}%{}", path.len(), path)
-}
-
 #[derive(Clone)]
 pub struct PlaybackController {
     sender: SyncSender<PlaybackCommand>,
@@ -648,20 +608,6 @@ impl PlaybackRuntime {
             actor.join().map_err(|_| MpvError::ActorPanicked)?;
         }
         Ok(())
-    }
-}
-
-fn hardware_decoding_option(enabled: bool) -> &'static str {
-    if !enabled {
-        return "no";
-    }
-    #[cfg(target_os = "windows")]
-    {
-        "d3d11va-copy,auto-copy"
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        "auto-copy"
     }
 }
 
@@ -1045,24 +991,6 @@ fn reselect_audio_track(
         .and_then(|()| client.set_string("aid", active_audio_track))
 }
 
-fn prepend_decoder(base: &str, decoder: &str) -> String {
-    if base.split(',').any(|item| item.trim() == decoder) {
-        base.to_owned()
-    } else if base.trim().is_empty() {
-        decoder.to_owned()
-    } else {
-        format!("{decoder},{base}")
-    }
-}
-
-fn append_filter(base: &str, filter: &str) -> String {
-    if base.trim().is_empty() {
-        filter.to_owned()
-    } else {
-        format!("{base},{filter}")
-    }
-}
-
 fn write_omniphony_config(path: &Path, settings: &OmniphonyAudioSettings) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -1192,13 +1120,6 @@ fn send_osc_packet(socket: &UdpSocket, target: (&str, u16), packet: Vec<u8>) {
     }
 }
 
-fn escape_lavfi_value(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace(':', "\\:")
-        .replace('\'', "\\'")
-}
-
 impl Drop for PlaybackRuntime {
     fn drop(&mut self) {
         if let Some(actor) = self.actor.take() {
@@ -1239,151 +1160,6 @@ fn observe_properties(client: &MpvClient) -> Result<(), MpvError> {
         client.observe(id, name, format)?;
     }
     Ok(())
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-enum SilenceSkipState {
-    #[default]
-    Idle,
-    Scanning {
-        start_pos: f64,
-        saved_mute: bool,
-        saved_speed: f64,
-        deadline: Instant,
-        min_skip_target: f64,
-    },
-}
-
-fn blackout_filter(width: Option<i64>, height: Option<i64>) -> String {
-    if let (Some(w), Some(h)) = (width, height)
-        && w > 0
-        && h > 0
-    {
-        format!("@{SILENCE_BLACKOUT_LABEL}:lavfi=[nullsink,color=c=black:s={w}x{h}]")
-    } else {
-        format!("@{SILENCE_BLACKOUT_LABEL}:lavfi=[drawbox=c=black:t=fill]")
-    }
-}
-
-fn validate_silence_target(target: f64, min_skip_target: f64, duration: f64) -> Option<f64> {
-    if !target.is_finite() || target < min_skip_target {
-        return None;
-    }
-    if duration > 0.0 && target > duration + 1.0 {
-        return None;
-    }
-    Some(target)
-}
-
-/// Parses `lavfi.silence_end` strictly from MPV's `af-metadata/<label>` string.
-/// Ignores `silence_start`, empty objects, and invalid numbers.
-fn parse_silence_end(metadata: &str) -> Option<f64> {
-    let key = "\"lavfi.silence_end\"";
-    if let Some(pos) = metadata.find(key) {
-        let rest = metadata[pos + key.len()..].trim_start();
-        let rest = rest.strip_prefix(':')?.trim_start();
-        let rest = rest.strip_prefix('"').unwrap_or(rest);
-        let num_end = rest
-            .find(|ch: char| !(ch.is_ascii_digit() || ch == '.' || ch == '-'))
-            .unwrap_or(rest.len());
-        let value = rest[..num_end].parse::<f64>().ok()?;
-        return (value.is_finite() && value >= 0.0).then_some(value);
-    }
-    None
-}
-
-fn restore_silence_skip(
-    client: &MpvClient,
-    silence_skip: &mut SilenceSkipState,
-    seek_to: Option<f64>,
-    message: Option<String>,
-    sink: &Arc<dyn Fn(PlaybackEvent) + Send + Sync>,
-) {
-    let prev = std::mem::take(silence_skip);
-    let SilenceSkipState::Scanning {
-        saved_mute,
-        saved_speed,
-        ..
-    } = prev
-    else {
-        return;
-    };
-    let _ = client.command(&["af", "remove", &format!("@{SILENCE_DETECT_LABEL}")]);
-    let _ = client.command(&["vf", "remove", &format!("@{SILENCE_BLACKOUT_LABEL}")]);
-    let _ = client.set_flag("mute", saved_mute);
-    let _ = client.set_double("speed", saved_speed.clamp(0.25, 4.0));
-    if let Some(target) = seek_to.filter(|value| value.is_finite() && *value >= 0.0) {
-        let _ = client.command(&["seek", &target.to_string(), "absolute+exact"]);
-    }
-    sink(PlaybackEvent::SilenceSkipChanged {
-        active: false,
-        message,
-    });
-}
-
-fn start_silence_skip(
-    client: &MpvClient,
-    state: &PlaybackState,
-    silence_skip: &mut SilenceSkipState,
-    threshold_db: i32,
-    min_duration_secs: f64,
-    sink: &Arc<dyn Fn(PlaybackEvent) + Send + Sync>,
-) {
-    if !state.loaded {
-        return;
-    }
-    let threshold = threshold_db.clamp(-80, -5);
-    let min_dur = if min_duration_secs.is_finite() {
-        min_duration_secs.clamp(0.1, 5.0)
-    } else {
-        0.5
-    };
-    let start_pos = state.time.max(0.0);
-    let saved_mute = state.muted;
-    let saved_speed = state.speed.clamp(0.25, 4.0);
-    let af_entry =
-        format!("@{SILENCE_DETECT_LABEL}:lavfi=[silencedetect=noise={threshold}dB:d={min_dur:.2}]");
-    let width = client
-        .get_string("width")
-        .ok()
-        .and_then(|s| s.parse::<i64>().ok());
-    let height = client
-        .get_string("height")
-        .ok()
-        .and_then(|s| s.parse::<i64>().ok());
-    let vf_entry = blackout_filter(width, height);
-
-    let _ = client.command(&["af", "remove", &format!("@{SILENCE_DETECT_LABEL}")]);
-    let _ = client.command(&["vf", "remove", &format!("@{SILENCE_BLACKOUT_LABEL}")]);
-    if client.command(&["af", "add", &af_entry]).is_err() {
-        sink(PlaybackEvent::SilenceSkipChanged {
-            active: false,
-            message: Some("Could not start silence detector".to_owned()),
-        });
-        return;
-    }
-    if client.command(&["vf", "add", &vf_entry]).is_err() {
-        let _ = client.command(&["af", "remove", &format!("@{SILENCE_DETECT_LABEL}")]);
-        sink(PlaybackEvent::SilenceSkipChanged {
-            active: false,
-            message: Some("Could not start blackout filter".to_owned()),
-        });
-        return;
-    }
-    let _ = client.set_flag("pause", false);
-    let _ = client.set_flag("mute", true);
-    let _ = client.set_double("speed", SILENCE_SKIP_SPEED);
-    *silence_skip = SilenceSkipState::Scanning {
-        start_pos,
-        saved_mute,
-        saved_speed,
-        deadline: Instant::now() + SILENCE_SKIP_TIMEOUT,
-        min_skip_target: start_pos + SILENCE_SKIP_MIN_OFFSET_SECS,
-    };
-    sink(PlaybackEvent::SilenceSkipChanged {
-        active: true,
-        message: Some("Skipping to silence… press Tab to cancel".to_owned()),
-    });
 }
 
 fn actor_loop(
@@ -1528,86 +1304,6 @@ unsafe extern "C" fn wakeup_actor(context: *mut c_void) {
     // callback is unregistered at actor shutdown.
     let wake = unsafe { &*context.cast::<ActorWake>() };
     wake.signal();
-}
-
-fn subtitle_add_mode(select: bool) -> &'static str {
-    if select { "select" } else { "auto" }
-}
-
-fn subtitle_add_reply_id(request_id: Option<u64>) -> u64 {
-    request_id.map_or(ADD_SUBTITLE_COMMAND_REPLY_ID, |id| {
-        ADD_SUBTITLE_TRACKED_REPLY_BASE.saturating_add(id)
-    })
-}
-
-fn abort_subtitle_commands(client: &MpvClient, in_flight: &mut HashSet<u64>) {
-    client.abort_async_command(ADD_SUBTITLE_COMMAND_REPLY_ID);
-    for reply_id in in_flight.drain() {
-        client.abort_async_command(reply_id);
-    }
-}
-
-struct PendingAddonSubtitle {
-    url: String,
-    mode: &'static str,
-    title: String,
-    language: String,
-}
-
-#[derive(Default)]
-struct AddonSubtitleQueue {
-    pending: VecDeque<PendingAddonSubtitle>,
-    in_flight: HashSet<u64>,
-    next_seq: u64,
-}
-
-impl AddonSubtitleQueue {
-    fn enqueue(&mut self, item: PendingAddonSubtitle, client: &MpvClient) {
-        self.pending.push_back(item);
-        self.drain(client);
-    }
-
-    fn on_reply(&mut self, reply_id: u64, client: &MpvClient) -> bool {
-        if self.in_flight.remove(&reply_id) {
-            self.drain(client);
-            true
-        } else {
-            false
-        }
-    }
-
-    fn drain(&mut self, client: &MpvClient) {
-        while self.in_flight.len() < MAX_IN_FLIGHT_ADDON_SUBTITLES {
-            let Some(item) = self.pending.pop_front() else {
-                break;
-            };
-            let seq = self.next_seq;
-            self.next_seq = self.next_seq.wrapping_add(1) % (ADD_SUBTITLE_ADDON_REPLY_BASE - 1);
-            let reply_id = ADD_SUBTITLE_ADDON_REPLY_BASE + seq;
-            match client.command_async(
-                reply_id,
-                &["sub-add", &item.url, item.mode, &item.title, &item.language],
-            ) {
-                Ok(()) => {
-                    self.in_flight.insert(reply_id);
-                }
-                Err(error) => {
-                    tracing::warn!(%error, title = %item.title, "failed to enqueue addon subtitle");
-                }
-            }
-        }
-    }
-
-    fn cancel_all(&mut self, client: &MpvClient) {
-        self.pending.clear();
-        for reply_id in self.in_flight.drain() {
-            client.abort_async_command(reply_id);
-        }
-    }
-}
-
-fn is_addon_subtitle_reply_id(reply_id: u64) -> bool {
-    (ADD_SUBTITLE_ADDON_REPLY_BASE..ADD_SUBTITLE_TRACKED_REPLY_BASE).contains(&reply_id)
 }
 
 #[expect(
@@ -2170,193 +1866,6 @@ fn handle_end_file(
     sink(PlaybackEvent::Ended { reason, error });
 }
 
-fn check_silence_metadata_event(
-    event: &MpvEvent,
-    silence_skip: &SilenceSkipState,
-    duration: f64,
-) -> Option<f64> {
-    let SilenceSkipState::Scanning {
-        min_skip_target, ..
-    } = *silence_skip
-    else {
-        return None;
-    };
-    if event.data.is_null() {
-        return None;
-    }
-    // SAFETY: EVENT_PROPERTY_CHANGE data is MpvEventProperty for this event lifetime.
-    let property = unsafe { &*(event.data as *const MpvEventProperty) };
-    if property.name.is_null() || property.format != FORMAT_STRING {
-        return None;
-    }
-    // SAFETY: MPV property names are NUL-terminated strings.
-    let name = unsafe { CStr::from_ptr(property.name) }.to_bytes();
-    if name != b"af-metadata/stremio_silencedetect" {
-        return None;
-    }
-    let raw = property_string(property)?;
-    let silence_end = parse_silence_end(&raw)?;
-    validate_silence_target(silence_end, min_skip_target, duration)
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PropertyUpdate {
-    StateOnly,
-    Chapters,
-    Hdr,
-}
-
-fn update_property(event: &MpvEvent, state: &mut PlaybackState) -> PropertyUpdate {
-    if event.data.is_null() {
-        return PropertyUpdate::StateOnly;
-    }
-    // SAFETY: PROPERTY_CHANGE data has this layout for the event lifetime.
-    let property = unsafe { &*(event.data as *const MpvEventProperty) };
-    if property.name.is_null() || property.format == FORMAT_NONE {
-        return PropertyUpdate::StateOnly;
-    }
-    // SAFETY: MPV property names are null-terminated strings.
-    let name = unsafe { CStr::from_ptr(property.name) }.to_string_lossy();
-    match name.as_ref() {
-        "pause" => state.paused = property_flag(property).unwrap_or(state.paused),
-        "time-pos" => state.time = property_double(property).unwrap_or(state.time).max(0.0),
-        "duration" => {
-            state.duration = property_double(property).unwrap_or(state.duration).max(0.0);
-            if !state.chapters.is_empty() {
-                let mut chapters = state.chapters.to_vec();
-                normalize_chapter_ends(&mut chapters, state.duration);
-                state.chapters = chapters.into();
-                return PropertyUpdate::Chapters;
-            }
-        }
-        "demuxer-cache-time" => {
-            state.buffered_until = property_double(property)
-                .unwrap_or(state.buffered_until)
-                .max(0.0)
-        }
-        "paused-for-cache" => state.buffering = property_flag(property).unwrap_or(state.buffering),
-        "seeking" => state.seeking = property_flag(property).unwrap_or(state.seeking),
-        "volume" => {
-            state.volume =
-                (property_double(property).unwrap_or(state.volume * 100.0) / 100.0).clamp(0.0, 2.0)
-        }
-        "mute" => state.muted = property_flag(property).unwrap_or(state.muted),
-        "speed" => state.speed = property_double(property).unwrap_or(state.speed),
-        "aid" => state.active_audio_track = property_track_id(property),
-        "sid" => state.active_subtitle_track = property_track_id(property),
-        "secondary-sid" => state.active_secondary_subtitle_track = property_track_id(property),
-        "filename" => state.filename = property_string(property),
-        "file-size" => {
-            state.file_size = property_int64(property).and_then(|size| u64::try_from(size).ok())
-        }
-        "file-format" => state.file_format = property_string(property),
-        "video-format" => state.video_format = property_string(property),
-        "audio-codec-name" => state.audio_format = property_string(property),
-        "hwdec-current" => state.hardware_decoder = property_string(property),
-        "cache-buffering-state" => {
-            state.cache_buffering_percent = property_int64(property)
-                .map(|percent| percent as f64)
-                .unwrap_or(state.cache_buffering_percent)
-                .clamp(0.0, 100.0)
-        }
-        "chapter-list" => {
-            if let Some(node) = property_node(property) {
-                let mut chapters = parse_chapters(node);
-                normalize_chapter_ends(&mut chapters, state.duration);
-                state.chapters = chapters.into();
-                return PropertyUpdate::Chapters;
-            }
-        }
-        "video-params/primaries" => {
-            state.video_primaries = property_string(property);
-            update_hdr_content(state);
-            return PropertyUpdate::Hdr;
-        }
-        "video-params/gamma" => {
-            state.video_transfer = property_string(property);
-            update_hdr_content(state);
-            return PropertyUpdate::Hdr;
-        }
-        "track-list" => {
-            if let Some(node) = property_node(property) {
-                let (audio, subtitles) = parse_tracks(node);
-                state.audio_tracks = audio.into();
-                state.subtitle_tracks = subtitles.into();
-            }
-        }
-        _ => {}
-    }
-    PropertyUpdate::StateOnly
-}
-
-fn property_track_id(property: &MpvEventProperty) -> Option<String> {
-    property_string(property).filter(|value| value != "no" && value != "auto")
-}
-
-fn update_hdr_content(state: &mut PlaybackState) {
-    let wide_primaries = state.video_primaries.as_deref().is_some_and(|value| {
-        value.eq_ignore_ascii_case("bt.2020") || value.eq_ignore_ascii_case("bt.2020-ncl")
-    });
-    let hdr_transfer = state.video_transfer.as_deref().is_some_and(|value| {
-        value.eq_ignore_ascii_case("pq")
-            || value.eq_ignore_ascii_case("smpte2084")
-            || value.eq_ignore_ascii_case("hlg")
-            || value.eq_ignore_ascii_case("arib-std-b67")
-    });
-    state.hdr_content = wide_primaries && hdr_transfer;
-}
-
-fn property_flag(property: &MpvEventProperty) -> Option<bool> {
-    if property.format != FORMAT_FLAG || property.data.is_null() {
-        return None;
-    }
-    // SAFETY: FORMAT_FLAG data points to a C int for this event lifetime.
-    Some(unsafe { *(property.data as *const c_int) } != 0)
-}
-
-fn property_double(property: &MpvEventProperty) -> Option<f64> {
-    if property.format != FORMAT_DOUBLE || property.data.is_null() {
-        return None;
-    }
-    // SAFETY: FORMAT_DOUBLE data points to a double for this event lifetime.
-    Some(unsafe { *(property.data as *const f64) })
-}
-
-fn property_int64(property: &MpvEventProperty) -> Option<i64> {
-    if property.format != FORMAT_INT64 || property.data.is_null() {
-        return None;
-    }
-    // SAFETY: FORMAT_INT64 data points to int64_t for this event lifetime.
-    Some(unsafe { *(property.data as *const i64) })
-}
-
-fn property_string(property: &MpvEventProperty) -> Option<String> {
-    if property.format != FORMAT_STRING || property.data.is_null() {
-        return None;
-    }
-    // SAFETY: FORMAT_STRING event data points to a char pointer.
-    let value = unsafe { *(property.data as *const *const c_char) };
-    if value.is_null() {
-        None
-    } else {
-        // SAFETY: MPV provides a null-terminated string for the event lifetime.
-        Some(
-            unsafe { CStr::from_ptr(value) }
-                .to_string_lossy()
-                .into_owned(),
-        )
-    }
-}
-
-fn property_node(property: &MpvEventProperty) -> Option<&MpvNode> {
-    if property.format != FORMAT_NODE || property.data.is_null() {
-        None
-    } else {
-        // SAFETY: FORMAT_NODE data points to an mpv_node for the event lifetime.
-        Some(unsafe { &*(property.data as *const MpvNode) })
-    }
-}
-
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::{PlaybackRuntime, PlayerConfig, hardware_decoding_option};
@@ -2386,223 +1895,18 @@ mod tests {
     }
 }
 
-fn parse_tracks(node: &MpvNode) -> (Vec<AudioTrack>, Vec<SubtitleTrack>) {
-    let Some(entries) = node_list(node, FORMAT_NODE_ARRAY) else {
-        return (Vec::new(), Vec::new());
-    };
-    let mut audio = Vec::new();
-    let mut subtitles = Vec::new();
-    for entry in entries {
-        let Some(map) = node_map(entry) else {
-            continue;
-        };
-        let Some(values) = (!map.values.is_null()).then_some(map.values) else {
-            continue;
-        };
-        let Some(keys) = (!map.keys.is_null()).then_some(map.keys) else {
-            continue;
-        };
-        let Some(len) = usize::try_from(map.num).ok() else {
-            continue;
-        };
-
-        let mut kind = None;
-        let mut id = None;
-        let mut title = None;
-        let mut language = None;
-        let mut codec = None;
-        let mut selected = false;
-        let mut external = false;
-        let mut source_url = None;
-        for index in 0..len {
-            // SAFETY: MPV guarantees both map arrays contain `num` entries.
-            let key = unsafe { *keys.add(index) };
-            if key.is_null() {
-                continue;
-            }
-            // SAFETY: MPV map keys are null-terminated and values has the same length.
-            let key = unsafe { CStr::from_ptr(key) }.to_bytes();
-            let value = unsafe { &*values.add(index) };
-            match key {
-                b"type" => {
-                    kind = node_string_bytes(value).and_then(|value| match value {
-                        b"audio" => Some(TrackKind::Audio),
-                        b"sub" => Some(TrackKind::Subtitle),
-                        _ => None,
-                    });
-                }
-                b"id" => id = node_int(value).map(|id| id.to_string()),
-                b"title" => title = node_string(value),
-                b"lang" => language = node_string(value),
-                b"codec" => codec = node_string(value),
-                b"selected" => selected = node_flag(value).unwrap_or(false),
-                b"external" => external = node_flag(value).unwrap_or(false),
-                b"external-filename" => source_url = node_string(value),
-                _ => {}
-            }
-        }
-
-        let Some(id) = id else { continue };
-        match kind {
-            Some(TrackKind::Audio) => audio.push(AudioTrack {
-                id,
-                title,
-                language,
-                codec,
-                selected,
-            }),
-            Some(TrackKind::Subtitle) => subtitles.push(SubtitleTrack {
-                id,
-                title,
-                language,
-                codec,
-                selected,
-                external,
-                source_url,
-            }),
-            _ => {}
-        }
-    }
-    (audio, subtitles)
-}
-
-fn parse_chapters(node: &MpvNode) -> Vec<Chapter> {
-    let Some(entries) = node_list(node, FORMAT_NODE_ARRAY) else {
-        return Vec::new();
-    };
-    let mut chapters = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let Some(map) = node_map(entry) else {
-            continue;
-        };
-        let Some(values) = (!map.values.is_null()).then_some(map.values) else {
-            continue;
-        };
-        let Some(keys) = (!map.keys.is_null()).then_some(map.keys) else {
-            continue;
-        };
-        let Some(len) = usize::try_from(map.num).ok() else {
-            continue;
-        };
-
-        let mut start = None;
-        let mut title = None;
-        for index in 0..len {
-            // SAFETY: MPV guarantees both map arrays contain `num` entries.
-            let key = unsafe { *keys.add(index) };
-            if key.is_null() {
-                continue;
-            }
-            // SAFETY: MPV map keys are null-terminated and values has the same length.
-            let key = unsafe { CStr::from_ptr(key) }.to_bytes();
-            let value = unsafe { &*values.add(index) };
-            match key {
-                b"time" => start = node_double(value),
-                b"title" => title = node_string(value),
-                _ => {}
-            }
-        }
-        let Some(start) = start.filter(|value| value.is_finite() && *value >= 0.0) else {
-            continue;
-        };
-        let index = chapters.len();
-        chapters.push(Chapter {
-            index,
-            title: title
-                .filter(|title| !title.trim().is_empty())
-                .unwrap_or_else(|| format!("Chapter {}", index + 1)),
-            start,
-            end: start,
-        });
-    }
-    chapters.sort_by(|left, right| left.start.total_cmp(&right.start));
-    for (index, chapter) in chapters.iter_mut().enumerate() {
-        chapter.index = index;
-    }
-    chapters
-}
-
-fn normalize_chapter_ends(chapters: &mut [Chapter], duration: f64) {
-    for index in 0..chapters.len() {
-        let start = chapters[index].start;
-        let end = chapters
-            .get(index + 1)
-            .map(|next| next.start)
-            .unwrap_or(duration)
-            .max(start);
-        chapters[index].end = end;
-    }
-}
-
-#[derive(Clone, Copy)]
-enum TrackKind {
-    Audio,
-    Subtitle,
-}
-
-fn node_list(node: &MpvNode, expected_format: c_int) -> Option<&[MpvNode]> {
-    if node.format != expected_format {
-        return None;
-    }
-    // SAFETY: The active union member for NODE_ARRAY/NODE_MAP is `list`.
-    let list = unsafe { node.value.list };
-    if list.is_null() {
-        return Some(&[]);
-    }
-    // SAFETY: MPV guarantees num non-negative and values contains num entries.
-    let list = unsafe { &*list };
-    let len = usize::try_from(list.num).ok()?;
-    if len == 0 {
-        Some(&[])
-    } else if list.values.is_null() {
-        None
-    } else {
-        // SAFETY: Validated non-null values and MPV-provided length.
-        Some(unsafe { std::slice::from_raw_parts(list.values, len) })
-    }
-}
-
-fn node_map(node: &MpvNode) -> Option<&MpvNodeList> {
-    if node.format != FORMAT_NODE_MAP {
-        return None;
-    }
-    // SAFETY: The active union member for NODE_MAP is `list`.
-    let list = unsafe { node.value.list };
-    (!list.is_null()).then(|| unsafe { &*list })
-}
-
-fn node_string_bytes(node: &MpvNode) -> Option<&[u8]> {
-    if node.format != FORMAT_STRING {
-        return None;
-    }
-    // SAFETY: Active union member for FORMAT_STRING is string.
-    let value = unsafe { node.value.string };
-    (!value.is_null()).then(|| unsafe { CStr::from_ptr(value) }.to_bytes())
-}
-
-fn node_string(node: &MpvNode) -> Option<String> {
-    node_string_bytes(node).map(|value| String::from_utf8_lossy(value).into_owned())
-}
-
-fn node_int(node: &MpvNode) -> Option<i64> {
-    (node.format == FORMAT_INT64).then_some(unsafe { node.value.int64 })
-}
-
-fn node_double(node: &MpvNode) -> Option<f64> {
-    (node.format == FORMAT_DOUBLE).then_some(unsafe { node.value.double_ })
-}
-
-fn node_flag(node: &MpvNode) -> Option<bool> {
-    (node.format == FORMAT_FLAG).then_some(unsafe { node.value.flag != 0 })
-}
-
 #[cfg(test)]
 mod logic_tests {
+    use super::nodes::normalize_chapter_ends;
+    use super::silence::{blackout_filter, parse_silence_end, validate_silence_target};
+    use super::subtitles::{
+        ADD_SUBTITLE_ADDON_REPLY_BASE, ADD_SUBTITLE_COMMAND_REPLY_ID,
+        ADD_SUBTITLE_TRACKED_REPLY_BASE, is_addon_subtitle_reply_id, subtitle_add_mode,
+        subtitle_add_reply_id,
+    };
     use super::{
-        ADD_SUBTITLE_COMMAND_REPLY_ID, ADD_SUBTITLE_TRACKED_REPLY_BASE, Chapter, HdrMode,
-        append_filter, blackout_filter, escape_lavfi_value, hdr_properties, load_file_options,
-        normalize_chapter_ends, parse_silence_end, prepend_decoder, subtitle_add_mode,
-        subtitle_add_reply_id, validate_ab_loop, validate_silence_target,
+        Chapter, HdrMode, append_filter, escape_lavfi_value, hdr_properties, load_file_options,
+        prepend_decoder, validate_ab_loop,
     };
 
     #[test]
@@ -2655,13 +1959,9 @@ mod logic_tests {
             subtitle_add_reply_id(Some(7)),
             ADD_SUBTITLE_TRACKED_REPLY_BASE + 7
         );
-        assert!(super::is_addon_subtitle_reply_id(
-            super::ADD_SUBTITLE_ADDON_REPLY_BASE
-        ));
-        assert!(!super::is_addon_subtitle_reply_id(
-            ADD_SUBTITLE_COMMAND_REPLY_ID
-        ));
-        assert!(!super::is_addon_subtitle_reply_id(
+        assert!(is_addon_subtitle_reply_id(ADD_SUBTITLE_ADDON_REPLY_BASE));
+        assert!(!is_addon_subtitle_reply_id(ADD_SUBTITLE_COMMAND_REPLY_ID));
+        assert!(!is_addon_subtitle_reply_id(
             ADD_SUBTITLE_TRACKED_REPLY_BASE + 1
         ));
     }

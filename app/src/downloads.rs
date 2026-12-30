@@ -132,6 +132,123 @@ pub struct DownloadManager {
     bandwidth_gate: Arc<Mutex<std::time::Instant>>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TransferOutcome {
+    Paused { downloaded: u64 },
+    Completed { downloaded: u64 },
+}
+
+#[async_trait::async_trait]
+trait TransferControl: Send {
+    async fn throttle(&mut self, bytes: u64, cancellation: &CancellationToken) -> bool;
+    async fn progress(
+        &mut self,
+        downloaded: u64,
+        bytes_total: Option<u64>,
+        persist: bool,
+    ) -> Result<(), DownloadError>;
+}
+
+struct JobTransfer<'a> {
+    manager: &'a DownloadManager,
+    job_id: &'a str,
+}
+
+#[async_trait::async_trait]
+impl TransferControl for JobTransfer<'_> {
+    async fn throttle(&mut self, bytes: u64, cancellation: &CancellationToken) -> bool {
+        self.manager.throttle(bytes, cancellation).await
+    }
+
+    async fn progress(
+        &mut self,
+        downloaded: u64,
+        bytes_total: Option<u64>,
+        persist: bool,
+    ) -> Result<(), DownloadError> {
+        if persist {
+            update_progress(
+                self.job_id,
+                DownloadState::Downloading,
+                downloaded,
+                bytes_total,
+            )
+            .await?;
+        }
+        let _ = self.manager.progress.send(Some(DownloadProgress {
+            job_id: self.job_id.to_owned(),
+            state: DownloadState::Downloading,
+            bytes_downloaded: downloaded,
+            bytes_total,
+        }));
+        Ok(())
+    }
+}
+
+/// Streams a response body into the `.part` file and returns only after the
+/// on-disk byte count matches any declared `Content-Length`/`Content-Range`
+/// total. A truncated body returns `Incomplete` and leaves the partial file
+/// intact for a later ranged resume; only a fully verified body reports
+/// `Completed`.
+async fn transfer_response_to_part<C: TransferControl>(
+    response: reqwest::Response,
+    part_path: &Path,
+    resume_from: u64,
+    bytes_total: Option<u64>,
+    cancellation: &CancellationToken,
+    control: &mut C,
+) -> Result<TransferOutcome, DownloadError> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(part_path)
+        .await
+        .map_err(|_| DownloadError::Filesystem)?;
+    let mut downloaded = resume_from;
+    let mut last_persisted_bytes = downloaded;
+    let mut last_persisted_at = std::time::Instant::now();
+    let mut stream = response.bytes_stream();
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(60), stream.next())
+            .await
+            .map_err(|_| DownloadError::Network)?;
+        let Some(chunk) = next else {
+            break;
+        };
+        if cancellation.is_cancelled() {
+            file.flush().await.map_err(|_| DownloadError::Filesystem)?;
+            control.progress(downloaded, bytes_total, true).await?;
+            return Ok(TransferOutcome::Paused { downloaded });
+        }
+        let chunk = chunk.map_err(|_| DownloadError::Network)?;
+        if !control.throttle(chunk.len() as u64, cancellation).await {
+            file.flush().await.map_err(|_| DownloadError::Filesystem)?;
+            control.progress(downloaded, bytes_total, true).await?;
+            return Ok(TransferOutcome::Paused { downloaded });
+        }
+        file.write_all(&chunk)
+            .await
+            .map_err(|_| DownloadError::Filesystem)?;
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        let bytes_delta = downloaded.saturating_sub(last_persisted_bytes);
+        let persist =
+            bytes_delta >= 1024 * 1024 || last_persisted_at.elapsed() >= Duration::from_millis(500);
+        control.progress(downloaded, bytes_total, persist).await?;
+        if persist {
+            last_persisted_bytes = downloaded;
+            last_persisted_at = std::time::Instant::now();
+        }
+    }
+    file.flush().await.map_err(|_| DownloadError::Filesystem)?;
+    drop(file);
+    if let Some(total) = bytes_total
+        && downloaded != total
+    {
+        return Err(DownloadError::Incomplete);
+    }
+    Ok(TransferOutcome::Completed { downloaded })
+}
+
 pub async fn list_jobs(profile_id: &str) -> Result<Vec<DownloadJob>, DownloadError> {
     let conn = crate::db::get_conn()
         .await
@@ -743,67 +860,23 @@ impl DownloadManager {
             bytes_total,
         )
         .await?;
-        let mut file = tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&part_path)
-            .await
-            .map_err(|_| DownloadError::Filesystem)?;
-        let mut downloaded = resume_from;
-        let mut last_persisted_bytes = downloaded;
-        let mut last_persisted_at = std::time::Instant::now();
-        let mut stream = response.bytes_stream();
-        loop {
-            let next = tokio::time::timeout(Duration::from_secs(60), stream.next())
-                .await
-                .map_err(|_| DownloadError::Network)?;
-            let Some(chunk) = next else {
-                break;
-            };
-            if cancellation.is_cancelled() {
-                file.flush().await.map_err(|_| DownloadError::Filesystem)?;
-                let _ =
-                    update_progress(&job.id, DownloadState::Downloading, downloaded, bytes_total)
-                        .await;
-                return Ok(());
-            }
-            let chunk = chunk.map_err(|_| DownloadError::Network)?;
-            if !self.throttle(chunk.len() as u64, &cancellation).await {
-                file.flush().await.map_err(|_| DownloadError::Filesystem)?;
-                let _ =
-                    update_progress(&job.id, DownloadState::Downloading, downloaded, bytes_total)
-                        .await;
-                return Ok(());
-            }
-            file.write_all(&chunk)
-                .await
-                .map_err(|_| DownloadError::Filesystem)?;
-            downloaded = downloaded.saturating_add(chunk.len() as u64);
-            let bytes_delta = downloaded.saturating_sub(last_persisted_bytes);
-            if bytes_delta >= 1024 * 1024
-                || last_persisted_at.elapsed() >= Duration::from_millis(500)
-            {
-                update_progress(&job.id, DownloadState::Downloading, downloaded, bytes_total)
-                    .await?;
-                last_persisted_bytes = downloaded;
-                last_persisted_at = std::time::Instant::now();
-            }
-            let _ = self.progress.send(Some(DownloadProgress {
-                job_id: job.id.clone(),
-                state: DownloadState::Downloading,
-                bytes_downloaded: downloaded,
-                bytes_total,
-            }));
-        }
-        file.flush().await.map_err(|_| DownloadError::Filesystem)?;
-        drop(file);
-        // Never mark a truncated response as completed: keep the .part file so
-        // the job can be resumed and surface the failure to the caller.
-        if let Some(total) = bytes_total
-            && downloaded != total
-        {
-            return Err(DownloadError::Incomplete);
-        }
+        let mut transfer = JobTransfer {
+            manager: self,
+            job_id: &job.id,
+        };
+        let outcome = transfer_response_to_part(
+            response,
+            &part_path,
+            resume_from,
+            bytes_total,
+            &cancellation,
+            &mut transfer,
+        )
+        .await?;
+        let downloaded = match outcome {
+            TransferOutcome::Paused { .. } => return Ok(()),
+            TransferOutcome::Completed { downloaded } => downloaded,
+        };
         tokio::fs::rename(&part_path, &job.destination)
             .await
             .map_err(|_| DownloadError::Filesystem)?;
@@ -1162,5 +1235,182 @@ mod tests {
             part_path(Path::new("C:/Media/Movie.mkv")),
             PathBuf::from("C:/Media/Movie.mkv.part")
         );
+    }
+
+    struct TestControl {
+        throttle: bool,
+        progress_calls: u64,
+    }
+
+    #[async_trait::async_trait]
+    impl TransferControl for TestControl {
+        async fn throttle(&mut self, _bytes: u64, _cancellation: &CancellationToken) -> bool {
+            self.throttle
+        }
+
+        async fn progress(
+            &mut self,
+            _downloaded: u64,
+            _bytes_total: Option<u64>,
+            _persist: bool,
+        ) -> Result<(), DownloadError> {
+            self.progress_calls += 1;
+            Ok(())
+        }
+    }
+
+    async fn test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("stremio-{name}-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(&dir).await.expect("temp dir");
+        dir
+    }
+
+    async fn serve_raw_http(response: Vec<u8>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test server");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket.write_all(&response).await;
+            let _ = socket.shutdown().await;
+        });
+        format!("http://{addr}/file.bin")
+    }
+
+    fn test_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("test client")
+    }
+
+    #[tokio::test]
+    async fn transfer_marks_completed_only_when_all_declared_bytes_arrive() {
+        let dir = test_dir("complete").await;
+        let url = serve_raw_http(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec(),
+        )
+        .await;
+        let response = test_client().get(&url).send().await.expect("response");
+        let part = dir.join("movie.mp4.part");
+        let mut control = TestControl {
+            throttle: true,
+            progress_calls: 0,
+        };
+        let outcome = transfer_response_to_part(
+            response,
+            &part,
+            0,
+            Some(5),
+            &CancellationToken::new(),
+            &mut control,
+        )
+        .await
+        .expect("transfer");
+        assert_eq!(outcome, TransferOutcome::Completed { downloaded: 5 });
+        assert_eq!(tokio::fs::read(&part).await.expect("read"), b"hello");
+        assert!(control.progress_calls >= 1);
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn truncated_response_is_rejected_and_keeps_part_file_for_resume() {
+        let dir = test_dir("truncated").await;
+        let url = serve_raw_http(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhello".to_vec(),
+        )
+        .await;
+        let response = test_client().get(&url).send().await.expect("response");
+        let part = dir.join("movie.mp4.part");
+        let mut control = TestControl {
+            throttle: true,
+            progress_calls: 0,
+        };
+        let result = transfer_response_to_part(
+            response,
+            &part,
+            0,
+            Some(100),
+            &CancellationToken::new(),
+            &mut control,
+        )
+        .await;
+        assert!(
+            matches!(
+                result,
+                Err(DownloadError::Network) | Err(DownloadError::Incomplete)
+            ),
+            "truncated stream must never complete: {result:?}"
+        );
+        let retained = tokio::fs::read(&part).await.expect("part retained");
+        assert!(retained.len() < 100);
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn ranged_resume_appends_server_slice_and_reaches_declared_total() {
+        let dir = test_dir("resume").await;
+        let part = dir.join("movie.mp4.part");
+        tokio::fs::write(&part, b"hello").await.expect("seed part");
+        let url = serve_raw_http(
+            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 5-9/10\r\nContent-Length: 5\r\nConnection: close\r\n\r\nworld"
+                .to_vec(),
+        )
+        .await;
+        let response = test_client()
+            .get(&url)
+            .header(RANGE, "bytes=5-")
+            .send()
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        let mut control = TestControl {
+            throttle: true,
+            progress_calls: 0,
+        };
+        let outcome = transfer_response_to_part(
+            response,
+            &part,
+            5,
+            Some(10),
+            &CancellationToken::new(),
+            &mut control,
+        )
+        .await
+        .expect("resume transfer");
+        assert_eq!(outcome, TransferOutcome::Completed { downloaded: 10 });
+        assert_eq!(tokio::fs::read(&part).await.expect("read"), b"helloworld");
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn paused_transfer_flushes_partial_bytes_without_completing() {
+        let dir = test_dir("paused").await;
+        let url = serve_raw_http(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec(),
+        )
+        .await;
+        let response = test_client().get(&url).send().await.expect("response");
+        let part = dir.join("movie.mp4.part");
+        let mut control = TestControl {
+            throttle: false,
+            progress_calls: 0,
+        };
+        let outcome = transfer_response_to_part(
+            response,
+            &part,
+            0,
+            Some(5),
+            &CancellationToken::new(),
+            &mut control,
+        )
+        .await
+        .expect("transfer");
+        assert_eq!(outcome, TransferOutcome::Paused { downloaded: 0 });
+        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 }
