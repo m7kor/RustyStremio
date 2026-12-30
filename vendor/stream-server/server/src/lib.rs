@@ -1268,6 +1268,14 @@ async fn local_security_guard(
     next.run(req).await
 }
 
+async fn root_redirect(State(state): State<AppState>) -> Redirect {
+    let encoded_url = urlencoding::encode(&state.base_url);
+    Redirect::temporary(&format!(
+        "https://web.stremio.com/#/?streamingServer={}",
+        encoded_url
+    ))
+}
+
 #[cfg(test)]
 mod security_tests {
     use super::*;
@@ -1407,12 +1415,4 @@ mod security_tests {
             StatusCode::OK
         );
     }
-}
-
-async fn root_redirect(State(state): State<AppState>) -> Redirect {
-    let encoded_url = urlencoding::encode(&state.base_url);
-    Redirect::temporary(&format!(
-        "https://web.stremio.com/#/?streamingServer={}",
-        encoded_url
-    ))
 }

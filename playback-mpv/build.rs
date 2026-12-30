@@ -236,7 +236,7 @@ fn ensure_cached_sdk(
     }
     fs::create_dir_all(&extract_dir)?;
     let extraction_result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        sevenz_rust::decompress_file(&archive, &extract_dir).map_err(|error| {
+        sevenz_rust2::decompress_file(&archive, &extract_dir).map_err(|error| {
             io::Error::other(format!(
                 "failed to extract pinned MPV archive {}: {error}",
                 archive.display()

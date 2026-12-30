@@ -1418,7 +1418,7 @@ impl<B: TorrentBackend + 'static> BackendEngineFS<B> {
 impl BackendEngineFS<LibrqbitBackend> {
     pub async fn new(
         root_dir: std::path::PathBuf,
-        _cache_config: EngineCacheConfig,
+        _cache_config: crate::backend::priorities::EngineCacheConfig,
     ) -> Result<Self> {
         let download_dir = root_dir.join("rqbit-downloads");
         let (backend, restored) = LibrqbitBackend::new(download_dir.clone()).await?;

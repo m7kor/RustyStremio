@@ -180,7 +180,7 @@ pub(crate) fn launch_external_player(
         };
         let args = external_player_args(kind, url, start_secs, subtitle_url);
         std::process::Command::new(exe).args(args).spawn()?;
-        return Ok(true);
+        Ok(true)
     }
     #[cfg(not(target_os = "windows"))]
     {

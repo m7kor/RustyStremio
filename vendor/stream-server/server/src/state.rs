@@ -449,8 +449,10 @@ mod tests {
 
     #[test]
     fn serialize_settings_redacts_proxy_password_when_keyring_succeeds() {
-        let mut settings = ServerSettings::default();
-        settings.bt_proxy_password = "super-secret-password".to_string();
+        let settings = ServerSettings {
+            bt_proxy_password: "super-secret-password".to_string(),
+            ..Default::default()
+        };
 
         let json = serialize_settings_with_backend(&settings, |pw| {
             assert_eq!(pw, "super-secret-password");
@@ -462,8 +464,10 @@ mod tests {
 
     #[test]
     fn serialize_settings_retains_proxy_password_when_keyring_unavailable() {
-        let mut settings = ServerSettings::default();
-        settings.bt_proxy_password = "fallback-password".to_string();
+        let settings = ServerSettings {
+            bt_proxy_password: "fallback-password".to_string(),
+            ..Default::default()
+        };
 
         let json = serialize_settings_with_backend(&settings, |_| Err("locked".to_string()))
             .expect("serialize settings");

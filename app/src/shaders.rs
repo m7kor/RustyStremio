@@ -672,6 +672,7 @@ pub async fn download_shaders_if_needed(config_dir: &Path) -> Result<()> {
         let mut archive = zip::ZipArchive::new(cursor)
             .context("Failed to parse downloaded shader zip archive")?;
 
+        const MAX_SHADER_ENTRY_BYTES: u64 = 8 * 1024 * 1024;
         let mut extracted_count = 0;
         for i in 0..archive.len() {
             let mut file = match archive.by_index(i) {
@@ -679,29 +680,45 @@ pub async fn download_shaders_if_needed(config_dir: &Path) -> Result<()> {
                 Err(_) => continue,
             };
 
-            let name = file.name().to_string();
-            if name.contains("__MACOSX") {
+            if file.is_symlink() || !file.is_file() {
+                continue;
+            }
+            let Some(path) = file.enclosed_name() else {
+                continue;
+            };
+            if path.to_string_lossy().contains("__MACOSX") {
                 continue;
             }
 
-            let path = std::path::Path::new(&name);
             if let Some(ext) = path.extension()
                 && ext == "glsl"
-                    && let Some(file_name) = path.file_name() {
-                        let dest_path = shaders_dir.join(file_name);
-                        let mut out_file = match std::fs::File::create(&dest_path) {
-                            Ok(f) => f,
-                            Err(err) => {
-                                warn!(error = %err, path = %dest_path.display(), "Failed to create shader file");
-                                continue;
-                            }
-                        };
-                        if let Err(err) = std::io::copy(&mut file, &mut out_file) {
-                            warn!(error = %err, path = %dest_path.display(), "Failed to write shader file");
-                        } else {
-                            extracted_count += 1;
-                        }
+                && let Some(file_name) = path.file_name()
+            {
+                let dest_path = shaders_dir.join(file_name);
+                let mut out_file = match std::fs::File::create(&dest_path) {
+                    Ok(f) => f,
+                    Err(err) => {
+                        warn!(error = %err, path = %dest_path.display(), "Failed to create shader file");
+                        continue;
                     }
+                };
+                let mut limited = std::io::Read::take(&mut file, MAX_SHADER_ENTRY_BYTES + 1);
+                match std::io::copy(&mut limited, &mut out_file) {
+                    Ok(copied) if copied <= MAX_SHADER_ENTRY_BYTES => {
+                        extracted_count += 1;
+                    }
+                    Ok(_) => {
+                        drop(out_file);
+                        let _ = std::fs::remove_file(&dest_path);
+                        warn!(path = %dest_path.display(), "Skipped oversized shader archive entry");
+                    }
+                    Err(err) => {
+                        drop(out_file);
+                        let _ = std::fs::remove_file(&dest_path);
+                        warn!(error = %err, path = %dest_path.display(), "Failed to write shader file");
+                    }
+                }
+            }
         }
 
         ensure_fsr_shader(&shaders_dir);

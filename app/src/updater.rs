@@ -10,9 +10,45 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use futures::StreamExt;
-use self_update::update::Release;
 #[cfg(any(target_os = "windows", test))]
 use sha2::Digest;
+
+#[derive(Clone, Debug, Default)]
+struct ReleaseAsset {
+    name: String,
+    download_url: String,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Release {
+    version: String,
+    #[allow(dead_code)]
+    name: String,
+    #[allow(dead_code)]
+    date: String,
+    body: Option<String>,
+    assets: Vec<ReleaseAsset>,
+}
+
+fn parse_stable_version(version: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = version.trim().trim_start_matches(['v', 'V']);
+    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let mut parts = without_build.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    parts.next().is_none().then_some((major, minor, patch))
+}
+
+fn version_is_greater(current: &str, candidate: &str) -> bool {
+    match (
+        parse_stable_version(current),
+        parse_stable_version(candidate),
+    ) {
+        (Some(current), Some(candidate)) => candidate > current,
+        _ => false,
+    }
+}
 use slint::{ComponentHandle, Weak};
 #[cfg(target_os = "windows")]
 use tokio::io::AsyncWriteExt;
@@ -427,7 +463,7 @@ async fn fetch_latest_stable() -> Result<Option<AvailableUpdate>> {
             assets: release
                 .assets
                 .into_iter()
-                .map(|asset| self_update::update::ReleaseAsset {
+                .map(|asset| ReleaseAsset {
                     name: asset.name,
                     download_url: asset.browser_download_url,
                 })
@@ -469,14 +505,10 @@ fn latest_stable_release(
     releases
         .into_iter()
         .filter(|release| {
-            is_stable(&release.version)
-                && self_update::version::bump_is_greater(current_version, &release.version)
-                    .unwrap_or(false)
+            is_stable(&release.version) && version_is_greater(current_version, &release.version)
         })
         .reduce(|latest, candidate| {
-            if self_update::version::bump_is_greater(&latest.version, &candidate.version)
-                .unwrap_or(false)
-            {
+            if version_is_greater(&latest.version, &candidate.version) {
                 candidate
             } else {
                 latest
@@ -485,17 +517,7 @@ fn latest_stable_release(
 }
 
 fn is_stable(version: &str) -> bool {
-    let trimmed = version.trim().trim_start_matches(['v', 'V']);
-    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
-    let mut parts = without_build.split('.');
-    let major = parts.next().and_then(|p| p.parse::<u64>().ok());
-    let minor = parts.next().and_then(|p| p.parse::<u64>().ok());
-    let patch_part = parts.next();
-    let patch = patch_part.and_then(|p| p.parse::<u64>().ok());
-    if let (Some(_), Some(_), Some(_), None) = (major, minor, patch, parts.next()) {
-        return true;
-    }
-    false
+    parse_stable_version(version).is_some()
 }
 
 #[cfg(target_os = "windows")]
@@ -571,7 +593,7 @@ fn github_download_client(timeout: Duration) -> Result<reqwest::Client> {
 async fn stage_installer(version: &str, asset_name: &str, download_url: &str) -> Result<PathBuf> {
     const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
     let dir_component = display_version(version);
-    if !is_safe_release_component(&dir_component) {
+    if !is_safe_release_component(dir_component) {
         bail!("invalid release version for update staging");
     }
     if !is_safe_asset_file_name(asset_name) || !asset_name.to_ascii_lowercase().ends_with(".exe") {
@@ -1066,11 +1088,11 @@ mod tests {
         let release = Release {
             version: "1.3.0".to_owned(),
             assets: vec![
-                self_update::update::ReleaseAsset {
+                ReleaseAsset {
                     name: "stremio-native-v1.3.0-x86_64-pc-windows-msvc.zip".to_owned(),
                     download_url: "https://github.com/example/update.zip".to_owned(),
                 },
-                self_update::update::ReleaseAsset {
+                ReleaseAsset {
                     name: "StremioSetup-v1.3.0-x64.exe".to_owned(),
                     download_url: "https://github.com/example/StremioSetup-v1.3.0-x64.exe"
                         .to_owned(),

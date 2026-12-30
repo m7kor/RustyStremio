@@ -202,8 +202,8 @@ mod windows_impl {
             unsafe {
                 let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID);
                 if refdata != 0 {
-                    let mut state = Box::from_raw(refdata as *mut ThumbState);
-                    destroy_icons(&mut state);
+                    let state = Box::from_raw(refdata as *mut ThumbState);
+                    destroy_icons(&state);
                 }
             }
             HWND_BITS.store(0, Ordering::Relaxed);

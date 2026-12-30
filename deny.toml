@@ -10,6 +10,11 @@ targets = []
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # `chrono` is flagged unmaintained across the Rust ecosystem; no vulnerability
+    # is reported and transitive dependencies still require it.
+    "RUSTSEC-2026-0543",
+]
 
 [licenses]
 version = 2

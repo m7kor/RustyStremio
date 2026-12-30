@@ -350,7 +350,7 @@ pub async fn get_cache_summary(
             }
         }
     }
-    entries_list.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    entries_list.sort_by_key(|entry| std::cmp::Reverse(entry.size_bytes));
     entries_list.truncate(10);
     axum::Json(CacheSummary {
         total_bytes,
