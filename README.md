@@ -38,7 +38,7 @@ The project is designed around four principles:
 - **Resource-conscious** — bounded caches, coalesced UI/event updates, pause-aware background work, and no idle polling loops.
 - **Reliable by default** — signed updater manifests, transactional database migrations, backup/restore integrity checks, and explicit failure states instead of silent retries.
 
-![RustyStremio interface](app/assets/preview.png)
+![RustyStremio interface](app/assets/rustystremio-preview.png)
 
 ---
 
