@@ -307,7 +307,7 @@ RustyStremio is built from scratch in Rust and Slint, but its architecture and f
 | [Stremio Web](https://github.com/Stremio/stremio-web) | Interaction model, UI structure, subtitle/player behavior and protocol compatibility reference |
 | [Stremio Native](https://github.com/perpetus/stremio-native) (`stremio-native/stremio-native`) | Original native client foundation and lineage before the RustyStremio rebirth; legacy data and credential compatibility are preserved |
 | [stream-server](https://github.com/perpetus/stream-server) / [m7kor stream-server fork](https://github.com/m7kor/stream-server) | Open-source replacement for Stremio’s `server.js`; embedded and hardened locally under `vendor/stream-server/` |
-| MySubs Desktop | Workflow inspiration for RustySubs: Arabic SubDL search, local library ranking, subtitle quality assessment, ZIP handling and organized saving — reimplemented natively in Rust |
+| [MySubs Desktop](https://github.com/M7mdasi/MySubs-Releases) | Workflow inspiration for RustySubs: Arabic SubDL search, local library ranking, subtitle quality assessment, ZIP handling and organized saving — reimplemented natively in Rust |
 | Hydra launcher-style installer | Visual and UX inspiration for the native Rust + Slint Windows installer (`installer/`) |
 
 ### Media, playback and visual technology
