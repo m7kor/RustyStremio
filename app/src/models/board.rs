@@ -55,9 +55,23 @@ pub fn setup(
 
     ui.on_remove_continue_watching({
         let runtime = runtime.clone();
+        let ui_weak = ui_weak.clone();
         move |id| {
             let rt = runtime.clone();
+            let ui_weak = ui_weak.clone();
             let id = id.to_string();
+            let name = runtime
+                .model()
+                .ok()
+                .and_then(|model| {
+                    model
+                        .ctx
+                        .library
+                        .items
+                        .get(&id)
+                        .map(|item| item.name.clone())
+                })
+                .unwrap_or_default();
             tokio::spawn(async move {
                 rt.dispatch(RuntimeAction {
                     field: None,
@@ -67,6 +81,13 @@ pub fn setup(
                     field: None,
                     action: Action::Ctx(ActionCtx::DismissNotificationItem(id)),
                 });
+                let label = crate::models::library_title_label(&name);
+                let message = if label.is_empty() {
+                    "Removed from Continue Watching".to_owned()
+                } else {
+                    format!("{label} removed from Continue Watching")
+                };
+                crate::toast::info_weak(ui_weak, message);
             });
         }
     });

@@ -50,6 +50,7 @@ pub fn setup_ui_callbacks(
     download_manager: Arc<crate::downloads::DownloadManager>,
 ) {
     let ui_weak = ui.as_weak();
+    crate::toast::install(ui);
     // Hook up submodel setup functions
     models::auth::setup(ui, runtime);
     models::board::setup(ui, runtime, &navigation);
@@ -63,6 +64,7 @@ pub fn setup_ui_callbacks(
     models::details::setup(ui, runtime, &navigation);
     models::settings::setup(ui, runtime, config, native_playback_bridge.as_ref());
     models::onboarding::setup(ui, config);
+    crate::command_palette::install(ui, runtime, navigation.clone());
 
     ui.on_details_ranking_mode_changed({
         let runtime = runtime.clone();
@@ -154,14 +156,15 @@ pub fn setup_ui_callbacks(
                                 let ep_title = ep.title.to_string();
                                 let season = ui.get_detail_active_season();
                                 let ep_num = ep.episode_num;
-                                if !ep_title.is_empty() && ep_title != detail_title {
-                                    if ep_num > 0 && season > 0 {
-                                        format!("{detail_title} - {ep_title} ({season}x{ep_num})")
-                                    } else {
-                                        format!("{detail_title} - {ep_title}")
-                                    }
-                                } else if ep_num > 0 && season > 0 {
-                                    format!("{detail_title} ({season}x{ep_num})")
+                                if ep_num > 0 && season > 0 {
+                                    crate::mpv_episodes::format_series_episode_title(
+                                        &detail_title,
+                                        &ep_title,
+                                        season,
+                                        ep_num,
+                                    )
+                                } else if !ep_title.is_empty() && ep_title != detail_title {
+                                    format!("{detail_title} · {ep_title}")
                                 } else {
                                     detail_title.clone()
                                 }
@@ -257,10 +260,12 @@ pub fn setup_ui_callbacks(
         let runtime = runtime.clone();
         let playback_selections = playback_selections.clone();
         let clipboard = clipboard.clone();
+        let ui_weak = ui_weak.clone();
         move |selection_id| {
             let rt = runtime.clone();
             let playback_selections = playback_selections.clone();
             let clipboard = clipboard.clone();
+            let ui_weak = ui_weak.clone();
             let selection_id = selection_id.to_string();
             tokio::spawn(async move {
                 let Ok(model) = rt.model() else {
@@ -271,7 +276,8 @@ pub fn setup_ui_callbacks(
                 let streaming_server_url = model.streaming_server.base_url.clone();
                 drop(model);
 
-                if let Some((selected, _)) = playback_selections.resolve(&selection_id) {
+                let copied = if let Some((selected, _)) = playback_selections.resolve(&selection_id)
+                {
                     let sdl = stremio_core::deep_links::StreamDeepLinks::from((
                         &selected.stream,
                         streaming_server_url.as_ref(),
@@ -292,12 +298,22 @@ pub fn setup_ui_callbacks(
                             _ => String::new(),
                         }
                     });
-                    if !link.is_empty()
-                        && let Ok(mut cb) = clipboard.lock()
-                        && let Some(cb) = cb.as_mut()
-                    {
-                        let _ = cb.set_text(link);
+                    if link.is_empty() {
+                        false
+                    } else {
+                        clipboard
+                            .lock()
+                            .ok()
+                            .and_then(|mut cb| cb.as_mut().map(|cb| cb.set_text(link).is_ok()))
+                            .unwrap_or(false)
                     }
+                } else {
+                    false
+                };
+                if copied {
+                    crate::toast::success_weak(ui_weak, "Stream link copied");
+                } else {
+                    crate::toast::error_weak(ui_weak, "Could not copy the stream link.");
                 }
             });
         }
@@ -323,14 +339,14 @@ pub fn setup_ui_callbacks(
                 let streaming_server_url = model.streaming_server.base_url.clone();
                 drop(model);
 
-                if let Some((selected, _)) = playback_selections.resolve(&selection_id) {
-                    let sdl = stremio_core::deep_links::StreamDeepLinks::from((
-                        &selected.stream,
-                        streaming_server_url.as_ref(),
-                        &settings,
-                    ));
-                    let link =
-                        sdl.external_player.magnet.clone().unwrap_or_else(|| {
+                let copied =
+                    if let Some((selected, _)) = playback_selections.resolve(&selection_id) {
+                        let sdl = stremio_core::deep_links::StreamDeepLinks::from((
+                            &selected.stream,
+                            streaming_server_url.as_ref(),
+                            &settings,
+                        ));
+                        let link = sdl.external_player.magnet.clone().unwrap_or_else(|| {
                             match &selected.stream.source {
                                 stremio_core::types::resource::StreamSource::Torrent {
                                     info_hash,
@@ -339,21 +355,25 @@ pub fn setup_ui_callbacks(
                                 _ => String::new(),
                             }
                         });
-                    if !link.is_empty() {
-                        if let Ok(mut cb) = clipboard.lock()
-                            && let Some(cb) = cb.as_mut()
-                        {
-                            let _ = cb.set_text(link);
+                        if link.is_empty() {
+                            false
+                        } else {
+                            clipboard
+                                .lock()
+                                .ok()
+                                .and_then(|mut cb| cb.as_mut().map(|cb| cb.set_text(link).is_ok()))
+                                .unwrap_or(false)
                         }
                     } else {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = ui_weak.upgrade() {
-                                ui.set_error_message(
-                                    "No magnet link available for this stream.".into(),
-                                );
-                            }
-                        });
-                    }
+                        false
+                    };
+                if copied {
+                    crate::toast::success_weak(ui_weak, "Magnet link copied");
+                } else {
+                    crate::toast::error_weak(
+                        ui_weak,
+                        "No magnet link is available for this stream.",
+                    );
                 }
             });
         }
@@ -419,6 +439,7 @@ pub fn setup_ui_callbacks(
                             .await
                         {
                             Ok(_) => {
+                                crate::toast::success_weak(ui_weak.clone(), "Download queued");
                                 crate::downloads::project_active_profile(ui_weak.clone()).await;
                             }
                             Err(error) => show_download_error(&ui_weak, error.to_string()),
@@ -434,10 +455,17 @@ pub fn setup_ui_callbacks(
         }
     });
 
-    ui.on_open_external_url(|url| {
-        let url = url.to_string();
-        if let Err(error) = open_safe_http_url(&url) {
-            tracing::error!(%error, %url, "failed to open external url");
+    ui.on_open_external_url({
+        let ui_weak = ui_weak.clone();
+        move |url| {
+            let url = url.to_string();
+            if let Err(error) = open_safe_http_url(&url) {
+                tracing::error!(%error, "failed to open external url");
+                crate::toast::error_weak(
+                    ui_weak.clone(),
+                    "Could not open the link in your browser.",
+                );
+            }
         }
     });
 
@@ -467,9 +495,7 @@ pub fn setup_ui_callbacks(
         let ui_weak = ui_weak.clone();
         move || {
             if let Some(ui) = ui_weak.upgrade() {
-                let fs = !ui.window().is_fullscreen();
-                ui.window().set_fullscreen(fs);
-                ui.set_is_fullscreen(fs);
+                crate::fullscreen::toggle(&ui);
             }
         }
     });

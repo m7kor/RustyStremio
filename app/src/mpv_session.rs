@@ -116,6 +116,7 @@ pub(super) struct SessionState {
     // OS media-session throttle: metadata is keyed on (generation, duration, title, image) so
     // it refreshes on an episode switch, duration update, or when metadata/poster arrives.
     pub(super) last_media_meta_key: Option<(u64, i64, String, Option<String>)>,
+    pub(super) last_media_meta_projection_at: Option<Instant>,
     pub(super) last_media_playing: Option<bool>,
     pub(super) last_media_push_at: Option<Instant>,
     pub(super) tidb_segments: Vec<crate::theintrodb::TidbSegment>,
@@ -153,6 +154,8 @@ impl SessionState {
         self.pending_dropped_subtitles.clear();
         self.dropped_subtitle_last_key = None;
         self.pending_restore_subtitle_id = None;
+        self.last_media_meta_key = None;
+        self.last_media_meta_projection_at = None;
         self.begin_subtitle_reload();
     }
 

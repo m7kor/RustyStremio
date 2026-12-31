@@ -115,7 +115,7 @@ fn cancel_pending_local_search(pending: &Mutex<Option<tokio::task::JoinHandle<()
     }
 }
 
-fn submit_search(
+pub(crate) fn submit_search(
     ui: &MainWindow,
     runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
     navigation: &NavigationController,

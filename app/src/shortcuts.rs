@@ -46,6 +46,7 @@ pub enum HotkeyAction {
     CaptureFrame,
     SkipSegment,
     CloseOverlayOrPlayer,
+    OpenCommandPalette,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -89,6 +90,13 @@ impl KeyChord {
     fn shift(key: impl Into<String>) -> Self {
         Self {
             shift: true,
+            ..Self::new(key)
+        }
+    }
+
+    fn ctrl(key: impl Into<String>) -> Self {
+        Self {
+            ctrl: true,
             ..Self::new(key)
         }
     }
@@ -143,6 +151,12 @@ impl HotkeyConfig {
                 action: HotkeyAction::ToggleFullscreen,
                 context: HotkeyContext::Global,
                 chord: KeyChord::new("f"),
+                behavior: HotkeyBehavior::Press,
+            },
+            HotkeyBinding {
+                action: HotkeyAction::OpenCommandPalette,
+                context: HotkeyContext::Global,
+                chord: KeyChord::ctrl("k"),
                 behavior: HotkeyBehavior::Press,
             },
             player(HotkeyAction::TogglePause, KeyChord::new("k")),
@@ -330,13 +344,34 @@ struct HotkeyDispatcher {
 impl HotkeyDispatcher {
     fn chord(&self, key: &winit::keyboard::Key) -> Option<KeyChord> {
         let key = normalized_key(key)?;
-        Some(KeyChord {
+        Some(self.chord_from_key(key))
+    }
+
+    fn chord_from_key(&self, key: String) -> KeyChord {
+        KeyChord {
             key,
             ctrl: self.modifiers.control_key(),
             alt: self.modifiers.alt_key(),
             shift: self.modifiers.shift_key(),
             meta: self.modifiers.super_key(),
-        })
+        }
+    }
+
+    /// Logical keys are layout/IME aware but Windows can report Ctrl+letter as
+    /// a control character or drop the character entirely. Physical key codes
+    /// provide a stable fallback for the modified shortcut chords.
+    fn chords_for(&self, event: &winit::event::KeyEvent) -> Vec<KeyChord> {
+        let mut chords = Vec::new();
+        if let Some(chord) = self.chord(&event.logical_key) {
+            chords.push(chord);
+        }
+        if let Some(name) = physical_key_name(event.physical_key) {
+            let chord = self.chord_from_key(name.to_owned());
+            if !chords.contains(&chord) {
+                chords.push(chord);
+            }
+        }
+        chords
     }
 
     fn press(
@@ -465,11 +500,66 @@ fn repeats_while_held(action: HotkeyAction) -> bool {
     )
 }
 
+fn physical_key_name(physical: winit::keyboard::PhysicalKey) -> Option<&'static str> {
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    match physical {
+        PhysicalKey::Code(KeyCode::KeyA) => Some("a"),
+        PhysicalKey::Code(KeyCode::KeyB) => Some("b"),
+        PhysicalKey::Code(KeyCode::KeyC) => Some("c"),
+        PhysicalKey::Code(KeyCode::KeyD) => Some("d"),
+        PhysicalKey::Code(KeyCode::KeyE) => Some("e"),
+        PhysicalKey::Code(KeyCode::KeyF) => Some("f"),
+        PhysicalKey::Code(KeyCode::KeyG) => Some("g"),
+        PhysicalKey::Code(KeyCode::KeyH) => Some("h"),
+        PhysicalKey::Code(KeyCode::KeyI) => Some("i"),
+        PhysicalKey::Code(KeyCode::KeyJ) => Some("j"),
+        PhysicalKey::Code(KeyCode::KeyK) => Some("k"),
+        PhysicalKey::Code(KeyCode::KeyL) => Some("l"),
+        PhysicalKey::Code(KeyCode::KeyM) => Some("m"),
+        PhysicalKey::Code(KeyCode::KeyN) => Some("n"),
+        PhysicalKey::Code(KeyCode::KeyO) => Some("o"),
+        PhysicalKey::Code(KeyCode::KeyP) => Some("p"),
+        PhysicalKey::Code(KeyCode::KeyQ) => Some("q"),
+        PhysicalKey::Code(KeyCode::KeyR) => Some("r"),
+        PhysicalKey::Code(KeyCode::KeyS) => Some("s"),
+        PhysicalKey::Code(KeyCode::KeyT) => Some("t"),
+        PhysicalKey::Code(KeyCode::KeyU) => Some("u"),
+        PhysicalKey::Code(KeyCode::KeyV) => Some("v"),
+        PhysicalKey::Code(KeyCode::KeyW) => Some("w"),
+        PhysicalKey::Code(KeyCode::KeyX) => Some("x"),
+        PhysicalKey::Code(KeyCode::KeyY) => Some("y"),
+        PhysicalKey::Code(KeyCode::KeyZ) => Some("z"),
+        PhysicalKey::Code(KeyCode::Digit0) => Some("0"),
+        PhysicalKey::Code(KeyCode::Digit1) => Some("1"),
+        PhysicalKey::Code(KeyCode::Digit2) => Some("2"),
+        PhysicalKey::Code(KeyCode::Digit3) => Some("3"),
+        PhysicalKey::Code(KeyCode::Digit4) => Some("4"),
+        PhysicalKey::Code(KeyCode::Digit5) => Some("5"),
+        PhysicalKey::Code(KeyCode::Digit6) => Some("6"),
+        PhysicalKey::Code(KeyCode::Digit7) => Some("7"),
+        PhysicalKey::Code(KeyCode::Digit8) => Some("8"),
+        PhysicalKey::Code(KeyCode::Digit9) => Some("9"),
+        _ => None,
+    }
+}
+
 fn normalized_key(key: &winit::keyboard::Key) -> Option<String> {
     use winit::keyboard::{Key, NamedKey};
     match key {
         Key::Character(character) if character.as_str() == " " => Some("space".to_owned()),
-        Key::Character(character) => Some(character.to_lowercase()),
+        Key::Character(character) => {
+            let lower = character.to_lowercase();
+            // Windows/Winit can report Ctrl+<letter> as the corresponding
+            // ASCII control character (Ctrl+K -> U+000B). Map those back to
+            // the letter so modified shortcuts like Ctrl+K keep matching.
+            if let Some(control) = lower.chars().next()
+                && lower.chars().count() == 1
+                && (1..=26).contains(&(control as u32))
+            {
+                return Some(((b'a' + (control as u8 - 1)) as char).to_string());
+            }
+            Some(lower)
+        }
         Key::Named(named) => Some(
             match named {
                 NamedKey::Space => "space",
@@ -480,6 +570,7 @@ fn normalized_key(key: &winit::keyboard::Key) -> Option<String> {
                 NamedKey::ArrowUp => "arrow-up",
                 NamedKey::ArrowDown => "arrow-down",
                 NamedKey::F4 => "f4",
+                NamedKey::F11 => "f11",
                 NamedKey::Delete => "delete",
                 NamedKey::MediaPlayPause => "media-play-pause",
                 NamedKey::MediaPlay => "media-play",
@@ -493,15 +584,17 @@ fn normalized_key(key: &winit::keyboard::Key) -> Option<String> {
     }
 }
 
+fn toggle_fullscreen_shortcut(ui: &MainWindow) {
+    if ui.get_show_player() {
+        ui.invoke_player_toggle_fullscreen();
+    } else {
+        ui.invoke_toggle_fullscreen();
+    }
+}
+
 fn invoke_action(ui: &MainWindow, action: HotkeyAction, last_subtitle_index: &mut i32) {
     match action {
-        HotkeyAction::ToggleFullscreen => {
-            if ui.get_show_player() {
-                ui.invoke_player_toggle_fullscreen();
-            } else {
-                ui.invoke_toggle_fullscreen();
-            }
-        }
+        HotkeyAction::ToggleFullscreen => toggle_fullscreen_shortcut(ui),
         HotkeyAction::TogglePause => ui.invoke_player_toggle_pause(),
         HotkeyAction::TemporaryDoubleSpeed => {}
         HotkeyAction::SeekBackward => {
@@ -592,6 +685,10 @@ fn invoke_action(ui: &MainWindow, action: HotkeyAction, last_subtitle_index: &mu
             } else {
                 ui.invoke_player_close();
             }
+        }
+        HotkeyAction::OpenCommandPalette => {
+            ui.invoke_command_palette_toggle();
+            return;
         }
     }
     if ui.get_show_player() {
@@ -753,8 +850,71 @@ pub fn install_platform_shortcuts(ui: &MainWindow, media_session: Arc<MediaSessi
                 EventResult::Propagate
             }
             winit::event::WindowEvent::KeyboardInput { event, .. } => {
+                if ui.get_command_palette_open() {
+                    if event.state == winit::event::ElementState::Released {
+                        if dispatcher.release_key(&ui, &event.physical_key) {
+                            return EventResult::PreventDefault;
+                        }
+                        return EventResult::Propagate;
+                    }
+                    use winit::keyboard::{Key, NamedKey};
+                    match &event.logical_key {
+                        Key::Named(NamedKey::Escape) => {
+                            ui.invoke_command_palette_close();
+                            return EventResult::PreventDefault;
+                        }
+                        Key::Named(NamedKey::ArrowUp) => {
+                            ui.invoke_command_palette_move_selection(-1);
+                            return EventResult::PreventDefault;
+                        }
+                        Key::Named(NamedKey::ArrowDown) => {
+                            ui.invoke_command_palette_move_selection(1);
+                            return EventResult::PreventDefault;
+                        }
+                        Key::Named(NamedKey::Enter) => {
+                            ui.invoke_command_palette_activate_active();
+                            return EventResult::PreventDefault;
+                        }
+                        _ => {
+                            let chords = dispatcher.chords_for(event);
+                            if chords.iter().any(|chord| {
+                                chord.ctrl && !chord.alt && !chord.meta && chord.key == "k"
+                            }) {
+                                ui.invoke_command_palette_toggle();
+                                return EventResult::PreventDefault;
+                            }
+                            return EventResult::Propagate;
+                        }
+                    }
+                }
                 if handle_media_key(&ui, event) {
                     return EventResult::PreventDefault;
+                }
+                if event.state == winit::event::ElementState::Pressed && !event.repeat {
+                    let key = normalized_key(&event.logical_key);
+                    if key.as_deref() == Some("f11")
+                        && !dispatcher.modifiers.control_key()
+                        && !dispatcher.modifiers.alt_key()
+                        && !dispatcher.modifiers.super_key()
+                    {
+                        toggle_fullscreen_shortcut(&ui);
+                        return EventResult::PreventDefault;
+                    }
+                    if key.as_deref() == Some("escape")
+                        && ui.get_is_fullscreen()
+                        && ui.get_settings_esc_exit_fullscreen()
+                        && !ui.get_command_palette_open()
+                        && !ui.get_shortcuts_modal_open()
+                        && !ui.get_gamepad_modal_open()
+                        && !ui.get_show_profile_picker()
+                        && !ui.get_onboarding_dialog_open()
+                        && !ui.get_update_dialog_open()
+                        && !ui.get_external_link_confirm_open()
+                        && !ui.get_player_menu_open()
+                    {
+                        crate::fullscreen::exit(&ui);
+                        return EventResult::PreventDefault;
+                    }
                 }
                 if event.state == winit::event::ElementState::Released
                     && dispatcher.release_key(&ui, &event.physical_key)
@@ -767,18 +927,46 @@ pub fn install_platform_shortcuts(ui: &MainWindow, media_session: Arc<MediaSessi
                 // be one a field on another page left behind — honouring it
                 // there would silence every player hotkey.
                 if dispatcher.ime_editing && !ui.get_show_player() {
+                    // The command palette chord must still work while a text
+                    // field owns the IME session (for example right after a
+                    // profile rename or while the search box has focus). Only
+                    // modified chords are honoured here so plain letters stay
+                    // text input.
+                    if event.state == winit::event::ElementState::Pressed && !event.repeat {
+                        let palette_chord = dispatch_config
+                            .read()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .bindings
+                            .iter()
+                            .find(|binding| {
+                                binding.action == HotkeyAction::OpenCommandPalette
+                                    && binding.context == HotkeyContext::Global
+                                    && (binding.chord.ctrl
+                                        || binding.chord.alt
+                                        || binding.chord.meta)
+                            })
+                            .map(|binding| binding.chord.clone());
+                        if let Some(expected) = palette_chord {
+                            let chords = dispatcher.chords_for(event);
+                            if chords.contains(&expected) {
+                                ui.invoke_command_palette_toggle();
+                                return EventResult::PreventDefault;
+                            }
+                        }
+                    }
                     return EventResult::Propagate;
                 }
-                let Some(chord) = dispatcher.chord(&event.logical_key) else {
+                let chords = dispatcher.chords_for(event);
+                if chords.is_empty() {
                     return EventResult::Propagate;
-                };
+                }
                 let binding = dispatch_config
                     .read()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .bindings
                     .iter()
                     .find(|binding| {
-                        binding.chord == chord
+                        chords.contains(&binding.chord)
                             && match binding.context {
                                 HotkeyContext::Global => true,
                                 HotkeyContext::Player => ui.get_show_player(),
@@ -948,6 +1136,7 @@ fn action_id(action: HotkeyAction) -> &'static str {
         HotkeyAction::CaptureFrame => "capture-frame",
         HotkeyAction::SkipSegment => "skip-segment",
         HotkeyAction::CloseOverlayOrPlayer => "close-overlay-or-player",
+        HotkeyAction::OpenCommandPalette => "open-command-palette",
     }
 }
 
@@ -988,6 +1177,7 @@ fn action_label(action: HotkeyAction) -> &'static str {
         HotkeyAction::CaptureFrame => "Capture frame",
         HotkeyAction::SkipSegment => "Skip intro / outro",
         HotkeyAction::CloseOverlayOrPlayer => "Close overlay or player",
+        HotkeyAction::OpenCommandPalette => "Open command palette",
     }
 }
 
@@ -1052,6 +1242,46 @@ mod tests {
             config.validate(),
             Err(HotkeyValidationError::Conflict { .. })
         ));
+    }
+
+    #[test]
+    fn control_character_key_events_map_back_to_letters() {
+        use winit::keyboard::{Key, NamedKey};
+        assert_eq!(
+            normalized_key(&Key::Character("\u{000b}".into())),
+            Some("k".to_owned())
+        );
+        assert_eq!(
+            normalized_key(&Key::Character("\u{0006}".into())),
+            Some("f".to_owned())
+        );
+        // Named and normal character keys are unchanged.
+        assert_eq!(
+            normalized_key(&Key::Named(NamedKey::F11)),
+            Some("f11".to_owned())
+        );
+        assert_eq!(
+            normalized_key(&Key::Character("K".into())),
+            Some("k".to_owned())
+        );
+        assert_eq!(
+            physical_key_name(winit::keyboard::PhysicalKey::Code(
+                winit::keyboard::KeyCode::KeyK
+            )),
+            Some("k")
+        );
+    }
+
+    #[test]
+    fn command_palette_defaults_to_global_ctrl_k() {
+        let binding = HotkeyConfig::defaults()
+            .bindings
+            .into_iter()
+            .find(|binding| binding.action == HotkeyAction::OpenCommandPalette)
+            .expect("default command palette binding");
+        assert_eq!(binding.context, HotkeyContext::Global);
+        assert_eq!(binding.chord, KeyChord::ctrl("k"));
+        assert_eq!(action_id(binding.action), "open-command-palette");
     }
 
     #[test]

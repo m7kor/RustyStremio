@@ -1,3 +1,8 @@
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
+
 use serde::{Deserialize, Serialize};
 
 pub const SUBTITLE_STYLE_SETTING_KEY: &str = "subtitle_style_v1";
@@ -9,7 +14,14 @@ pub const SUBTITLE_FONT_OPTIONS: &[&str] = &[
     "Segoe UI",
     "Tahoma",
     "Noto Sans Arabic",
+    "Noto Sans",
     "Roboto",
+    "Cairo",
+    "Tajawal",
+    "Amiri",
+    "Dubai",
+    "Times New Roman",
+    "Verdana",
 ];
 
 pub const SUBTITLE_FONT_LABELS: &[&str] = &[
@@ -18,7 +30,14 @@ pub const SUBTITLE_FONT_LABELS: &[&str] = &[
     "Segoe UI",
     "Tahoma",
     "Noto Sans Arabic",
+    "Noto Sans",
     "Roboto",
+    "Cairo",
+    "Tajawal",
+    "Amiri",
+    "Dubai",
+    "Times New Roman",
+    "Verdana",
 ];
 
 pub const SUBTITLE_TEXT_COLORS: &[&str] = &[
@@ -125,13 +144,15 @@ impl SubtitleStyle {
 pub struct SubtitleSyncSettings {
     pub auto_sync: bool,
     pub recheck_every_3m: bool,
+    pub voice_sync: bool,
 }
 
 impl Default for SubtitleSyncSettings {
     fn default() -> Self {
         Self {
-            auto_sync: false,
+            auto_sync: true,
             recheck_every_3m: true,
+            voice_sync: true,
         }
     }
 }
@@ -147,6 +168,28 @@ pub async fn load_style_for_active_profile() -> SubtitleStyle {
     serde_json::from_str::<SubtitleStyle>(&raw)
         .map(|style| style.sanitized())
         .unwrap_or_default()
+}
+
+static STYLE_SAVE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static STYLE_WRITTEN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static STYLE_SAVE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+fn style_save_lock() -> &'static tokio::sync::Mutex<()> {
+    STYLE_SAVE_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Coalesces rapid appearance edits so an older spawned write cannot finish
+/// after a newer one and resurrect a stale subtitle style.
+pub fn schedule_style_save(style: SubtitleStyle) {
+    let sequence = STYLE_SAVE_SEQUENCE.fetch_add(1, Ordering::AcqRel) + 1;
+    tokio::spawn(async move {
+        let _guard = style_save_lock().lock().await;
+        if sequence < STYLE_WRITTEN_SEQUENCE.load(Ordering::Acquire) {
+            return;
+        }
+        save_style_for_active_profile(style).await;
+        STYLE_WRITTEN_SEQUENCE.fetch_max(sequence, Ordering::AcqRel);
+    });
 }
 
 pub async fn save_style_for_active_profile(style: SubtitleStyle) {
@@ -367,7 +410,7 @@ pub async fn compute_offset_from_sources(
         .ok_or_else(|| "Not enough matching dialogue cues to auto-sync reliably".to_owned())
 }
 
-async fn read_subtitle_source(source: &str) -> Result<Vec<u8>, String> {
+pub(crate) async fn read_subtitle_source(source: &str) -> Result<Vec<u8>, String> {
     const MAX_SUB_BYTES: usize = 8 * 1024 * 1024;
     if let Ok(parsed) = url::Url::parse(source) {
         if parsed.scheme() == "file" {

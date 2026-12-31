@@ -266,13 +266,9 @@ pub fn setup(
 
     ui.on_library_remove_item({
         let runtime = runtime.clone();
+        let ui_weak = ui_weak.clone();
         move |id| {
-            runtime.dispatch(RuntimeAction {
-                field: None,
-                action: Action::Ctx(stremio_core::runtime::msg::ActionCtx::RemoveFromLibrary(
-                    id.to_string(),
-                )),
-            });
+            crate::models::remove_library_item_with_undo(&runtime, ui_weak.clone(), id.to_string());
         }
     });
 

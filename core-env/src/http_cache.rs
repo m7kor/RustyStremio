@@ -1,8 +1,8 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     net::IpAddr,
     sync::{
-        Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -23,6 +23,7 @@ const CATALOG_MAX_RETRIES: usize = 3;
 const CATALOG_RETRY_BASE_DELAY_MS: u64 = 250;
 
 static REVALIDATING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static IN_FLIGHT: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
 static WRITES_SINCE_MAINTENANCE: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -165,20 +166,76 @@ where
         }
     }
 
-    let response = send_request_with_retry(&client, &request, None).await?;
-    let value = serde_json::from_slice::<OUT>(&response.body)
-        .map_err(|error| EnvError::Fetch(error.to_string()))?;
-
-    if response_is_storable(&response) {
-        let stored_at = chrono::Utc::now().timestamp();
-        spawn_on_runtime(async move {
+    // Single-flight misses per cache key. Concurrent callers wait for the
+    // owner to fetch and persist the response, then reuse it instead of
+    // stampeding the addon server with duplicate requests.
+    let key_lock = in_flight_lock(&request.cache_key);
+    let guard = key_lock.lock().await;
+    let result: Result<OUT, EnvError> = async {
+        let now = chrono::Utc::now().timestamp();
+        if let Some(value) = cached_value::<OUT>(&request, now).await {
+            return Ok(value);
+        }
+        let response = send_request_with_retry(&client, &request, None).await?;
+        let value = serde_json::from_slice::<OUT>(&response.body)
+            .map_err(|error| EnvError::Fetch(error.to_string()))?;
+        if response_is_storable(&response) {
+            let stored_at = chrono::Utc::now().timestamp();
+            // Persist before releasing the single-flight lock so waiters and
+            // the next request observe the cached entry; errors stay non-fatal.
             if let Err(error) = write_response(&request, response, stored_at).await {
                 tracing::debug!(%error, "HTTP cache write failed");
             }
-        });
+        }
+        Ok(value)
     }
+    .await;
+    drop(guard);
+    release_in_flight(&request.cache_key, &key_lock);
+    result
+}
 
-    Ok(value)
+async fn cached_value<OUT>(request: &CacheRequest, now: i64) -> Option<OUT>
+where
+    for<'de> OUT: Deserialize<'de> + Send + 'static,
+{
+    let entry = read_entry(&request.cache_key).await.ok().flatten()?;
+    if entry.resource_kind != request.resource_kind.as_str()
+        || !(200..300).contains(&entry.status)
+        || entry.is_expired(now)
+    {
+        return None;
+    }
+    serde_json::from_slice::<OUT>(&entry.body).ok()
+}
+
+fn in_flight_lock(cache_key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let map = IN_FLIGHT.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(
+        map.entry(cache_key.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
+fn release_in_flight(cache_key: &str, lock: &Arc<tokio::sync::Mutex<()>>) {
+    let Some(map) = IN_FLIGHT.get() else {
+        return;
+    };
+    let mut map = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Check strong count while holding the map lock: lookup clones the Arc
+    // under this same lock, so a concurrent waiter can never be orphaned.
+    if map
+        .get(cache_key)
+        .is_some_and(|existing| Arc::ptr_eq(existing, lock))
+        && Arc::strong_count(lock) == 1
+    {
+        map.remove(cache_key);
+    }
 }
 
 fn schedule_revalidation<OUT>(request: CacheRequest, entry: HttpCacheEntry, client: reqwest::Client)
@@ -204,7 +261,7 @@ where
         };
         let now = chrono::Utc::now().timestamp();
 
-        if response.no_store || response.vary_star {
+        if response.no_store || response.vary_star || matches!(response.status, 404 | 410) {
             if let Err(error) = delete_entry(&request.cache_key).await {
                 tracing::debug!(%error, "HTTP cache removal after cache-control failed");
             }
@@ -532,6 +589,8 @@ async fn write_response(
     )
     .await
     .map_err(|error| error.to_string())?;
+    // Release the core storage slot before maintenance acquires one again.
+    drop(conn);
 
     if WRITES_SINCE_MAINTENANCE.fetch_add(1, Ordering::Relaxed) % MAINTENANCE_WRITE_INTERVAL
         == MAINTENANCE_WRITE_INTERVAL - 1
@@ -732,9 +791,13 @@ struct RevalidationGuard {
 impl RevalidationGuard {
     fn acquire(cache_key: String) -> Option<Self> {
         let revalidating = REVALIDATING.get_or_init(|| Mutex::new(HashSet::new()));
-        let mut revalidating = revalidating
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Revalidation is best-effort. Never block the caller (or stall a
+        // cache-hit response) waiting for another revalidation's guard/cleanup.
+        let mut revalidating = match revalidating.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
         revalidating
             .insert(cache_key.clone())
             .then_some(Self { cache_key })

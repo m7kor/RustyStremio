@@ -215,8 +215,14 @@ pub fn ffmpeg_tools_available() -> bool {
 }
 
 fn command_available(command: &Path) -> bool {
-    Command::new(command)
-        .arg("-version")
+    let mut cmd = Command::new(command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.arg("-version")
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)

@@ -1,0 +1,161 @@
+import { Theme } from "../theme.slint";
+
+// Transient, non-blocking feedback anchored to the bottom of the window.
+// The host owns the message lifecycle and any action closure (for Undo).
+export component ToastOverlay inherits Rectangle {
+    in property <length> unit: Theme.root-font-size;
+    in property <bool> open: false;
+    in property <string> message: "";
+    in property <string> action-label: "";
+    // 0 = info, 1 = success, 2 = error
+    in property <int> kind: 0;
+
+    callback action();
+    callback dismiss();
+
+    private property <color> tone: root.kind == 1
+        ? Theme.success
+        : (root.kind == 2 ? Theme.danger : Theme.accent);
+    private property <string> glyph: root.kind == 1
+        ? "✓"
+        : (root.kind == 2 ? "!" : "i");
+
+    visible: root.open;
+    x: 0px;
+    y: 0px;
+    background: transparent;
+    z: 6500;
+
+    card := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 2.25 * root.unit;
+        width: min(48 * root.unit, parent.width - 4 * root.unit);
+        height: 4.4 * root.unit;
+        border-radius: 12px;
+        background: Theme.modal-background;
+        border-width: 1px;
+        border-color: Theme.surface-light.with-alpha(0.14);
+        drop-shadow-blur: 28px;
+        drop-shadow-offset-y: 10px;
+        drop-shadow-color: #000000a6;
+
+        // Tinted accent rail gives each toast kind a glanceable state.
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 4px;
+            height: parent.height;
+            border-top-left-radius: 12px;
+            border-bottom-left-radius: 12px;
+            background: root.tone;
+        }
+
+        HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            padding-left: 1.15 * root.unit;
+            padding-right: 0.9 * root.unit;
+            spacing: 0.85 * root.unit;
+            alignment: start;
+
+            Rectangle {
+                width: 1.65 * root.unit;
+                height: 1.65 * root.unit;
+                border-radius: self.width / 2;
+                border-width: 1px;
+                border-color: root.tone.with-alpha(0.55);
+                background: root.tone.with-alpha(0.18);
+
+                Text {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.glyph;
+                    color: root.tone;
+                    font-size: 0.85 * root.unit;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.message;
+                color: Theme.text-primary;
+                font-size: 0.9 * root.unit;
+                font-weight: 500;
+                wrap: word-wrap;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+
+            if (root.action-label != "") : Rectangle {
+                width: action-text.preferred-width + 1.6 * root.unit;
+                height: 2.55 * root.unit;
+                y: (parent.height - self.height) / 2;
+                border-radius: 8px;
+                background: action-area.pressed
+                    ? root.tone.with-alpha(0.36)
+                    : (action-area.has-hover ? root.tone.with-alpha(0.28) : root.tone.with-alpha(0.18));
+                border-width: 1px;
+                border-color: root.tone.with-alpha(0.5);
+
+                animate background { duration: Theme.motion-fast; }
+
+                action-text := Text {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.action-label;
+                    color: Theme.text-primary;
+                    font-size: 0.78 * root.unit;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                action-area := TouchArea {
+                    mouse-cursor: pointer;
+                    accessible-role: button;
+                    accessible-label: root.action-label;
+                    clicked => { root.action(); }
+                }
+            }
+
+            Rectangle {
+                width: 2.25 * root.unit;
+                height: 2.25 * root.unit;
+                y: (parent.height - self.height) / 2;
+                border-radius: 6px;
+                background: dismiss-area.has-hover ? Theme.surface-light.with-alpha(0.1) : transparent;
+
+                animate background { duration: Theme.motion-fast; }
+
+                Text {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    text: "×";
+                    color: Theme.text-secondary;
+                    font-size: 1.05 * root.unit;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                dismiss-area := TouchArea {
+                    mouse-cursor: pointer;
+                    accessible-role: button;
+                    accessible-label: "Dismiss";
+                    clicked => { root.dismiss(); }
+                }
+            }
+        }
+    }
+}

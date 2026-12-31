@@ -34,10 +34,14 @@ import { SettingsPage, OmniphonyAudioSettings } from "pages/settings.slint";
 import { ThemePage } from "pages/theme.slint";
 import { PlayerPage, CastDevice } from "pages/player.slint";
 import { ProfilePicker, ProfileItem } from "components/profile_picker.slint";
+import { AvatarRow } from "components/avatar_picker.slint";
 import { ProfileManager } from "components/profile_manager.slint";
 import { IntegrationsManager } from "components/integrations_manager.slint";
 import { OperationsManager } from "components/operations_manager.slint";
 import { HotkeyEditor, HotkeyItem } from "components/hotkey_editor.slint";
+import { CommandPalette, CommandPaletteItem } from "components/command_palette.slint";
+import { RustySubsPanel, RustySubsItem } from "components/rustysubs_panel.slint";
+import { ToastOverlay } from "components/toast.slint";
 import { TorrentDetailsPage, TorrentEpisodeItem } from "pages/torrent_details.slint";
 import { CalendarPage, CalendarRow, CalendarCell, CalendarMediaItem } from "pages/calendar.slint";
 import { SearchPage } from "pages/search.slint";
@@ -93,7 +97,7 @@ component GuideSectionTitle inherits Text {
 }
 
 export { ColorUtils, ParsedColor, CursorSample, SavedGradient }
-export { Theme, IconData, MediaCardItem, StreamLink, EpisodeItem, CastDevice, BoardSection, DiscoverRow, LibraryRow, AddonItem, CalendarRow, CalendarCell, CalendarMediaItem, SearchSuggestion, DownloadItem, HotkeyItem, TorrentEpisodeItem }
+export { Theme, IconData, MediaCardItem, StreamLink, EpisodeItem, CastDevice, BoardSection, DiscoverRow, LibraryRow, AddonItem, CalendarRow, CalendarCell, CalendarMediaItem, SearchSuggestion, DownloadItem, HotkeyItem, TorrentEpisodeItem, CommandPaletteItem, RustySubsItem }
 
 // Windows drives the notification area itself and renders this panel instead of
 // the platform menu; see `tray/windows.rs`.
@@ -103,8 +107,8 @@ export { CrashDialog } from "crash_dialog.slint";
 
 export component AppTray inherits SystemTrayIcon {
     icon: @image-url("assets/images/app_icon.png");
-    title: "Stremio";
-    tooltip: "Stremio";
+    title: "RustyStremio";
+    tooltip: "RustyStremio";
 
     in property <string> version: "";
     in property <int> update-state: 0;
@@ -123,13 +127,13 @@ export component AppTray inherits SystemTrayIcon {
 
     Menu {
         MenuItem {
-            title: "Stremio";
+            title: "RustyStremio";
             icon: @image-url("assets/images/app_icon.png");
             enabled: false;
         }
         MenuSeparator { }
         MenuItem {
-            title: @tr("Open Stremio");
+            title: @tr("Open RustyStremio");
             activated => { root.open-window(); }
         }
         MenuItem {
@@ -149,7 +153,7 @@ export component AppTray inherits SystemTrayIcon {
                 : (root.update-state == 2
                     ? @tr("Update available") + ": v" + root.update-version
                     : (root.update-state == 3
-                        ? @tr("Stremio is up to date")
+                        ? @tr("RustyStremio is up to date")
                         : (root.update-state == 4
                             ? @tr("Update check failed")
                             : @tr("Current version") + ": v" + root.update-version))));
@@ -178,7 +182,7 @@ export component AppTray inherits SystemTrayIcon {
 }
 
 export component MainWindow inherits Window {
-    title: "Stremio";
+    title: "RustyStremio";
     icon: @image-url("assets/images/app_icon.png");
     preferred-width: 1280px;
     preferred-height: 720px;
@@ -196,6 +200,26 @@ export component MainWindow inherits Window {
     in-out property <string> hotkey-conflict: "";
     callback hotkey-rebind(string, string);
     callback hotkey-reset();
+    in-out property <bool> boot-screen-visible: true;
+    in-out property <bool> command-palette-open: false;
+    in-out property <string> command-palette-query: "";
+    in-out property <[CommandPaletteItem]> command-palette-items: [];
+    callback command-palette-query-changed(string);
+    callback command-palette-activate(string);
+    callback command-palette-dismiss();
+
+    in-out property <bool> toast-open: false;
+    in-out property <string> toast-message: "";
+    in-out property <string> toast-action-label: "";
+    in-out property <int> toast-kind: 0;
+    callback toast-action();
+    callback toast-dismiss();
+    callback toast-show-error(string);
+    changed error-message => {
+        if (root.error-message != "" && !root.show-auth-page) {
+            root.toast-show-error(root.error-message);
+        }
+    }
 
     in property <bool> show-torrent-details: false;
     in-out property <bool> torrent-details-loading: false;
@@ -393,7 +417,7 @@ export component MainWindow inherits Window {
     private property <int> effective-active-tab: root.debug-preview-enabled
         ? (root.debug-preview-page >= 0 && root.debug-preview-page <= 6
             ? root.debug-preview-page : (root.debug-preview-page == 9 ? 7 : (root.debug-preview-page == 10 ? 10 : 0)))
-        : (root.theme-studio-open ? 10 : root.active-tab);
+        : (root.theme-studio-open ? 12 : root.active-tab);
     private property <bool> effective-show-details: root.debug-preview-enabled
         ? root.debug-preview-page == 7
         : root.show-details;
@@ -402,16 +426,21 @@ export component MainWindow inherits Window {
         : root.show-player;
     private property <bool> show-auth-page: root.debug-preview-enabled
         ? root.debug-preview-page == -1
-        : root.username == "";
+        : root.auth-route-ready && root.username == "";
     private property <bool> show-main-shell: root.debug-preview-enabled
         ? (root.debug-preview-page >= 0 && root.debug-preview-page <= 6) || root.debug-preview-page == 9 || root.debug-preview-page == 10
-        : root.username != "";
+        : !root.show-auth-page;
 
     // Bindings / API exposed to Rust code
     in-out property <int> active-tab: 0; // 0: Board, 1: Discover, 2: Library, 3: Addons, 4: Settings, 5: Calendar, 6: Search, 7: Downloads
     in-out property <bool> theme-studio-open: false;
-    callback apply-theme-preset(color, color, color, color, color, color);
+    callback apply-theme-preset(color, color, color, color, color, color, color, color, color, color, string);
     callback update-theme-color(string, color);
+    callback update-theme-gradient(string, color, color);
+    callback persist-theme-font(string);
+    callback persist-theme-ui-scale(int);
+    callback persist-theme-radius(int);
+    callback persist-theme-glow(int);
     callback reset-theme-defaults();
     in-out property <string> username: "";
     in-out property <string> avatar-letter: "U";
@@ -420,6 +449,10 @@ export component MainWindow inherits Window {
     in property <image> default-avatar-icon: @image-url("assets/images/default_avatar.png");
     in property <image> anonymous-icon: @image-url("assets/images/anonymous.png");
     in-out property <bool> loading: false;
+    // Startup paints the main shell immediately. Only once the first profile
+    // projection resolves do we know whether the login screen is needed, which
+    // avoids flashing the login/authenticating page for signed-in users.
+    in-out property <bool> auth-route-ready: false;
     in-out property <string> error-message: "";
 
     // Plugin system
@@ -459,7 +492,6 @@ export component MainWindow inherits Window {
     in-out property <bool> addons-community-loading: false;
     in-out property <bool> addons-community-has-next-page: false;
     in-out property <bool> addons-community-adult-unlocked: false;
-    in-out property <string> addons-community-owner-pin: "";
     in-out property <string> addons-search-query: "";
     in-out property <bool> addons-has-next-page: false;
     in-out property <length> addons-scroll-y: 0px;
@@ -699,6 +731,7 @@ export component MainWindow inherits Window {
     in-out property <float> player-subtitle-size-percent: 100.0;
     in-out property <float> player-subtitle-offset-percent: 5.0;
     in-out property <int> player-subtitle-font-idx: 0;
+    in-out property <[string]> player-subtitle-font-labels: ["Default", "Arial", "Segoe UI", "Tahoma", "Noto Sans Arabic", "Noto Sans", "Roboto", "Cairo", "Tajawal", "Amiri", "Dubai", "Times New Roman", "Verdana"];
     in-out property <int> player-subtitle-text-color-idx: 0;
     in-out property <int> player-subtitle-border-color-idx: 0;
     in-out property <float> player-subtitle-border-size: 2.0;
@@ -709,7 +742,9 @@ export component MainWindow inherits Window {
     in-out property <bool> player-subtitle-show-style-panel: false;
     in-out property <bool> player-subtitle-auto-sync: false;
     in-out property <bool> player-subtitle-sync-recheck: true;
+    in-out property <bool> player-subtitle-voice-sync: true;
     in-out property <string> player-subtitle-sync-status: "Auto-sync off";
+    in-out property <string> player-rustysubs-status: "RustySubs: idle";
     in-out property <float> player-audio-delay-seconds: 0.0;
     in-out property <bool> player-is-series: false;
     in-out property <[int]> player-seasons: [];
@@ -901,6 +936,7 @@ export component MainWindow inherits Window {
     callback settings-change-tidb-show-preview(bool);
     callback settings-change-hide-spoilers(bool);
     callback settings-change-gamepad-support(bool);
+    callback settings-change-esc-exit-fullscreen(bool);
     callback settings-change-play-in-background(bool);
     callback settings-change-subtitles-auto-select(bool);
     callback settings-change-subtitles-font(string);
@@ -953,19 +989,47 @@ export component MainWindow inherits Window {
     in property <IconData> icon-clapperboard;
     in-out property <bool> is-fullscreen: false;
     in-out property <[ProfileItem]> local-profiles: [];
+    in-out property <string> active-profile-id: "";
+    in-out property <[AvatarRow]> avatar-rows: [];
+    in-out property <bool> avatars-loading: false;
+    in-out property <string> active-profile-name: "";
+    in-out property <string> active-theme-name: "";
+    in-out property <image> active-profile-avatar;
+    in-out property <bool> has-active-profile-avatar: false;
     in-out property <bool> show-profile-picker: false;
+    in-out property <bool> profile-picker-can-close: false;
+    in-out property <bool> settings-focus-profiles: false;
+    in-out property <int> settings-focus-edit-profile: -1;
     in-out property <string> profile-picker-selected-id: "";
+    in-out property <int> profile-picker-selected-index: 0;
     in-out property <string> profile-picker-error: "";
+    in-out property <bool> settings-esc-exit-fullscreen: true;
+    in-out property <bool> gamepad-connected: false;
+    in-out property <string> gamepad-status: "";
+    in-out property <bool> rustysubs-open: false;
+    in-out property <bool> rustysubs-subdl-connected: false;
+    in-out property <string> rustysubs-subdl-key: "";
+    in-out property <string> rustysubs-status: "";
+    in-out property <string> rustysubs-diagnostics: "";
+    in-out property <string> rustysubs-cache-status: "";
+    in-out property <string> rustysubs-preview-text: "مرحباً بك في RustySubs";
+    in-out property <string> rustysubs-preview-source: "Preview sample";
+    in-out property <bool> rustysubs-auto-download: true;
+    in-out property <bool> rustysubs-prefer-local: true;
+    in-out property <bool> rustysubs-save-to-library: false;
+    in-out property <bool> rustysubs-voice-sync: true;
+    in-out property <bool> rustysubs-scanning: false;
+    in-out property <[string]> rustysubs-roots: [];
+    in-out property <[RustySubsItem]> rustysubs-items: [];
+    in-out property <int> rustysubs-total: 0;
     in-out property <bool> show-profile-manager: false;
     in-out property <string> profile-manager-error: "";
-    in-out property <string> profile-manager-owner-pin: "";
     in-out property <bool> show-integrations-manager: false;
     in-out property <[string]> configured-integrations: [];
     in-out property <string> integrations-status: "";
     in-out property <bool> show-operations-manager: false;
     in-out property <string> operations-status: "";
     in-out property <bool> operations-restore-ready: false;
-    in-out property <string> operations-owner-pin: "";
     in-out property <string> operations-backup-path: "";
     in-out property <string> operations-diagnostic-path: "";
     in-out property <string> operations-region: "US";
@@ -1052,7 +1116,7 @@ export component MainWindow inherits Window {
     callback addons-load-next-page();
     callback addons-community-filters-changed(string, string, string, string);
     callback addons-community-load-next(string, string, string, string, int);
-    callback addons-community-unlock-adult(string, string, string, string, string);
+    callback addons-community-unlock-adult(string, string, string, string);
     callback addons-community-open-directory;
 
     // Details callbacks
@@ -1120,6 +1184,7 @@ export component MainWindow inherits Window {
     callback player-reset-subtitle-style();
     callback player-toggle-subtitle-auto-sync(bool);
     callback player-toggle-subtitle-sync-recheck(bool);
+    callback player-toggle-subtitle-voice-sync(bool);
     callback player-run-subtitle-sync-now();
     callback player-change-audio-delay(float);
     callback player-change-speed(float);
@@ -1153,9 +1218,32 @@ export component MainWindow inherits Window {
     callback player-toggle-fullscreen();
     callback player-close();
     callback player-activity();
-    callback profile-picker-selected(string, string);
-    callback profile-manager-create(string, string, string, string);
-    callback profile-manager-delete(string, string);
+    callback profile-picker-selected(string);
+    callback profile-picker-open(string);
+    callback profile-picker-close();
+    callback profile-picker-add();
+    callback profile-picker-edit(string);
+    callback profile-picker-remove(string);
+    callback profile-picker-quit();
+    callback profile-manager-create(string, string, string);
+    callback profile-manager-update(string, string, string, string);
+    callback profile-manager-delete(string);
+    callback rustysubs-refresh();
+    callback rustysubs-save-key(string);
+    callback rustysubs-disconnect();
+    callback rustysubs-toggle-auto-download(bool);
+    callback rustysubs-toggle-prefer-local(bool);
+    callback rustysubs-toggle-save-to-library(bool);
+    callback rustysubs-toggle-voice-sync(bool);
+    callback rustysubs-add-root();
+    callback rustysubs-remove-root(string);
+    callback rustysubs-scan();
+    callback rustysubs-clear-cache();
+    callback rustysubs-preview-tick();
+    callback request-avatars();
+    callback apply-quick-theme(string);
+    callback profile-set-avatar(string);
+    callback profile-set-name(string);
     callback integration-configure(string, string, string, string);
     callback integration-disconnect(string);
     callback operations-create-backup(string, bool, string);
@@ -1186,6 +1274,43 @@ export component MainWindow inherits Window {
     }
 
     public function focus-app-shortcuts() {
+        app-shortcuts.focus();
+    }
+
+    public function profile-picker-move(delta: int) {
+        if (root.show-profile-picker) {
+            profile-picker.move-selection(delta);
+        }
+    }
+
+    public function profile-picker-activate() {
+        if (root.show-profile-picker) {
+            profile-picker.activate-selected();
+        }
+    }
+
+    public function command-palette-toggle() {
+        if (root.command-palette-open) {
+            root.command-palette-close();
+        } else {
+            root.command-palette-query = "";
+            root.command-palette-query-changed("");
+            root.command-palette-open = true;
+        }
+    }
+
+    public function command-palette-move-selection(delta: int) {
+        command-palette.move-selection(delta);
+    }
+
+    public function command-palette-activate-active() {
+        command-palette.activate-active();
+    }
+
+    public function command-palette-close() {
+        root.command-palette-open = false;
+        root.command-palette-query = "";
+        root.command-palette-dismiss();
         app-shortcuts.focus();
     }
 
@@ -1240,23 +1365,23 @@ export component MainWindow inherits Window {
     }
 
     app-shortcuts := FocusScope {
-        KeyBinding { keys: @keys("1"); enabled: !root.effective-show-player; activated => { root.tab-changed(0); } }
-        KeyBinding { keys: @keys("2"); enabled: !root.effective-show-player; activated => { root.tab-changed(1); } }
+        KeyBinding { keys: @keys("1"); enabled: !root.effective-show-player && !root.theme-studio-open; activated => { root.tab-changed(0); } }
+        KeyBinding { keys: @keys("2"); enabled: !root.effective-show-player && !root.theme-studio-open; activated => { root.tab-changed(1); } }
         KeyBinding {
             keys: @keys("3");
-            enabled: !root.effective-show-player;
+            enabled: !root.effective-show-player && !root.theme-studio-open;
             activated => {
                 root.library-continue-watching-mode = false;
                 root.tab-changed(2);
             }
         }
-        KeyBinding { keys: @keys("4"); enabled: !root.effective-show-player; activated => { root.tab-changed(5); } }
-        KeyBinding { keys: @keys("5"); enabled: !root.effective-show-player; activated => { root.tab-changed(3); } }
-        KeyBinding { keys: @keys("6"); enabled: !root.effective-show-player; activated => { root.tab-changed(4); } }
-        KeyBinding { keys: @keys("7"); enabled: !root.effective-show-player; activated => { root.tab-changed(7); } }
-        KeyBinding { keys: @keys("0"); enabled: !root.effective-show-player; activated => { root.tab-changed(6); } }
-        KeyBinding { keys: @keys(Backspace); enabled: !root.effective-show-player; activated => { root.navigation-back(); } }
-        KeyBinding { keys: @keys(Control + Backspace); enabled: !root.effective-show-player; activated => { root.navigation-forward(); } }
+        KeyBinding { keys: @keys("4"); enabled: !root.effective-show-player && !root.theme-studio-open; activated => { root.tab-changed(5); } }
+        KeyBinding { keys: @keys("5"); enabled: !root.effective-show-player && !root.theme-studio-open; activated => { root.tab-changed(3); } }
+        KeyBinding { keys: @keys("6"); enabled: !root.effective-show-player && !root.theme-studio-open; activated => { root.tab-changed(4); } }
+        KeyBinding { keys: @keys("7"); enabled: !root.effective-show-player && !root.theme-studio-open; activated => { root.tab-changed(7); } }
+        KeyBinding { keys: @keys("0"); enabled: !root.effective-show-player && !root.theme-studio-open; activated => { root.tab-changed(6); } }
+        KeyBinding { keys: @keys(Backspace); enabled: !root.effective-show-player && !root.theme-studio-open; activated => { root.navigation-back(); } }
+        KeyBinding { keys: @keys(Control + Backspace); enabled: !root.effective-show-player && !root.theme-studio-open; activated => { root.navigation-forward(); } }
         KeyBinding {
             keys: @keys(Control + "/");
             enabled: !root.effective-show-player;
@@ -1272,10 +1397,15 @@ export component MainWindow inherits Window {
         KeyBinding {
             keys: @keys(Escape);
             enabled: !root.effective-show-player
-                && (root.shortcuts-modal-open || root.gamepad-modal-open);
+                && (root.shortcuts-modal-open || root.gamepad-modal-open || root.theme-studio-open);
             activated => {
-                root.shortcuts-modal-open = false;
-                root.gamepad-modal-open = false;
+                if (root.shortcuts-modal-open || root.gamepad-modal-open) {
+                    root.shortcuts-modal-open = false;
+                    root.gamepad-modal-open = false;
+                } else if (root.theme-studio-open) {
+                    root.theme-studio-open = false;
+                    root.tab-changed(4);
+                }
                 app-shortcuts.focus();
             }
         }
@@ -1294,7 +1424,23 @@ export component MainWindow inherits Window {
             width: 100%;
             height: 100%;
             visible: !root.effective-show-player;
-            background: root.show-auth-page ? Theme.background : Theme.main-gradient;
+            background: Theme.background;
+
+            if (!root.show-auth-page && Theme.wallpaper.width > 0) : Image {
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 100%;
+                source: Theme.wallpaper;
+                image-fit: cover;
+            }
+            if (!root.show-auth-page) : Rectangle {
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 100%;
+                background: @linear-gradient(135deg, Theme.background.with-alpha(0.88) 0%, Theme.secondary-background.with-alpha(0.82) 100%);
+            }
 
             Rectangle {
                 width: 100%;
@@ -1349,14 +1495,14 @@ export component MainWindow inherits Window {
                         height: Theme.horizontal-nav-bar-size;
                         
                         Image {
-                            source: @image-url("assets/images/stremio-logo.svg");
-                            width: 2.5 * root.ui-unit;
-                            height: 2.5 * root.ui-unit;
+                            source: @image-url("assets/images/app_icon.png");
+                            width: 2.8 * root.ui-unit;
+                            height: 2.8 * root.ui-unit;
                             x: (parent.width - self.width) / 2;
                             y: (parent.height - self.height) / 2;
                             horizontal-alignment: center;
                             vertical-alignment: center;
-                            opacity: 0.9;
+                            image-fit: contain;
                         }
                     }
 
@@ -1392,9 +1538,8 @@ export component MainWindow inherits Window {
                                 }
                             }
                             cleared => { global-search-edited(""); }
-                            suggestion-selected(_id, _media-type, title) => {
-                                root.search-query = title;
-                                root.global-search-suggestion-selected(title);
+                            suggestion-selected(id, media_type, _title) => {
+                                root.search-item-selected(id, media_type, "");
                             }
                         }
                     }
@@ -1403,6 +1548,59 @@ export component MainWindow inherits Window {
                         spacing: 0.5 * root.ui-unit;
                         alignment: center;
                         padding-top: 0.5 * root.ui-unit;
+
+                        Rectangle {
+                            width: 3.5 * root.ui-unit;
+                            height: 3.5 * root.ui-unit;
+                            border-radius: 0.75 * root.ui-unit;
+                            background: top-palette.has-hover ? Theme.overlay : transparent;
+
+                            top-palette := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => {
+                                    root.profile-menu-open = false;
+                                    root.command-palette-toggle();
+                                }
+                            }
+
+                            Image {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 1.9 * root.ui-unit;
+                                height: 1.9 * root.ui-unit;
+                                source: @image-url("assets/images/icons/search-outline.svg");
+                                colorize: Theme.primary-foreground;
+                                opacity: top-palette.has-hover ? 0.95 : 0.62;
+                                image-fit: contain;
+                            }
+                        }
+
+                        Rectangle {
+                            width: 3.5 * root.ui-unit;
+                            height: 3.5 * root.ui-unit;
+                            border-radius: 0.75 * root.ui-unit;
+                            background: top-rustysubs.has-hover ? Theme.overlay : (root.rustysubs-subdl-connected ? Theme.primary-accent.with-alpha(0.12) : transparent);
+
+                            top-rustysubs := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => {
+                                    root.profile-menu-open = false;
+                                    root.rustysubs-open = true;
+                                    root.rustysubs-refresh();
+                                }
+                            }
+
+                            Image {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 1.9 * root.ui-unit;
+                                height: 1.9 * root.ui-unit;
+                                source: @image-url("assets/images/icons/subtitles.svg");
+                                colorize: root.rustysubs-subdl-connected ? Theme.primary-accent : Theme.primary-foreground;
+                                opacity: top-rustysubs.has-hover ? 0.95 : 0.72;
+                                image-fit: contain;
+                            }
+                        }
 
                         Rectangle {
                             width: 3.5 * root.ui-unit;
@@ -1451,14 +1649,21 @@ export component MainWindow inherits Window {
                                     image-fit: cover;
                                 }
                             
-                                if (username != "" && username != "Guest" && has-avatar-image) : Image {
+                                if (root.has-active-profile-avatar) : Image {
+                                    source: root.active-profile-avatar;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    image-fit: cover;
+                                }
+
+                                if (!root.has-active-profile-avatar && username != "" && username != "Guest" && has-avatar-image) : Image {
                                     source: avatar-image;
                                     width: parent.width;
                                     height: parent.height;
                                     image-fit: cover;
                                 }
                             
-                                if (username != "" && username != "Guest" && !has-avatar-image) : Image {
+                                if (!root.has-active-profile-avatar && username != "" && username != "Guest" && !has-avatar-image) : Image {
                                     source: default-avatar-icon;
                                     width: parent.width;
                                     height: parent.height;
@@ -1527,13 +1732,19 @@ export component MainWindow inherits Window {
                                     height: parent.height;
                                     image-fit: cover;
                                 }
-                                if (username != "" && username != "Guest" && has-avatar-image) : Image {
+                                if (root.has-active-profile-avatar) : Image {
+                                    source: root.active-profile-avatar;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    image-fit: cover;
+                                }
+                                if (!root.has-active-profile-avatar && username != "" && username != "Guest" && has-avatar-image) : Image {
                                     source: avatar-image;
                                     width: parent.width;
                                     height: parent.height;
                                     image-fit: cover;
                                 }
-                                if (username != "" && username != "Guest" && !has-avatar-image) : Image {
+                                if (!root.has-active-profile-avatar && username != "" && username != "Guest" && !has-avatar-image) : Image {
                                     source: default-avatar-icon;
                                     width: parent.width;
                                     height: parent.height;
@@ -1545,7 +1756,9 @@ export component MainWindow inherits Window {
                                 alignment: center;
                                 spacing: 0.5 * root.ui-unit;
                                 Text {
-                                    text: username == "" || username == "Guest" ? @tr("ANONYMOUS_USER" => "Anonymous user") : username;
+                                    text: root.active-profile-name != ""
+                                        ? root.active-profile-name
+                                        : (username == "" || username == "Guest" ? @tr("ANONYMOUS_USER" => "Anonymous user") : username);
                                     color: Theme.text-primary;
                                     font-size: root.ui-unit;
                                     overflow: elide;
@@ -1571,6 +1784,17 @@ export component MainWindow inherits Window {
                         }
 
                         Rectangle { height: 1px; background: Theme.overlay; }
+
+                        MenuButton {
+                            unit: root.ui-unit;
+                            label: @tr("Switch profile");
+                            show-icon: true;
+                            icon-source: @image-url("assets/images/icons/person.svg");
+                            clicked => {
+                                root.profile-menu-open = false;
+                                root.profile-picker-open(root.profile-picker-selected-id);
+                            }
+                        }
 
                         MenuButton {
                             unit: root.ui-unit;
@@ -1672,7 +1896,7 @@ export component MainWindow inherits Window {
 
                     Rectangle { horizontal-stretch: 1; background: transparent; }
                     Text {
-                        text: @tr("UPDATER_TITLE" => "A new version of Stremio is available");
+                        text: @tr("RUSTYSTREMIO_UPDATE_TITLE" => "A new version of RustyStremio is available");
                         color: Theme.background;
                         font-size: root.ui-unit;
                         font-weight: 700;
@@ -1937,10 +2161,9 @@ export component MainWindow inherits Window {
                         community-loading: addons-community-loading;
                         community-has-next-page: addons-community-has-next-page;
                         community-adult-unlocked <=> addons-community-adult-unlocked;
-                        community-owner-pin <=> addons-community-owner-pin;
                         has-next-page: addons-has-next-page;
                         scroll-y <=> addons-scroll-y;
-                        search-query: addons-search-query;
+                        search-query <=> addons-search-query;
                         loading: root.debug-preview-enabled && root.debug-preview-page == 3
                             ? root.debug-preview-state == "loading"
                             : loading;
@@ -1982,10 +2205,13 @@ export component MainWindow inherits Window {
                         community-load-next(media-type, sort, language, query, page) => {
                             addons-community-load-next(media-type, sort, language, query, page);
                         }
-                        community-unlock-adult(pin, media-type, sort, category, query) => {
-                            addons-community-unlock-adult(pin, media-type, sort, category, query);
+                        community-unlock-adult(media-type, sort, category, query) => {
+                            addons-community-unlock-adult(media-type, sort, category, query);
                         }
                         community-open-directory => { addons-community-open-directory(); }
+                        open-addons-website => {
+                            root.open-external-url("https://stremio-addons.net/");
+                        }
                     }
 
                     if (root.effective-active-tab == 4) : SettingsPage {
@@ -2043,10 +2269,10 @@ export component MainWindow inherits Window {
                         subtitles-outline-color: settings-subtitles-outline-color;
                         user-email: root.username;
                         user-id: settings-user-id;
-                        user-avatar: root.avatar-image;
+                        user-avatar: root.has-active-profile-avatar ? root.active-profile-avatar : root.avatar-image;
                         anonymous-avatar: root.anonymous-icon;
                         default-avatar: root.default-avatar-icon;
-                        has-avatar: root.has-avatar-image;
+                        has-avatar: root.has-active-profile-avatar || root.has-avatar-image;
                         authenticated: root.username != "" && root.username != "Guest";
                         trakt-authenticated: settings-trakt-authenticated;
                         pause-on-minimize: settings-pause-on-minimize;
@@ -2081,24 +2307,39 @@ export component MainWindow inherits Window {
                         refresh-icon: refresh-icon;
                         folder-icon: folder-icon;
 
+                        active-theme-name: root.active-theme-name;
+                        active-profile-name: root.active-profile-name;
+                        active-profile-avatar: root.active-profile-avatar;
+                        has-active-profile-avatar: root.has-active-profile-avatar;
                         local-profiles: root.local-profiles;
-                        active-profile-id: root.profile-picker-selected-id;
+                        focus-profiles: root.settings-focus-profiles;
+                        focus-edit-profile <=> root.settings-focus-edit-profile;
+                        avatar-rows: root.avatar-rows;
+                        avatars-loading: root.avatars-loading;
+                        active-profile-id: root.active-profile-id;
                         profile-error-message: root.profile-manager-error != "" ? root.profile-manager-error : root.profile-picker-error;
-                        profile-owner-pin: root.profile-manager-owner-pin;
+                        esc-exit-fullscreen: root.settings-esc-exit-fullscreen;
+                        gamepad-connected: root.gamepad-connected;
+                        gamepad-status: root.gamepad-status;
                         configured-integrations: root.configured-integrations;
                         integrations-status: root.integrations-status;
                         operations-status: root.operations-status;
                         operations-restore-ready: root.operations-restore-ready;
-                        operations-owner-pin <=> root.operations-owner-pin;
                         operations-backup-path: root.operations-backup-path;
                         operations-diagnostic-path: root.operations-diagnostic-path;
                         operations-region: root.operations-region;
                         operations-bandwidth-mbps: root.operations-bandwidth-mbps;
                         operations-layout-preset: root.home-layout-preset;
 
-                        profile-picker-selected(id, pin) => { root.profile-picker-selected(id, pin); }
-                        profile-manager-create(name, role, pin, owner-pin) => { root.profile-manager-create(name, role, pin, owner-pin); }
-                        profile-manager-delete(id, owner-pin) => { root.profile-manager-delete(id, owner-pin); }
+                        profile-picker-selected(id) => { root.profile-picker-selected(id); }
+                        profile-picker-open(id) => { root.profile-picker-open(id); }
+                        profile-manager-create(name, role, avatar) => { root.profile-manager-create(name, role, avatar); }
+                        profile-manager-update(id, name, role, avatar) => { root.profile-manager-update(id, name, role, avatar); }
+                        profile-manager-delete(id) => { root.profile-manager-delete(id); }
+                        request-avatars => { root.request-avatars(); }
+                        apply-quick-theme(name) => { root.apply-quick-theme(name); }
+                        set-profile-avatar(key) => { root.profile-set-avatar(key); }
+                        set-profile-name(name) => { root.profile-set-name(name); }
                         integration-configure(prov, sec, endp, chat) => { root.integration-configure(prov, sec, endp, chat); }
                         integration-disconnect(prov) => { root.integration-disconnect(prov); }
                         operations-create-backup(path, secrets, pass) => { root.operations-create-backup(path, secrets, pass); }
@@ -2141,6 +2382,7 @@ export component MainWindow inherits Window {
                         change-tidb-show-preview(val) => { settings-change-tidb-show-preview(val); }
                         change-hide-spoilers(val) => { settings-change-hide-spoilers(val); }
                         change-gamepad-support(val) => { settings-change-gamepad-support(val); }
+                        change-esc-exit-fullscreen(val) => { settings-change-esc-exit-fullscreen(val); }
                         change-play-in-background(val) => { settings-change-play-in-background(val); }
                         change-subtitles-auto-select(val) => { settings-change-subtitles-auto-select(val); }
                         change-subtitles-font(val) => { settings-change-subtitles-font(val); }
@@ -2174,9 +2416,13 @@ export component MainWindow inherits Window {
                         change-quit-on-close(val) => { settings-change-quit-on-close(val); }
                         open-external-url(url) => { root.open-external-url(url); }
                         open-theme-studio => { root.theme-studio-open = true; }
+                        open-rustysubs => {
+                            root.rustysubs-open = true;
+                            root.rustysubs-refresh();
+                        }
                     }
 
-                    if (root.effective-active-tab == 10) : ThemePage {
+                    if (root.theme-studio-open || (root.debug-preview-enabled && root.debug-preview-page == 10)) : ThemePage {
                         width: parent.width;
                         height: parent.height;
                         unit: root.ui-unit;
@@ -2186,13 +2432,23 @@ export component MainWindow inherits Window {
                         current-card-bg: Theme.card-background;
                         current-card-border: Theme.card-border;
                         current-text-primary: Theme.primary-foreground;
-                        close-page => { root.theme-studio-open = false; }
-                        apply-preset(accent, bg, sec_bg, card_bg, card_border, text) => {
-                            root.apply-theme-preset(accent, bg, sec_bg, card_bg, card_border, text);
+                        close-page => {
+                            root.theme-studio-open = false;
+                            root.tab-changed(4);
+                        }
+                        apply-preset(accent, bg, sec_bg, card_bg, card_border, text, success, warning, danger, info, wallpaper) => {
+                            root.apply-theme-preset(accent, bg, sec_bg, card_bg, card_border, text, success, warning, danger, info, wallpaper);
                         }
                         change-color(key, val) => {
                             root.update-theme-color(key, val);
                         }
+                        change-gradient(key, start, end) => {
+                            root.update-theme-gradient(key, start, end);
+                        }
+                        persist-font(value) => { root.persist-theme-font(value); }
+                        persist-ui-scale(value) => { root.persist-theme-ui-scale(value); }
+                        persist-radius(value) => { root.persist-theme-radius(value); }
+                        persist-glow(value) => { root.persist-theme-glow(value); }
                         reset-theme => {
                             root.reset-theme-defaults();
                         }
@@ -2465,6 +2721,11 @@ export component MainWindow inherits Window {
                     || root.debug-preview-state == "series-no-streams")
                 : detail-in-stream-view;
             episode-search-query: detail-episode-search-query;
+            in-stream-view-changed(view) => {
+                if (!root.debug-preview-enabled) {
+                    detail-in-stream-view = view;
+                }
+            }
             share-url: detail-share-url;
 
             icon-play: root.icon-play;
@@ -2562,6 +2823,7 @@ export component MainWindow inherits Window {
             subtitle-size-percent: player-subtitle-size-percent;
             subtitle-offset-percent: player-subtitle-offset-percent;
             subtitle-font-idx: player-subtitle-font-idx;
+            subtitle-font-labels: player-subtitle-font-labels;
             subtitle-text-color-idx: player-subtitle-text-color-idx;
             subtitle-border-color-idx: player-subtitle-border-color-idx;
             subtitle-border-size: player-subtitle-border-size;
@@ -2572,7 +2834,9 @@ export component MainWindow inherits Window {
             show-subtitle-style-panel: player-subtitle-show-style-panel;
             subtitle-auto-sync: player-subtitle-auto-sync;
             subtitle-sync-recheck: player-subtitle-sync-recheck;
+            subtitle-voice-sync: player-subtitle-voice-sync;
             subtitle-sync-status: player-subtitle-sync-status;
+            rustysubs-status: player-rustysubs-status;
             audio-delay-seconds: player-audio-delay-seconds;
             is-series: root.debug-preview-enabled && root.debug-preview-page == 8
                 ? true : player-is-series;
@@ -2688,7 +2952,12 @@ export component MainWindow inherits Window {
             reset-subtitle-style => { player-reset-subtitle-style(); }
             toggle-subtitle-auto-sync(val) => { player-toggle-subtitle-auto-sync(val); }
             toggle-subtitle-sync-recheck(val) => { player-toggle-subtitle-sync-recheck(val); }
+            toggle-subtitle-voice-sync(val) => { player-toggle-subtitle-voice-sync(val); }
             run-subtitle-sync-now => { player-run-subtitle-sync-now(); }
+            open-rustysubs => {
+                root.rustysubs-open = true;
+                root.rustysubs-refresh();
+            }
             change-audio-delay(value) => { player-change-audio-delay(value); }
             change-speed(val) => { player-change-speed(val); }
             change-video-scale(mode) => { player-change-video-scale(mode); }
@@ -2735,6 +3004,32 @@ export component MainWindow inherits Window {
             }
         }
 
+        command-palette := CommandPalette {
+            width: parent.width;
+            height: parent.height;
+            z: 4000;
+            unit: root.ui-unit;
+            open: root.command-palette-open;
+            query <=> root.command-palette-query;
+            items: root.command-palette-items;
+            query-changed(query) => { root.command-palette-query-changed(query); }
+            activate(id) => { root.command-palette-activate(id); }
+            close => { root.command-palette-close(); }
+        }
+
+        toast-overlay := ToastOverlay {
+            width: parent.width;
+            height: parent.height;
+            z: 6500;
+            unit: root.ui-unit;
+            open: root.toast-open;
+            message: root.toast-message;
+            action-label: root.toast-action-label;
+            kind: root.toast-kind;
+            action => { root.toast-action(); }
+            dismiss => { root.toast-dismiss(); }
+        }
+
         if (root.hotkey-editor-open) : HotkeyEditor {
             width: parent.width;
             height: parent.height;
@@ -2767,14 +3062,24 @@ export component MainWindow inherits Window {
             action-requested(id, url) => { root.event-action(id, url); }
         }
 
-        if (root.show-profile-picker) : ProfilePicker {
+        profile-picker := ProfilePicker {
             width: 100%;
             height: 100%;
             z: 2600;
+            visible: root.show-profile-picker;
+            unit: root.ui-unit;
             profiles: root.local-profiles;
+            active-id: root.active-profile-id;
+            can-close: root.profile-picker-can-close;
             selected-id <=> root.profile-picker-selected-id;
+            selected-index <=> root.profile-picker-selected-index;
             error-message: root.profile-picker-error;
-            selected(id, pin) => { root.profile-picker-selected(id, pin); }
+            selected(id) => { root.profile-picker-selected(id); }
+            close-requested => { root.profile-picker-close(); }
+            add-requested => { root.profile-picker-add(); }
+            edit-requested(id) => { root.profile-picker-edit(id); }
+            remove-requested(id) => { root.profile-picker-remove(id); }
+            quit-requested => { root.profile-picker-quit(); }
         }
 
         if (root.show-profile-manager) : ProfileManager {
@@ -2782,16 +3087,80 @@ export component MainWindow inherits Window {
             height: 100%;
             z: 2700;
             profiles: root.local-profiles;
-            active-id: root.profile-picker-selected-id;
-            owner-pin <=> root.profile-manager-owner-pin;
+            avatar-rows: root.avatar-rows;
+            avatars-loading: root.avatars-loading;
+            active-id: root.active-profile-id;
             error-message: root.profile-manager-error;
-            create(name, role, pin, owner-pin) => { root.profile-manager-create(name, role, pin, owner-pin); }
-            delete(id, owner-pin) => { root.profile-manager-delete(id, owner-pin); }
+            create(name, role, avatar) => { root.profile-manager-create(name, role, avatar); }
+            update(id, name, role, avatar) => { root.profile-manager-update(id, name, role, avatar); }
+            delete(id) => { root.profile-manager-delete(id); }
+            switch-profile(id) => { root.profile-picker-open(id); }
+            request-avatars => { root.request-avatars(); }
             close => {
                 root.show-profile-manager = false;
-                root.profile-manager-owner-pin = "";
                 root.profile-manager-error = "";
             }
+        }
+
+        if (root.rustysubs-open) : RustySubsPanel {
+            width: 100%;
+            height: 100%;
+            unit: root.ui-unit;
+            open: root.rustysubs-open;
+            subdl-connected: root.rustysubs-subdl-connected;
+            subdl-key <=> root.rustysubs-subdl-key;
+            status: root.rustysubs-status;
+            diagnostics: root.rustysubs-diagnostics;
+            cache-status: root.rustysubs-cache-status;
+            media-title: root.player-title != "" ? root.player-title : root.detail-title;
+            media-poster: root.player-poster-image.width > 0 ? root.player-poster-image : root.detail-poster;
+            media-kind: root.player-title != "" ? (root.player-is-series ? @tr("Series") : @tr("Movie")) : (root.detail-is-series ? @tr("Series") : @tr("Movie"));
+            preview-text: root.rustysubs-preview-text;
+            preview-source: root.rustysubs-preview-source;
+            subtitle-font-idx <=> root.player-subtitle-font-idx;
+            subtitle-font-labels: root.player-subtitle-font-labels;
+            subtitle-text-color-idx <=> root.player-subtitle-text-color-idx;
+            subtitle-border-color-idx <=> root.player-subtitle-border-color-idx;
+            subtitle-border-size <=> root.player-subtitle-border-size;
+            subtitle-shadow-offset <=> root.player-subtitle-shadow-offset;
+            subtitle-back-color-idx <=> root.player-subtitle-back-color-idx;
+            subtitle-back-opacity <=> root.player-subtitle-back-opacity;
+            subtitle-size-percent <=> root.player-subtitle-size-percent;
+            subtitle-offset-percent <=> root.player-subtitle-offset-percent;
+            subtitle-override-ass <=> root.player-subtitle-override-ass;
+            auto-download: root.rustysubs-auto-download;
+            prefer-local: root.rustysubs-prefer-local;
+            save-to-library: root.rustysubs-save-to-library;
+            voice-sync: root.rustysubs-voice-sync;
+            scanning: root.rustysubs-scanning;
+            roots: root.rustysubs-roots;
+            items: root.rustysubs-items;
+            total: root.rustysubs-total;
+            refresh => { root.rustysubs-refresh(); }
+            close => { root.rustysubs-open = false; }
+            save-key(key) => { root.rustysubs-save-key(key); }
+            disconnect => { root.rustysubs-disconnect(); }
+            toggle-auto-download(value) => { root.rustysubs-toggle-auto-download(value); }
+            toggle-prefer-local(value) => { root.rustysubs-toggle-prefer-local(value); }
+            toggle-save-to-library(value) => { root.rustysubs-toggle-save-to-library(value); }
+            toggle-voice-sync(value) => { root.rustysubs-toggle-voice-sync(value); }
+            add-root => { root.rustysubs-add-root(); }
+            remove-root(path) => { root.rustysubs-remove-root(path); }
+            scan => { root.rustysubs-scan(); }
+            clear-cache => { root.rustysubs-clear-cache(); }
+            preview-tick => { root.rustysubs-preview-tick(); }
+            change-subtitle-font(idx) => { player-change-subtitle-font(idx); }
+            change-subtitle-text-color(idx) => { player-change-subtitle-text-color(idx); }
+            change-subtitle-border-color(idx) => { player-change-subtitle-border-color(idx); }
+            change-subtitle-border-size(val) => { player-change-subtitle-border-size(val); }
+            change-subtitle-shadow-offset(val) => { player-change-subtitle-shadow-offset(val); }
+            change-subtitle-back-color(idx) => { player-change-subtitle-back-color(idx); }
+            change-subtitle-back-opacity(val) => { player-change-subtitle-back-opacity(val); }
+            change-subtitle-size(val) => { player-change-subtitle-size(val); }
+            change-subtitle-offset(val) => { player-change-subtitle-offset(val); }
+            change-subtitle-override-ass(val) => { player-toggle-subtitle-override-ass(val); }
+            reset-subtitle-style => { player-reset-subtitle-style(); }
+            open-subdl => { root.open-external-url("https://subdl.com/panel/api"); }
         }
 
         if (root.show-integrations-manager) : IntegrationsManager {
@@ -2814,7 +3183,6 @@ export component MainWindow inherits Window {
             width: 100%;
             height: 100%;
             z: 2700;
-            owner-pin <=> root.operations-owner-pin;
             backup-path <=> root.operations-backup-path;
             diagnostic-path <=> root.operations-diagnostic-path;
             region <=> root.operations-region;
@@ -2924,7 +3292,7 @@ export component MainWindow inherits Window {
                         GuideRow { unit: root.ui-unit; label: @tr("SETTINGS_SHORTCUT_NAVIGATE_MENUS" => "Navigate menus"); keys: "1 – 6"; }
                         GuideRow { unit: root.ui-unit; label: @tr("SETTINGS_SHORTCUT_GO_TO_SEARCH" => "Go to Search"); keys: "0"; }
                         GuideRow { unit: root.ui-unit; label: @tr("SETTINGS_SHORTCUT_NAVIGATE_HISTORY" => "Navigate history"); keys: "Backspace / Ctrl + Backspace"; }
-                        GuideRow { unit: root.ui-unit; label: @tr("SETTINGS_SHORTCUT_FULLSCREEN" => "Fullscreen"); keys: "F"; }
+                        GuideRow { unit: root.ui-unit; label: @tr("SETTINGS_SHORTCUT_FULLSCREEN" => "Fullscreen"); keys: "F / F11"; }
                         GuideRow { unit: root.ui-unit; label: @tr("SETTINGS_SHORTCUT_SHORTCUTS" => "Show shortcuts"); keys: "Ctrl + /"; }
                         GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_GUIDE" => "Gamepad guide"); keys: "Ctrl + G"; }
                     }
@@ -3015,24 +3383,25 @@ export component MainWindow inherits Window {
                             horizontal-stretch: 1;
                             spacing: 0px;
                             GuideSectionTitle { unit: root.ui-unit; text: @tr("GAMEPAD_SECTION_NAVIGATION" => "Navigation"); }
-                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_NAVIGATE" => "Navigate"); keys: "L stick"; }
-                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_SELECT" => "Select"); keys: "A / ✕"; }
-                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_BACK" => "Back"); keys: "B / ○"; }
-                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_FULLSCREEN" => "Fullscreen"); keys: "Y / △"; }
-                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_GUIDE" => "Guide"); keys: "X / □"; }
+                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_NAVIGATE" => "Navigate"); keys: "D-pad / L stick"; }
+                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_SELECT" => "Select"); keys: "A / Cross"; }
+                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_BACK" => "Back"); keys: "B / Circle"; }
+                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_FULLSCREEN" => "Fullscreen"); keys: "Y / Triangle"; }
+                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_GUIDE" => "Guide / play-pause"); keys: "X / Square"; }
                             GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_PREV_TAB" => "Previous tab"); keys: "LB / L1"; }
                             GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_NEXT_TAB" => "Next tab"); keys: "RB / R1"; }
+                            GuideRow { unit: root.ui-unit; label: @tr("Start / Menu"); keys: "Command palette"; }
                         }
 
                         VerticalLayout {
                             horizontal-stretch: 1;
                             spacing: 0px;
                             GuideSectionTitle { unit: root.ui-unit; text: @tr("GAMEPAD_SECTION_PLAYER" => "Player"); }
-                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_PLAY_PAUSE" => "Play / Pause"); keys: "X / □"; }
-                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_SEEK_BACK" => "Seek backward"); keys: "R stick ←"; }
-                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_SEEK_FWD" => "Seek forward"); keys: "R stick →"; }
-                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_VOL_UP" => "Volume up"); keys: "R stick ↑"; }
-                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_VOL_DOWN" => "Volume down"); keys: "R stick ↓"; }
+                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_PLAY_PAUSE" => "Play / Pause"); keys: "X / Square"; }
+                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_SEEK_BACK" => "Seek backward"); keys: "R stick left"; }
+                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_SEEK_FWD" => "Seek forward"); keys: "R stick right"; }
+                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_VOL_UP" => "Volume up"); keys: "R stick up / RT"; }
+                            GuideRow { unit: root.ui-unit; label: @tr("GAMEPAD_ACTION_VOL_DOWN" => "Volume down"); keys: "R stick down / LT"; }
                         }
                     }
                 }
@@ -3045,7 +3414,7 @@ export component MainWindow inherits Window {
             z: 2000;
             unit: root.ui-unit;
             open: root.update-dialog-open;
-            title: @tr("UPDATER_TITLE" => "A new version of Stremio is available");
+            title: @tr("RUSTYSTREMIO_UPDATE_TITLE" => "A new version of RustyStremio is available");
             dialog-width: 42 * root.ui-unit;
             dialog-height: 34 * root.ui-unit;
             actions: [
@@ -3089,7 +3458,7 @@ export component MainWindow inherits Window {
                 spacing: root.ui-unit;
 
                 Text {
-                    text: @tr("Stremio v{} is ready to install", root.update-dialog-version);
+                    text: @tr("RustyStremio v{} is ready to install", root.update-dialog-version);
                     color: Theme.text-primary;
                     font-size: 1.15 * root.ui-unit;
                     font-weight: 700;
@@ -3117,7 +3486,7 @@ export component MainWindow inherits Window {
 
                 if (root.update-dialog-status-state != 0) : Text {
                     text: root.update-dialog-status-state == 1
-                        ? @tr("Downloading Stremio v{}…", root.update-dialog-version)
+                        ? @tr("Downloading RustyStremio v{}…", root.update-dialog-version)
                         : (root.update-dialog-status-state == 2
                             ? @tr("Could not open the GitHub release page.")
                             : @tr("The update could not be downloaded or launched."));
@@ -3195,6 +3564,131 @@ export component MainWindow inherits Window {
             }
         }
 
+    }
+
+    // Launch splash: shown from the very first frame until the profile
+    // chooser (or an error state) is ready, eliminating the dim/empty shell
+    // flash during database and profile initialization.
+    if (root.boot-screen-visible && !root.debug-preview-enabled) : boot-overlay := Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        z: 8000;
+        background: @linear-gradient(135deg, Theme.background 0%, Theme.secondary-background 100%);
+        clip: true;
+
+        property <float> progress: 0.08;
+        Timer {
+            interval: 40ms;
+            running: root.boot-screen-visible;
+            triggered => {
+                boot-overlay.progress = Math.min(0.92, boot-overlay.progress + 0.012);
+            }
+        }
+
+        // Soft ambient accent glow behind the mark.
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 - 36px;
+            width: 560px;
+            height: 560px;
+            border-radius: self.width / 2;
+            background: Theme.primary-accent.with-alpha(0.06);
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 - 36px;
+            width: 340px;
+            height: 340px;
+            border-radius: self.width / 2;
+            background: Theme.primary-accent.with-alpha(0.07);
+        }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 - 18px;
+            width: 340px;
+            height: 236px;
+            background: transparent;
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: 0px;
+                width: 84px;
+                height: 84px;
+                border-radius: 22px;
+                background: Theme.card-background;
+                border-width: 1px;
+                border-color: Theme.card-border;
+                drop-shadow-blur: 30px;
+                drop-shadow-offset-y: 12px;
+                drop-shadow-color: Theme.primary-accent.with-alpha(0.22);
+
+                Image {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 62px;
+                    height: 62px;
+                    source: @image-url("assets/images/app_icon.png");
+                    image-fit: contain;
+                }
+            }
+
+            Text {
+                x: 0px;
+                y: 106px;
+                width: parent.width;
+                height: 32px;
+                text: "RustyStremio";
+                color: Theme.text-primary;
+                font-size: 24px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            Text {
+                x: 0px;
+                y: 139px;
+                width: parent.width;
+                height: 20px;
+                text: @tr("Your cinema, ready when you are.");
+                color: Theme.text-muted;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                x: (parent.width - 180px) / 2;
+                y: 186px;
+                width: 180px;
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.overlay;
+
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * max(0.08, min(1, boot-overlay.progress));
+                    height: parent.height;
+                    border-radius: 2px;
+                    background: Theme.primary-accent;
+                }
+            }
+
+            Text {
+                x: 0px;
+                y: 204px;
+                width: parent.width;
+                height: 18px;
+                text: @tr("Loading your local profiles…");
+                color: Theme.text-muted;
+                font-size: 11px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
     }
 
     if (root.debug-preview-enabled) : AppDebugMenu {

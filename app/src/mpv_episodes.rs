@@ -43,6 +43,30 @@ pub(super) struct PlayerEpisodeSelectorProjection {
     pub(super) episodes: Vec<PlayerEpisodeProjection>,
 }
 
+pub(crate) fn format_series_episode_title(
+    series_name: &str,
+    episode_title: &str,
+    season: i32,
+    episode: i32,
+) -> String {
+    let series = series_name.trim();
+    let episode_title = episode_title.trim();
+    let code = format!("S{season}E{episode}");
+    if episode_title.is_empty() || episode_title.eq_ignore_ascii_case(series) {
+        format!("{series} · {code}")
+    } else {
+        format!("{series} · {code} · {episode_title}")
+    }
+}
+
+fn parse_series_episode_from_video_id(video_id: &str) -> Option<(i32, i32)> {
+    let (prefix, episode) = video_id.rsplit_once(':')?;
+    let (_, season) = prefix.rsplit_once(':')?;
+    let season = season.parse::<u32>().ok()?;
+    let episode = episode.parse::<u32>().ok()?;
+    Some((i32::try_from(season).ok()?, i32::try_from(episode).ok()?))
+}
+
 #[cfg_attr(feature = "profiling", hotpath::measure)]
 pub(crate) fn format_player_title(
     player: &Player,
@@ -56,27 +80,22 @@ pub(crate) fn format_player_title(
         player.meta_item.as_ref().and_then(|m| m.content.as_ref())
     {
         let meta_name = &meta_item.preview.name;
-        if meta_item.preview.behavior_hints.default_video_id.is_some() {
-            return Some(meta_name.clone());
-        }
         if let Some(video) = meta_item.videos.iter().find(|v| v.id == *video_id) {
             if let Some(series_info) = &video.series_info {
-                if !video.title.is_empty() && video.title != *meta_name {
-                    return Some(format!(
-                        "{} - {} ({}x{})",
-                        meta_name, video.title, series_info.season, series_info.episode
-                    ));
-                } else {
-                    return Some(format!(
-                        "{} ({}x{})",
-                        meta_name, series_info.season, series_info.episode
-                    ));
-                }
-            } else if !video.title.is_empty() && video.title != *meta_name {
-                return Some(format!("{} - {}", meta_name, video.title));
-            } else {
-                return Some(meta_name.clone());
+                return Some(format_series_episode_title(
+                    meta_name,
+                    &video.title,
+                    i32::try_from(series_info.season).unwrap_or(0),
+                    i32::try_from(series_info.episode).unwrap_or(0),
+                ));
             }
+            if !video.title.is_empty() && video.title != *meta_name {
+                return Some(format!("{meta_name} · {}", video.title));
+            }
+            return Some(meta_name.clone());
+        }
+        if let Some((season, episode)) = parse_series_episode_from_video_id(video_id) {
+            return Some(format!("{meta_name} · S{season}E{episode}"));
         }
         return Some(meta_name.clone());
     }
@@ -93,7 +112,13 @@ pub(crate) fn format_player_title(
             .get(&stream_request.path.id)
             .or_else(|| library.items.get(meta_id))
         {
-            return Some(lib_item.name.clone());
+            let mut title = lib_item.name.clone();
+            if lib_item.r#type == "series"
+                && let Some((season, episode)) = parse_series_episode_from_video_id(video_id)
+            {
+                title.push_str(&format!(" · S{season}E{episode}"));
+            }
+            return Some(title);
         }
     }
 

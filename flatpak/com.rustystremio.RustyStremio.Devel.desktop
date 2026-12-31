@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=RustyStremio (Devel)
+Comment=Fast, native Stremio desktop client built with Rust and Slint
+Exec=rusty-stremio %U
+Icon=com.rustystremio.RustyStremio.Devel
+Terminal=false
+Categories=AudioVideo;Video;Player;TV;
+MimeType=x-scheme-handler/stremio;x-scheme-handler/magnet;

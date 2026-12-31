@@ -1,120 +1,508 @@
-import { ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { PillButton } from "button.slint";
-import { SelectField } from "select.slint";
-import { ProfileItem } from "profile_picker.slint";
-import { SettingsOption } from "settings_option.slint";
-import { NativeTextField } from "text_input.slint";
+import { SoftButton, ButtonSurface } from "../components/button.slint";
+import { ProfileItem } from "../components/profile_picker.slint";
+import { AvatarGrid, AvatarRow } from "../components/avatar_picker.slint";
+import { NativeTextField } from "../components/text_input.slint";
 
 export component ProfileManager inherits VerticalLayout {
     in property <length> unit: 16px;
     in property <[ProfileItem]> profiles: [];
     in property <string> active-id: "";
     in property <string> error-message: "";
-    in-out property <string> owner-pin: "";
+    in property <[AvatarRow]> avatar-rows: [];
+    in property <bool> avatars-loading: false;
     in-out property <string> new-name: "";
-    in-out property <string> new-pin: "";
     in-out property <string> new-role: "Standard";
+    in-out property <string> new-avatar: "00016-00008";
     in-out property <bool> role-open: false;
     in-out property <string> pending-delete: "";
-    callback create(string, string, string, string);
-    callback delete(string, string);
+    in-out property <string> editing-id: "";
+    in-out property <int> focus-edit-index: -1;
+    in-out property <string> edit-name: "";
+    in-out property <string> edit-role: "Standard";
+    in-out property <string> edit-avatar: "00000-00000";
+    in-out property <bool> edit-role-open: false;
+    private property <string> avatar-picker-target: "";
+    callback create(string, string, string);
+    callback update(string, string, string, string);
+    callback delete(string);
+    callback switch-profile(string);
+    callback request-avatars();
     callback close;
 
-    spacing: 0;
+    spacing: 0.65 * root.unit;
 
-    SettingsOption {
-        unit: root.unit;
-        label: @tr("Owner PIN");
-        description: @tr("Required to add or delete local profiles.");
-        NativeTextField {
-            unit: root.unit;
-            width: 16 * root.unit;
-            text <=> root.owner-pin;
-            input-type: InputType.password;
-            placeholder-text: @tr("Owner PIN");
+    function begin-edit(profile: ProfileItem) {
+        root.editing-id = profile.id;
+        root.edit-name = profile.name;
+        root.edit-role = profile.role;
+        root.edit-avatar = profile.avatar == "" ? "00016-00008" : profile.avatar;
+        root.avatar-picker-target = "";
+        root.pending-delete = "";
+    }
+
+    changed focus-edit-index => {
+        if (root.focus-edit-index >= 0 && root.focus-edit-index < root.profiles.length) {
+            root.begin-edit(root.profiles[root.focus-edit-index]);
+        }
+        root.focus-edit-index = -1;
+    }
+
+    function choose-avatar(target: string) {
+        root.avatar-picker-target = target;
+        root.request-avatars();
+    }
+
+    function submit-edit() {
+        if (root.editing-id != "" && root.edit-name != "") {
+            root.update(
+                root.editing-id,
+                root.edit-name,
+                root.edit-role,
+                root.edit-avatar,
+            );
+            root.editing-id = "";
+            root.avatar-picker-target = "";
         }
     }
 
-    for profile in root.profiles : SettingsOption {
-        unit: root.unit;
-        label: profile.name;
-        description: profile.role + (profile.id == root.active-id ? " · " + @tr("Active Profile") : "");
-        PillButton {
-            width: 16 * root.unit;
-            unit: root.unit;
-            label: root.pending-delete == profile.id ? @tr("Confirm Delete") : @tr("Delete");
-            outlined: true;
-            enabled: profile.id != root.active-id;
+    function submit-create() {
+        if (root.new-name != "") {
+            root.create(root.new-name, "Standard", root.new-avatar);
+            root.new-name = "";
+        }
+    }
+
+    if (root.error-message != "") : Rectangle {
+        width: 100%;
+        height: 3 * root.unit;
+        border-radius: Theme.compact-radius;
+        background: Theme.danger.with-alpha(0.10);
+        border-width: 1px;
+        border-color: Theme.danger.with-alpha(0.35);
+
+        Text {
+            x: 0.85 * root.unit;
+            width: parent.width - 1.7 * root.unit;
+            height: parent.height;
+            text: root.error-message;
+            color: Theme.danger;
+            font-size: 0.8 * root.unit;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    Text {
+        width: 100%;
+        text: @tr("Manage your local profiles. Click a profile picture to change its avatar instantly.");
+        color: Theme.text-muted;
+        font-size: 0.78 * root.unit;
+        wrap: word-wrap;
+    }
+
+    // Profile rows: avatar, identity, and consistently aligned actions.
+    for profile in root.profiles : Rectangle {
+        width: 100%;
+        height: 5.1 * root.unit;
+        border-radius: Theme.compact-radius;
+        background: Theme.card-background;
+        border-width: 1px;
+        border-color: profile.id == root.active-id
+            ? Theme.primary-accent.with-alpha(0.55)
+            : Theme.card-border;
+
+        if (profile.id == root.active-id) : Rectangle {
+            x: 0px;
+            y: 0.9 * root.unit;
+            width: 0.22 * root.unit;
+            height: parent.height - 1.8 * root.unit;
+            border-radius: 0.11 * root.unit;
+            background: Theme.primary-accent;
+        }
+
+        avatar-button := ButtonSurface {
+            x: 1 * root.unit;
+            y: (parent.height - 3.7 * root.unit) / 2;
+            width: 3.7 * root.unit;
+            height: 3.7 * root.unit;
+            border-radius: self.width / 2;
+            background: profile.id == root.active-id
+                ? Theme.primary-accent.with-alpha(0.18)
+                : Theme.overlay;
+            border-width: 1px;
+            border-color: profile.id == root.active-id
+                ? Theme.primary-accent.with-alpha(0.85)
+                : Theme.card-border;
+            clip: true;
+            accessible-name: @tr("Change avatar");
+
             clicked => {
-                if (root.pending-delete == profile.id) {
-                    root.delete(profile.id, root.owner-pin);
-                    root.pending-delete = "";
-                } else {
-                    root.pending-delete = profile.id;
+                root.begin-edit(profile);
+                root.choose-avatar("edit");
+            }
+
+            if (profile.has-avatar) : Image {
+                width: 100%;
+                height: 100%;
+                source: profile.avatar-image;
+                image-fit: cover;
+            }
+            if (!profile.has-avatar) : Text {
+                width: 100%;
+                height: 100%;
+                text: profile.initial;
+                color: Theme.text-primary;
+                font-size: 1.4 * root.unit;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        Text {
+            x: 5.55 * root.unit;
+            y: 1.2 * root.unit;
+            width: parent.width - 5.55 * root.unit - 19.7 * root.unit;
+            height: 1.5 * root.unit;
+            text: profile.name;
+            color: Theme.text-primary;
+            font-size: 0.95 * root.unit;
+            font-weight: 650;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            x: 5.55 * root.unit;
+            y: 2.7 * root.unit;
+            width: parent.width - 5.55 * root.unit - 19.7 * root.unit;
+            height: 1.2 * root.unit;
+            text: profile.id == root.active-id ? @tr("Active profile") : @tr("Local profile");
+            color: profile.id == root.active-id ? Theme.primary-accent : Theme.text-muted;
+            font-size: 0.69 * root.unit;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        HorizontalLayout {
+            x: parent.width - self.width - 0.8 * root.unit;
+            y: (parent.height - self.height) / 2;
+            width: 18.8 * root.unit;
+            height: 2.6 * root.unit;
+            spacing: 0.45 * root.unit;
+            alignment: start;
+
+            if (profile.id != root.active-id) : SoftButton {
+                width: 6 * root.unit;
+                unit: root.unit;
+                height: 2.6 * root.unit;
+                label: @tr("Switch");
+                label-font-size: 0.74 * root.unit;
+                primary: true;
+                clicked => { root.switch-profile(profile.id); }
+            }
+            if (profile.id == root.active-id) : Rectangle {
+                width: 6 * root.unit;
+                height: 2.6 * root.unit;
+                background: transparent;
+            }
+
+            SoftButton {
+                width: 5.2 * root.unit;
+                unit: root.unit;
+                height: 2.6 * root.unit;
+                label: @tr("Edit");
+                label-font-size: 0.74 * root.unit;
+                clicked => { root.begin-edit(profile); }
+            }
+
+            SoftButton {
+                width: 6.7 * root.unit;
+                unit: root.unit;
+                height: 2.6 * root.unit;
+                label: root.pending-delete == profile.id ? @tr("Confirm") : @tr("Delete");
+                label-font-size: 0.74 * root.unit;
+                dangerous: true;
+                enabled: profile.id != root.active-id;
+                clicked => {
+                    if (root.pending-delete == profile.id) {
+                        root.delete(profile.id);
+                        root.pending-delete = "";
+                    } else {
+                        root.pending-delete = profile.id;
+                    }
                 }
             }
         }
     }
 
-    SettingsOption {
-        unit: root.unit;
-        label: @tr("New Profile Name");
-        description: @tr("Enter a name for the new local profile.");
-        NativeTextField {
-            unit: root.unit;
-            width: 16 * root.unit;
-            text <=> root.new-name;
-            placeholder-text: @tr("Profile Name");
-        }
-    }
+    // Edit form.
+    if (root.editing-id != "") : Rectangle {
+        width: 100%;
+        background: Theme.card-background;
+        border-radius: Theme.compact-radius;
+        border-width: 1px;
+        border-color: Theme.primary-accent.with-alpha(0.45);
+        height: edit-layout.preferred-height;
 
-    SettingsOption {
-        unit: root.unit;
-        label: @tr("Profile Role");
-        description: @tr("Select whether this profile is Standard or Kids.");
-        SelectField {
-            width: 16 * root.unit;
-            unit: root.unit;
-            field-width: 16 * root.unit;
-            value: root.new-role;
-            options: ["Standard", "Kids"];
-            open: root.role-open;
-            toggle => { root.role-open = !root.role-open; }
-            selected(val) => {
-                root.new-role = val;
-                root.role-open = false;
+        edit-layout := VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            padding: 1 * root.unit;
+            spacing: 0.75 * root.unit;
+
+            HorizontalLayout {
+                width: 100%;
+                spacing: 0.6 * root.unit;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("Edit profile");
+                    color: Theme.text-primary;
+                    font-size: 0.98 * root.unit;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: @tr("Changes apply instantly");
+                    color: Theme.text-muted;
+                    font-size: 0.68 * root.unit;
+                    vertical-alignment: center;
+                }
+            }
+
+            VerticalLayout {
+                width: 100%;
+                spacing: 0.3 * root.unit;
+                Text {
+                    text: @tr("Profile name");
+                    color: Theme.text-secondary;
+                    font-size: 0.74 * root.unit;
+                    font-weight: 600;
+                }
+                NativeTextField {
+                    width: 100%;
+                    height: 3 * root.unit;
+                    text <=> root.edit-name;
+                    placeholder-text: @tr("Profile Name");
+                    accepted => { root.submit-edit(); }
+                }
+            }
+
+            HorizontalLayout {
+                width: 100%;
+                spacing: 0.75 * root.unit;
+                alignment: start;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 0.15 * root.unit;
+                    Text {
+                        text: @tr("Profile avatar");
+                        color: Theme.text-secondary;
+                        font-size: 0.74 * root.unit;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: @tr("34 curated avatars");
+                        color: Theme.text-muted;
+                        font-size: 0.7 * root.unit;
+                    }
+                }
+
+                SoftButton {
+                    width: 10.5 * root.unit;
+                    unit: root.unit;
+                    height: 2.65 * root.unit;
+                    label: @tr("Choose avatar");
+                    label-font-size: 0.75 * root.unit;
+                    clicked => { root.choose-avatar("edit"); }
+                }
+            }
+
+            if (root.avatar-picker-target == "edit") : Rectangle {
+                width: 100%;
+                height: 17.4 * root.unit;
+                border-radius: Theme.compact-radius;
+                background: Theme.background.with-alpha(0.55);
+                border-width: 1px;
+                border-color: Theme.card-border;
+                clip: true;
+
+                AvatarGrid {
+                    x: (parent.width - self.width) / 2;
+                    width: 26.2 * root.unit;
+                    height: parent.height;
+                    unit: root.unit;
+                    rows: root.avatar-rows;
+                    loading: root.avatars-loading;
+                    selected-key: root.edit-avatar;
+                    chosen(key) => {
+                        root.edit-avatar = key;
+                        root.avatar-picker-target = "";
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                width: 100%;
+                spacing: 0.5 * root.unit;
+                alignment: end;
+
+                SoftButton {
+                    width: 6.5 * root.unit;
+                    unit: root.unit;
+                    height: 2.65 * root.unit;
+                    label: @tr("Cancel");
+                    label-font-size: 0.76 * root.unit;
+                    clicked => {
+                        root.editing-id = "";
+                        root.avatar-picker-target = "";
+                    }
+                }
+                SoftButton {
+                    width: 9 * root.unit;
+                    unit: root.unit;
+                    height: 2.65 * root.unit;
+                    label: @tr("Save changes");
+                    label-font-size: 0.76 * root.unit;
+                    primary: true;
+                    enabled: root.edit-name != "";
+                    clicked => { root.submit-edit(); }
+                }
             }
         }
     }
 
-    SettingsOption {
-        unit: root.unit;
-        label: @tr("Profile PIN (Optional)");
-        description: @tr("Optional 4-digit PIN for profile access.");
-        NativeTextField {
-            unit: root.unit;
-            width: 16 * root.unit;
-            text <=> root.new-pin;
-            input-type: InputType.password;
-            placeholder-text: @tr("Optional PIN");
-        }
-    }
+    // Create form.
+    Rectangle {
+        width: 100%;
+        background: Theme.card-background;
+        border-radius: Theme.compact-radius;
+        border-width: 1px;
+        border-color: Theme.card-border;
+        height: create-layout.preferred-height;
 
-    SettingsOption {
-        unit: root.unit;
-        label: @tr("Add Local Profile");
-        description: root.error-message != "" ? root.error-message : @tr("Create a new profile with the options above.");
-        PillButton {
-            width: 16 * root.unit;
-            unit: root.unit;
-            label: @tr("Create Profile");
-            outlined: true;
-            enabled: root.new-name != "";
-            clicked => {
-                root.create(root.new-name, root.new-role, root.new-pin, root.owner-pin);
-                root.new-name = "";
-                root.new-pin = "";
+        create-layout := VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            padding: 1 * root.unit;
+            spacing: 0.75 * root.unit;
+
+            HorizontalLayout {
+                width: 100%;
+                spacing: 0.6 * root.unit;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("Create local profile");
+                    color: Theme.text-primary;
+                    font-size: 0.98 * root.unit;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: @tr("Up to 48 characters");
+                    color: Theme.text-muted;
+                    font-size: 0.68 * root.unit;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                width: 100%;
+                spacing: 0.6 * root.unit;
+                alignment: start;
+
+                VerticalLayout {
+                    width: root.width - 14.6 * root.unit;
+                    spacing: 0.3 * root.unit;
+                    Text {
+                        text: @tr("Profile name");
+                        color: Theme.text-secondary;
+                        font-size: 0.74 * root.unit;
+                        font-weight: 600;
+                    }
+                    NativeTextField {
+                        width: 100%;
+                        height: 3 * root.unit;
+                        text <=> root.new-name;
+                        placeholder-text: @tr("Profile Name");
+                        accepted => { root.submit-create(); }
+                    }
+                }
+
+                VerticalLayout {
+                    width: 11.8 * root.unit;
+                    spacing: 0.3 * root.unit;
+                    Text {
+                        text: @tr("Profile avatar");
+                        color: Theme.text-secondary;
+                        font-size: 0.74 * root.unit;
+                        font-weight: 600;
+                    }
+                    SoftButton {
+                        width: 100%;
+                        unit: root.unit;
+                        height: 3 * root.unit;
+                        label: @tr("Choose avatar");
+                        label-font-size: 0.75 * root.unit;
+                        clicked => { root.choose-avatar("new"); }
+                    }
+                }
+            }
+
+            Text {
+                text: root.new-avatar == "00016-00008"
+                    ? @tr("Steve (Minecraft) selected — pick another from the 34-avatar gallery.")
+                    : @tr("Custom avatar selected — pick another from the 34-avatar gallery.");
+                color: Theme.text-muted;
+                font-size: 0.72 * root.unit;
+            }
+
+            if (root.avatar-picker-target == "new") : Rectangle {
+                width: 100%;
+                height: 17.4 * root.unit;
+                border-radius: Theme.compact-radius;
+                background: Theme.background.with-alpha(0.55);
+                border-width: 1px;
+                border-color: Theme.card-border;
+                clip: true;
+
+                AvatarGrid {
+                    x: (parent.width - self.width) / 2;
+                    width: 26.2 * root.unit;
+                    height: parent.height;
+                    unit: root.unit;
+                    rows: root.avatar-rows;
+                    loading: root.avatars-loading;
+                    selected-key: root.new-avatar;
+                    chosen(key) => {
+                        root.new-avatar = key;
+                        root.avatar-picker-target = "";
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                width: 100%;
+                spacing: 0.5 * root.unit;
+                alignment: end;
+
+                SoftButton {
+                    width: 11.5 * root.unit;
+                    unit: root.unit;
+                    height: 2.65 * root.unit;
+                    label: @tr("Create Profile");
+                    label-font-size: 0.78 * root.unit;
+                    primary: true;
+                    enabled: root.new-name != "";
+                    clicked => { root.submit-create(); }
+                }
             }
         }
     }

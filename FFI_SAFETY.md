@@ -5,7 +5,7 @@ and the invariants that keep those calls sound.
 
 ## Compile-time enforcement
 
-- `playback-mpv` and the desktop `stremio-native` binary both deny
+- `playback-mpv` and the desktop `rusty-stremio` binary both deny
   `unsafe_op_in_unsafe_fn`, so every unsafe operation inside an `unsafe fn` must be
   wrapped in an explicit `unsafe { ... }` block with its own justification.
 - Dynamic MPV entry points are loaded once through `libloading` and validated against

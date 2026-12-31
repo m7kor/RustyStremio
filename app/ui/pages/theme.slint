@@ -11,13 +11,21 @@ import { MediaCard, MediaCardItem } from "../components/media_card.slint";
 import { Chip } from "../components/chip.slint";
 
 struct ThemePreset {
+    id: string,
     name: string,
+    family: string,
+    mode: string,
+    wallpaper: string,
     accent: color,
     background: color,
     secondary: color,
     card: color,
     border: color,
     text: color,
+    success: color,
+    warning: color,
+    danger: color,
+    info: color,
 }
 
 // ── Left Sidebar Accordion Category ──
@@ -148,7 +156,7 @@ component StudioPreviewCard inherits Rectangle {
     @children
 }
 
-// ── Stremio Native Card 1: Featured Hero & Media Details Preview ──
+// ── RustyStremio Card 1: Featured Hero & Media Details Preview ──
 component StremioMediaHeroCard inherits StudioPreviewCard {
     VerticalLayout {
         padding: 1.5 * root.unit;
@@ -263,7 +271,7 @@ component StremioMediaHeroCard inherits StudioPreviewCard {
     }
 }
 
-// ── Stremio Native Card 2: Streams & Torrent Health List Preview ──
+// ── RustyStremio Card 2: Streams & Torrent Health List Preview ──
 component StremioStreamsCard inherits StudioPreviewCard {
     VerticalLayout {
         padding: 1.25 * root.unit;
@@ -386,7 +394,7 @@ component StremioStreamsCard inherits StudioPreviewCard {
     }
 }
 
-// ── Stremio Native Card 3: Native Video Player & OSD Controls Preview ──
+// ── RustyStremio Card 3: Native Video Player & OSD Controls Preview ──
 component StremioPlayerCard inherits StudioPreviewCard {
     property <float> progress: 0.52;
 
@@ -405,9 +413,9 @@ component StremioPlayerCard inherits StudioPreviewCard {
             }
 
             Text {
-                text: "libmpv • Hardware Accelerated";
+                text: "libmpv • Hardware";
                 color: Theme.secondary-accent;
-                font-size: 0.8 * root.unit;
+                font-size: 0.72 * root.unit;
                 font-weight: 600;
             }
         }
@@ -476,7 +484,7 @@ component StremioPlayerCard inherits StudioPreviewCard {
     }
 }
 
-// ── Stremio Native Card 4: Library Progress & Activity Stats Card ──
+// ── RustyStremio Card 4: Library Progress & Activity Stats Card ──
 component StremioLibraryCard inherits StudioPreviewCard {
     VerticalLayout {
         padding: 1.25 * root.unit;
@@ -486,14 +494,14 @@ component StremioLibraryCard inherits StudioPreviewCard {
             alignment: space-between;
 
             Text {
-                text: @tr("Continue Watching (Library Cards)");
+                text: @tr("Continue Watching");
                 color: Theme.primary-foreground;
                 font-size: 1.1 * root.unit;
                 font-weight: 700;
             }
 
             Text {
-                text: "3 items in progress";
+                text: "3 in progress";
                 color: Theme.text-muted;
                 font-size: 0.8 * root.unit;
             }
@@ -503,6 +511,7 @@ component StremioLibraryCard inherits StudioPreviewCard {
             spacing: 1 * root.unit;
 
             MediaCard {
+                horizontal-stretch: 1;
                 unit: root.unit;
                 item: {
                     id: "tt15239678",
@@ -515,6 +524,7 @@ component StremioLibraryCard inherits StudioPreviewCard {
             }
 
             MediaCard {
+                horizontal-stretch: 1;
                 unit: root.unit;
                 item: {
                     id: "tt3731562",
@@ -527,6 +537,7 @@ component StremioLibraryCard inherits StudioPreviewCard {
             }
 
             MediaCard {
+                horizontal-stretch: 1;
                 unit: root.unit;
                 item: {
                     id: "tt0388629",
@@ -577,7 +588,7 @@ component NativeControlsShowcaseCard inherits StudioPreviewCard {
                 Text { text: @tr("Dropdown Selection"); color: Theme.text-secondary; font-size: 0.8 * root.unit; font-weight: 600; }
                 SelectField {
                     unit: root.unit;
-                    field-width: 20 * root.unit;
+                    field-width: 11.5 * root.unit;
                     value: "English TrueHD 7.1 Atmos";
                     options: ["English TrueHD 7.1 Atmos", "Spanish AC3 5.1", "French AAC 2.0"];
                 }
@@ -682,7 +693,7 @@ component AddonsHealthCard inherits StudioPreviewCard {
     }
 }
 
-// ── Main Stremio Native Theme Studio Page Component ──
+// ── Main RustyStremio Theme Studio Page Component ──
 export component ThemePage inherits Rectangle {
     in property <length> unit: 16px;
     in property <color> current-accent: Theme.primary-accent;
@@ -692,10 +703,11 @@ export component ThemePage inherits Rectangle {
     in property <color> current-card-border: Theme.card-border;
     in property <color> current-text-primary: Theme.primary-foreground;
 
-    private property <int> active-left-tab: 0; // 0: Colors, 1: Presets, 2: Typography, 3: Other
-    private property <int> active-canvas-tab: 0; // 0: Stremio Native, 1: Player, 2: Library, 3: Addons
+    private property <int> active-left-tab: 0; // 0: Presets, 1: Colors, 2: Typography, 3: Effects
+    private property <int> active-canvas-tab: 0; // 0: RustyStremio, 1: Player, 2: Library, 3: Addons
     in-out property <int> selected-preset-idx: Theme.active-preset-idx;
     private property <bool> preset-dropdown-open: false;
+    private property <string> preset-family-filter: "All";
 
     private property <bool> sec-primary: true;
     private property <bool> sec-secondary: true;
@@ -704,20 +716,43 @@ export component ThemePage inherits Rectangle {
     private property <bool> sec-system: true;
 
     private property <[ThemePreset]> presets: [
-        { name: "Stremio Official (Purple)", accent: #7b5bf5, background: #0c0b11, secondary: #1a173e, card: #151320, border: #201e2f, text: #ffffffe6 },
-        { name: "Dracula Dark", accent: #bd93f9, background: #282a36, secondary: #44475a, card: #21222c, border: #6272a4, text: #f8f8f2 },
-        { name: "Nordic Frost (Nord)", accent: #88c0d0, background: #2e3440, secondary: #3b4252, card: #434c5e, border: #4c566a, text: #eceff4 },
-        { name: "Catppuccin Mocha", accent: #cba6f7, background: #1e1e2e, secondary: #181825, card: #313244, border: #45475a, text: #cdd6f4 },
-        { name: "Tokyo Night", accent: #7aa2f7, background: #1a1b26, secondary: #24283b, card: #1f2335, border: #414868, text: #c0caf5 },
-        { name: "Cyberpunk Neon", accent: #ff007f, background: #0d0221, secondary: #02010a, card: #190a38, border: #2b0b57, text: #00f5d4 },
-        { name: "Rose Pine Moon", accent: #ea9a97, background: #232136, secondary: #2a273f, card: #393552, border: #44415a, text: #e0def4 },
-        { name: "Gruvbox Dark", accent: #fe8019, background: #1d2021, secondary: #282828, card: #3c3836, border: #504945, text: #ebdbb2 },
-        { name: "Midnight Blue Studio", accent: #3b82f6, background: #0b132b, secondary: #1c2541, card: #111b36, border: #1e294b, text: #ffffff },
-        { name: "Emerald Cyber", accent: #10b981, background: #064e3b, secondary: #047857, card: #065f46, border: #059669, text: #ffffff },
-        { name: "Sunset Crimson", accent: #f43f5e, background: #4c0519, secondary: #881337, card: #9f1239, border: #be123c, text: #ffffff },
-        { name: "Snow Light Mode", accent: #6366f1, background: #f8fafc, secondary: #e2e8f0, card: #ffffff, border: #cbd5e1, text: #0f172a },
-        { name: "Cream & Coral Warm", accent: #f97316, background: #fafaf9, secondary: #f5f5f4, card: #ffffff, border: #e7e5e4, text: #1c1917 },
-        { name: "OLED Pitch Black", accent: #a855f7, background: #000000, secondary: #121212, card: #181818, border: #282828, text: #ffffff },
+        { id: "stremio-official", name: "Stremio Official (Purple)", family: "Stremio", mode: "Dark", wallpaper: "matte-black__0-ship-at-sea", accent: #7b5bf5, background: #0c0b11, secondary: #1a173e, card: #151320, border: #201e2f, text: #ffffffe6, success: #22b365, warning: #f6c700, danger: #dc2626, info: #1245a6 },
+        { id: "dracula-dark", name: "Dracula Dark", family: "Stremio", mode: "Dark", wallpaper: "miasma__01-nature-of-fear", accent: #bd93f9, background: #282a36, secondary: #44475a, card: #21222c, border: #6272a4, text: #f8f8f2, success: #22b365, warning: #f6c700, danger: #dc2626, info: #1245a6 },
+        { id: "nordic-frost", name: "Nordic Frost (Nord)", family: "Stremio", mode: "Dark", wallpaper: "nord__0-black-moon", accent: #88c0d0, background: #2e3440, secondary: #3b4252, card: #434c5e, border: #4c566a, text: #eceff4, success: #22b365, warning: #f6c700, danger: #dc2626, info: #1245a6 },
+        { id: "catppuccin-mocha", name: "Catppuccin Mocha", family: "Stremio", mode: "Dark", wallpaper: "catppuccin__1-totoro", accent: #cba6f7, background: #1e1e2e, secondary: #181825, card: #313244, border: #45475a, text: #cdd6f4, success: #22b365, warning: #f6c700, danger: #dc2626, info: #1245a6 },
+        { id: "tokyo-night-classic", name: "Tokyo Night", family: "Stremio", mode: "Dark", wallpaper: "tokyo-night__0-winding-road", accent: #7aa2f7, background: #1a1b26, secondary: #24283b, card: #1f2335, border: #414868, text: #c0caf5, success: #22b365, warning: #f6c700, danger: #dc2626, info: #1245a6 },
+        { id: "cyberpunk-neon", name: "Cyberpunk Neon", family: "Stremio", mode: "Dark", wallpaper: "hackerman__1-synth-scape", accent: #ff007f, background: #0d0221, secondary: #02010a, card: #190a38, border: #2b0b57, text: #00f5d4, success: #22b365, warning: #f6c700, danger: #dc2626, info: #1245a6 },
+        { id: "rose-pine-moon", name: "Rose Pine Moon", family: "Stremio", mode: "Dark", wallpaper: "rose-pine__1-funky-shapes", accent: #ea9a97, background: #232136, secondary: #2a273f, card: #393552, border: #44415a, text: #e0def4, success: #22b365, warning: #f6c700, danger: #dc2626, info: #1245a6 },
+        { id: "gruvbox-dark", name: "Gruvbox Dark", family: "Stremio", mode: "Dark", wallpaper: "gruvbox__1-the-backwater", accent: #fe8019, background: #1d2021, secondary: #282828, card: #3c3836, border: #504945, text: #ebdbb2, success: #22b365, warning: #f6c700, danger: #dc2626, info: #1245a6 },
+        { id: "midnight-blue", name: "Midnight Blue Studio", family: "Stremio", mode: "Dark", wallpaper: "retro-82__1-in-the-groove", accent: #3b82f6, background: #0b132b, secondary: #1c2541, card: #111b36, border: #1e294b, text: #ffffff, success: #22b365, warning: #f6c700, danger: #dc2626, info: #1245a6 },
+        { id: "emerald-cyber", name: "Emerald Cyber", family: "Stremio", mode: "Dark", wallpaper: "osaka-jade__1-glowing-city", accent: #10b981, background: #064e3b, secondary: #047857, card: #065f46, border: #059669, text: #ffffff, success: #22b365, warning: #f6c700, danger: #dc2626, info: #1245a6 },
+        { id: "sunset-crimson", name: "Sunset Crimson", family: "Stremio", mode: "Dark", wallpaper: "miasma__01-nature-of-fear", accent: #f43f5e, background: #4c0519, secondary: #881337, card: #9f1239, border: #be123c, text: #ffffff, success: #22b365, warning: #f6c700, danger: #dc2626, info: #1245a6 },
+        { id: "snow-light", name: "Snow Light Mode", family: "Stremio", mode: "Light", wallpaper: "white__1-white", accent: #6366f1, background: #f8fafc, secondary: #e2e8f0, card: #ffffff, border: #cbd5e1, text: #0f172a, success: #22b365, warning: #f6c700, danger: #dc2626, info: #1245a6 },
+        { id: "cream-coral", name: "Cream & Coral Warm", family: "Stremio", mode: "Light", wallpaper: "catppuccin-latte__1-color-fade", accent: #f97316, background: #fafaf9, secondary: #f5f5f4, card: #ffffff, border: #e7e5e4, text: #1c1917, success: #22b365, warning: #f6c700, danger: #dc2626, info: #1245a6 },
+        { id: "oled-black", name: "OLED Pitch Black", family: "Stremio", mode: "Dark", wallpaper: "vantablack__0-dot-hands", accent: #a855f7, background: #000000, secondary: #121212, card: #181818, border: #282828, text: #ffffff, success: #22b365, warning: #f6c700, danger: #dc2626, info: #1245a6 },
+        { id: "selene-selene", name: "Selene · Selene", family: "Selene", mode: "Dark", wallpaper: "matte-black__0-ship-at-sea", accent: #9ccbff, background: #0a142c, secondary: #1a2a4a, card: #14223f, border: #3b465e, text: #ebebeb, success: #3ddc84, warning: #f6c700, danger: #ff6b6b, info: #9ccbff },
+        { id: "selene-catppuccin-latte", name: "Selene · Catppuccin Latte", family: "Selene", mode: "Light", wallpaper: "catppuccin-latte__1-color-fade", accent: #1e66f5, background: #eff1f5, secondary: #dce0e8, card: #f8f9fa, border: #dcdee3, text: #4c4f69, success: #40a02b, warning: #df8e1d, danger: #d20f39, info: #179299 },
+        { id: "selene-catppuccin", name: "Selene · Catppuccin", family: "Selene", mode: "Dark", wallpaper: "catppuccin__1-totoro", accent: #89b4fa, background: #1e1e2e, secondary: #313244, card: #2a2a3c, border: #47495d, text: #cdd6f4, success: #a6e3a1, warning: #f9e2af, danger: #f38ba8, info: #94e2d5 },
+        { id: "selene-ethereal", name: "Selene · Ethereal", family: "Selene", mode: "Dark", wallpaper: "ethereal__1-cosmic", accent: #7d82d9, background: #060b1e, secondary: #131a3a, card: #0e142f, border: #393546, text: #ffcead, success: #92a593, warning: #e9bb4f, danger: #ed5b5a, info: #a3bfd1 },
+        { id: "selene-everforest", name: "Selene · Everforest", family: "Selene", mode: "Dark", wallpaper: "everforest__1-tree-tops", accent: #7fbbb3, background: #2d353b, secondary: #343f44, card: #313b41, border: #4e5454, text: #d3c6aa, success: #a7c080, warning: #dbbc7f, danger: #e67e80, info: #83c092 },
+        { id: "selene-flexoki-light", name: "Selene · Flexoki Light", family: "Selene", mode: "Light", wallpaper: "flexoki-light__1-orb", accent: #205ea6, background: #fffcf0, secondary: #e6e4d9, card: #fffef8, border: #d9d8d3, text: #100f0f, success: #879a39, warning: #d0a215, danger: #d14d41, info: #3aa99f },
+        { id: "selene-gruvbox", name: "Selene · Gruvbox", family: "Selene", mode: "Dark", wallpaper: "gruvbox__1-the-backwater", accent: #7daea3, background: #282828, secondary: #3c3836, card: #343231, border: #514b44, text: #d4be98, success: #a9b665, warning: #d8a657, danger: #ea6962, info: #89b482 },
+        { id: "selene-hackerman", name: "Selene · Hackerman", family: "Selene", mode: "Dark", wallpaper: "hackerman__1-synth-scape", accent: #82fb9c, background: #0b0c16, secondary: #151828, card: #111321, border: #363c49, text: #ddf7ff, success: #4fe88f, warning: #50f7d4, danger: #50f872, info: #7cf8f7 },
+        { id: "selene-kanagawa", name: "Selene · Kanagawa", family: "Selene", mode: "Dark", wallpaper: "kanagawa__1-kanagawa", accent: #dcd7ba, background: #1f1f28, secondary: #223249, card: #212b3c, border: #434a53, text: #dcd7ba, success: #76946a, warning: #c0a36e, danger: #c34043, info: #7e9cd8 },
+        { id: "selene-last-horizon", name: "Selene · Last Horizon", family: "Selene", mode: "Dark", wallpaper: "last-horizon__1-eyes-wide", accent: #b59790, background: #0c0b0c, secondary: #242324, card: #1b1a1b, border: #434343, text: #fafcfb, success: #87a9b0, warning: #c0a36e, danger: #c38b7b, info: #c4d8e2 },
+        { id: "selene-lumon", name: "Selene · Frost", family: "Selene", mode: "Dark", wallpaper: "lumon__01-united-in-severance", accent: #8bc9eb, background: #16242d, secondary: #1b2d40, card: #192a39, border: #3b4b5a, text: #d6e2ee, success: #5e95bc, warning: #e0b974, danger: #d98b8b, info: #8bc9eb },
+        { id: "selene-lupine", name: "Selene · Lupine", family: "Selene", mode: "Light", wallpaper: "lupine__01-cherry-blossom-bokeh", accent: #3264eb, background: #fafafa, secondary: #ededed, card: #fdfdfd, border: #dadada, text: #212121, success: #2f9e44, warning: #c9a227, danger: #c900c4, info: #026fde },
+        { id: "selene-matte-black", name: "Selene · Matte Black", family: "Selene", mode: "Dark", wallpaper: "matte-black__0-ship-at-sea", accent: #e68e0d, background: #121212, secondary: #1e1e1e, card: #191919, border: #373737, text: #bebebe, success: #5fb878, warning: #ffc107, danger: #d35f5f, info: #e68e0d },
+        { id: "selene-miasma", name: "Selene · Miasma", family: "Selene", mode: "Dark", wallpaper: "miasma__01-nature-of-fear", accent: #78824b, background: #222222, secondary: #2c2c2c, card: #282828, border: #444440, text: #c2c2b0, success: #5f875f, warning: #c9a554, danger: #b36d43, info: #78824b },
+        { id: "selene-nord", name: "Selene · Nord", family: "Selene", mode: "Dark", wallpaper: "nord__0-black-moon", accent: #81a1c1, background: #2e3440, secondary: #3b4252, card: #363d4b, border: #535a67, text: #d8dee9, success: #a3be8c, warning: #ebcb8b, danger: #bf616a, info: #88c0d0 },
+        { id: "selene-osaka-jade", name: "Selene · Osaka Jade", family: "Selene", mode: "Dark", wallpaper: "osaka-jade__1-glowing-city", accent: #509475, background: #111c18, secondary: #23372b, card: #1c2d24, border: #3a4839, text: #c1c497, success: #549e6a, warning: #a2734b, danger: #ff5345, info: #2dd5b7 },
+        { id: "selene-retro-82", name: "Selene · Retro 82", family: "Selene", mode: "Dark", wallpaper: "retro-82__1-in-the-groove", accent: #faa968, background: #05182e, secondary: #0a2540, card: #082039, border: #33424e, text: #f6dcac, success: #028391, warning: #e97b3c, danger: #f85525, info: #8cbfb8 },
+        { id: "selene-ristretto", name: "Selene · Ristretto", family: "Selene", mode: "Dark", wallpaper: "ristretto__0-launch", accent: #f38d70, background: #2c2525, secondary: #3d2f2a, card: #372b28, border: #564a48, text: #e6d9db, success: #adda78, warning: #f9cc6c, danger: #fd6883, info: #85dacc },
+        { id: "selene-rose-pine", name: "Selene · Rosé Pine", family: "Selene", mode: "Light", wallpaper: "rose-pine__1-funky-shapes", accent: #56949f, background: #faf4ed, secondary: #f2e9e1, card: #fdfaf7, border: #e2dfe3, text: #575279, success: #286983, warning: #ea9d34, danger: #b4637a, info: #56949f },
+        { id: "selene-solitude", name: "Selene · Solitude", family: "Selene", mode: "Dark", wallpaper: "solitude__1-on-pole", accent: #798186, background: #101315, secondary: #232627, card: #1c1f20, border: #3b3e3f, text: #cacccc, success: #8bb59a, warning: #c9bd8b, danger: #c98b8b, info: #8ba5c9 },
+        { id: "selene-tokyo-night", name: "Selene · Tokyo Night", family: "Selene", mode: "Dark", wallpaper: "tokyo-night__0-winding-road", accent: #7aa2f7, background: #1a1b26, secondary: #24283b, card: #202333, border: #393d50, text: #a9b1d6, success: #9ece6a, warning: #e0af68, danger: #f7768e, info: #449dab },
+        { id: "selene-vantablack", name: "Selene · Vantablack", family: "Selene", mode: "Dark", wallpaper: "vantablack__0-dot-hands", accent: #8d8d8d, background: #000000, secondary: #1a1a1a, card: #101010, border: #3b3b3b, text: #ffffff, success: #b6b6b6, warning: #cecece, danger: #a4a4a4, info: #b0b0b0 },
+        { id: "selene-white", name: "Selene · White", family: "Selene", mode: "Light", wallpaper: "white__1-white", accent: #6e6e6e, background: #ffffff, secondary: #f5f5f5, card: #ffffff, border: #d6d6d6, text: #000000, success: #3e3e3e, warning: #4a4a4a, danger: #2a2a2a, info: #1a1a1a },
     ];
 
     private property <[string]> preset-names: [
@@ -734,18 +769,47 @@ export component ThemePage inherits Rectangle {
         "Sunset Crimson",
         "Snow Light Mode",
         "Cream & Coral Warm",
-        "OLED Pitch Black"
+        "OLED Pitch Black",
+        "Selene · Selene",
+        "Selene · Catppuccin Latte",
+        "Selene · Catppuccin",
+        "Selene · Ethereal",
+        "Selene · Everforest",
+        "Selene · Flexoki Light",
+        "Selene · Gruvbox",
+        "Selene · Hackerman",
+        "Selene · Kanagawa",
+        "Selene · Last Horizon",
+        "Selene · Frost",
+        "Selene · Lupine",
+        "Selene · Matte Black",
+        "Selene · Miasma",
+        "Selene · Nord",
+        "Selene · Osaka Jade",
+        "Selene · Retro 82",
+        "Selene · Ristretto",
+        "Selene · Rosé Pine",
+        "Selene · Solitude",
+        "Selene · Tokyo Night",
+        "Selene · Vantablack",
+        "Selene · White"
     ];
 
     callback close-page;
-    callback apply-preset(color, color, color, color, color, color);
+    callback apply-preset(color, color, color, color, color, color, color, color, color, color, string);
     callback change-color(string, color);
+    callback change-gradient(string, color, color);
+    callback persist-font(string);
+    callback persist-ui-scale(int);
+    callback persist-radius(int);
+    callback persist-glow(int);
     callback reset-theme;
 
-    public function apply-theme(accent: color, bg: color, sec_bg: color, card_bg: color, card_border: color, text: color) {
+    public function apply-theme(accent: color, bg: color, sec_bg: color, card_bg: color, card_border: color, text: color, success: color, warning: color, danger: color, info: color, wallpaper: string) {
         Theme.active-preset-idx = root.selected-preset-idx;
         Theme.primary-accent = accent;
         Theme.accent = accent;
+        Theme.accent-hover = accent;
         Theme.background = bg;
         Theme.secondary-background = sec_bg;
         Theme.main-gradient = @linear-gradient(41deg, Theme.background 0%, Theme.secondary-background 100%);
@@ -762,8 +826,19 @@ export component ThemePage inherits Rectangle {
         Theme.overlay = text.with-alpha(0.08);
         Theme.overlay-color = text.with-alpha(0.08);
         Theme.overlay-hover = text.with-alpha(0.14);
+        Theme.overlay-pressed = text.with-alpha(0.20);
         Theme.divider = text.with-alpha(0.12);
-        root.apply-preset(accent, bg, sec_bg, card_bg, card_border, text);
+        Theme.secondary-accent = success;
+        Theme.success = success;
+        Theme.tertiary-accent = warning;
+        Theme.warning = warning;
+        Theme.danger = danger;
+        Theme.quaternary-accent = info;
+        Theme.info = info;
+        Theme.title-bar = card_bg;
+        Theme.skeleton-base = sec_bg;
+        Theme.skeleton-shimmer = card_bg;
+        root.apply-preset(accent, bg, sec_bg, card_bg, card_border, text, success, warning, danger, info, wallpaper);
     }
 
     public function update-theme-color(key: string, val: color) {
@@ -772,8 +847,14 @@ export component ThemePage inherits Rectangle {
         if (key == "secondary_accent") { Theme.secondary-accent = val; Theme.success = val; }
         if (key == "tertiary_accent") { Theme.tertiary-accent = val; Theme.warning = val; }
         if (key == "quaternary_accent") { Theme.quaternary-accent = val; Theme.info = val; }
-        if (key == "background") { Theme.background = val; }
-        if (key == "secondary_background") { Theme.secondary-background = val; }
+        if (key == "background") {
+            Theme.background = val;
+            Theme.main-gradient = @linear-gradient(41deg, Theme.background 0%, Theme.secondary-background 100%);
+        }
+        if (key == "secondary_background") {
+            Theme.secondary-background = val;
+            Theme.main-gradient = @linear-gradient(41deg, Theme.background 0%, Theme.secondary-background 100%);
+        }
         if (key == "card_background") { Theme.card-background = val; }
         if (key == "card_border") { Theme.card-border = val; }
         if (key == "modal_background") { Theme.modal-background = val; Theme.modal-color = val; }
@@ -801,23 +882,47 @@ export component ThemePage inherits Rectangle {
             Theme.modal-color = start;
         }
         root.change-color(key, start);
+        root.change-gradient(key, start, end);
     }
 
     public function select-preset-by-name(name: string) {
-        if (name == "Stremio Official (Purple)") { root.selected-preset-idx = 0; root.apply-theme(#7b5bf5, #0c0b11, #1a173e, #151320, #201e2f, #ffffffe6); }
-        else if (name == "Dracula Dark") { root.selected-preset-idx = 1; root.apply-theme(#bd93f9, #282a36, #44475a, #21222c, #6272a4, #f8f8f2); }
-        else if (name == "Nordic Frost (Nord)") { root.selected-preset-idx = 2; root.apply-theme(#88c0d0, #2e3440, #3b4252, #434c5e, #4c566a, #eceff4); }
-        else if (name == "Catppuccin Mocha") { root.selected-preset-idx = 3; root.apply-theme(#cba6f7, #1e1e2e, #181825, #313244, #45475a, #cdd6f4); }
-        else if (name == "Tokyo Night") { root.selected-preset-idx = 4; root.apply-theme(#7aa2f7, #1a1b26, #24283b, #1f2335, #414868, #c0caf5); }
-        else if (name == "Cyberpunk Neon") { root.selected-preset-idx = 5; root.apply-theme(#ff007f, #0d0221, #02010a, #190a38, #2b0b57, #00f5d4); }
-        else if (name == "Rose Pine Moon") { root.selected-preset-idx = 6; root.apply-theme(#ea9a97, #232136, #2a273f, #393552, #44415a, #e0def4); }
-        else if (name == "Gruvbox Dark") { root.selected-preset-idx = 7; root.apply-theme(#fe8019, #1d2021, #282828, #3c3836, #504945, #ebdbb2); }
-        else if (name == "Midnight Blue Studio") { root.selected-preset-idx = 8; root.apply-theme(#3b82f6, #0b132b, #1c2541, #111b36, #1e294b, #ffffff); }
-        else if (name == "Emerald Cyber") { root.selected-preset-idx = 9; root.apply-theme(#10b981, #064e3b, #047857, #065f46, #059669, #ffffff); }
-        else if (name == "Sunset Crimson") { root.selected-preset-idx = 10; root.apply-theme(#f43f5e, #4c0519, #881337, #9f1239, #be123c, #ffffff); }
-        else if (name == "Snow Light Mode") { root.selected-preset-idx = 11; root.apply-theme(#6366f1, #f8fafc, #e2e8f0, #ffffff, #cbd5e1, #0f172a); }
-        else if (name == "Cream & Coral Warm") { root.selected-preset-idx = 12; root.apply-theme(#f97316, #fafaf9, #f5f5f4, #ffffff, #e7e5e4, #1c1917); }
-        else if (name == "OLED Pitch Black") { root.selected-preset-idx = 13; root.apply-theme(#a855f7, #000000, #121212, #181818, #282828, #ffffff); }
+        if (name == "Stremio Official (Purple)") { root.selected-preset-idx = 0; root.apply-theme(#7b5bf5, #0c0b11, #1a173e, #151320, #201e2f, #ffffffe6, #22b365, #f6c700, #dc2626, #1245a6, "matte-black__0-ship-at-sea"); }
+        else if (name == "Dracula Dark") { root.selected-preset-idx = 1; root.apply-theme(#bd93f9, #282a36, #44475a, #21222c, #6272a4, #f8f8f2, #22b365, #f6c700, #dc2626, #1245a6, "miasma__01-nature-of-fear"); }
+        else if (name == "Nordic Frost (Nord)") { root.selected-preset-idx = 2; root.apply-theme(#88c0d0, #2e3440, #3b4252, #434c5e, #4c566a, #eceff4, #22b365, #f6c700, #dc2626, #1245a6, "nord__0-black-moon"); }
+        else if (name == "Catppuccin Mocha") { root.selected-preset-idx = 3; root.apply-theme(#cba6f7, #1e1e2e, #181825, #313244, #45475a, #cdd6f4, #22b365, #f6c700, #dc2626, #1245a6, "catppuccin__1-totoro"); }
+        else if (name == "Tokyo Night") { root.selected-preset-idx = 4; root.apply-theme(#7aa2f7, #1a1b26, #24283b, #1f2335, #414868, #c0caf5, #22b365, #f6c700, #dc2626, #1245a6, "tokyo-night__0-winding-road"); }
+        else if (name == "Cyberpunk Neon") { root.selected-preset-idx = 5; root.apply-theme(#ff007f, #0d0221, #02010a, #190a38, #2b0b57, #00f5d4, #22b365, #f6c700, #dc2626, #1245a6, "hackerman__1-synth-scape"); }
+        else if (name == "Rose Pine Moon") { root.selected-preset-idx = 6; root.apply-theme(#ea9a97, #232136, #2a273f, #393552, #44415a, #e0def4, #22b365, #f6c700, #dc2626, #1245a6, "rose-pine__1-funky-shapes"); }
+        else if (name == "Gruvbox Dark") { root.selected-preset-idx = 7; root.apply-theme(#fe8019, #1d2021, #282828, #3c3836, #504945, #ebdbb2, #22b365, #f6c700, #dc2626, #1245a6, "gruvbox__1-the-backwater"); }
+        else if (name == "Midnight Blue Studio") { root.selected-preset-idx = 8; root.apply-theme(#3b82f6, #0b132b, #1c2541, #111b36, #1e294b, #ffffff, #22b365, #f6c700, #dc2626, #1245a6, "retro-82__1-in-the-groove"); }
+        else if (name == "Emerald Cyber") { root.selected-preset-idx = 9; root.apply-theme(#10b981, #064e3b, #047857, #065f46, #059669, #ffffff, #22b365, #f6c700, #dc2626, #1245a6, "osaka-jade__1-glowing-city"); }
+        else if (name == "Sunset Crimson") { root.selected-preset-idx = 10; root.apply-theme(#f43f5e, #4c0519, #881337, #9f1239, #be123c, #ffffff, #22b365, #f6c700, #dc2626, #1245a6, "miasma__01-nature-of-fear"); }
+        else if (name == "Snow Light Mode") { root.selected-preset-idx = 11; root.apply-theme(#6366f1, #f8fafc, #e2e8f0, #ffffff, #cbd5e1, #0f172a, #22b365, #f6c700, #dc2626, #1245a6, "white__1-white"); }
+        else if (name == "Cream & Coral Warm") { root.selected-preset-idx = 12; root.apply-theme(#f97316, #fafaf9, #f5f5f4, #ffffff, #e7e5e4, #1c1917, #22b365, #f6c700, #dc2626, #1245a6, "catppuccin-latte__1-color-fade"); }
+        else if (name == "OLED Pitch Black") { root.selected-preset-idx = 13; root.apply-theme(#a855f7, #000000, #121212, #181818, #282828, #ffffff, #22b365, #f6c700, #dc2626, #1245a6, "vantablack__0-dot-hands"); }
+        else if (name == "Selene · Selene") { root.selected-preset-idx = 14; root.apply-theme(#9ccbff, #0a142c, #1a2a4a, #14223f, #3b465e, #ebebeb, #3ddc84, #f6c700, #ff6b6b, #9ccbff, "matte-black__0-ship-at-sea"); }
+        else if (name == "Selene · Catppuccin Latte") { root.selected-preset-idx = 15; root.apply-theme(#1e66f5, #eff1f5, #dce0e8, #f8f9fa, #dcdee3, #4c4f69, #40a02b, #df8e1d, #d20f39, #179299, "catppuccin-latte__1-color-fade"); }
+        else if (name == "Selene · Catppuccin") { root.selected-preset-idx = 16; root.apply-theme(#89b4fa, #1e1e2e, #313244, #2a2a3c, #47495d, #cdd6f4, #a6e3a1, #f9e2af, #f38ba8, #94e2d5, "catppuccin__1-totoro"); }
+        else if (name == "Selene · Ethereal") { root.selected-preset-idx = 17; root.apply-theme(#7d82d9, #060b1e, #131a3a, #0e142f, #393546, #ffcead, #92a593, #e9bb4f, #ed5b5a, #a3bfd1, "ethereal__1-cosmic"); }
+        else if (name == "Selene · Everforest") { root.selected-preset-idx = 18; root.apply-theme(#7fbbb3, #2d353b, #343f44, #313b41, #4e5454, #d3c6aa, #a7c080, #dbbc7f, #e67e80, #83c092, "everforest__1-tree-tops"); }
+        else if (name == "Selene · Flexoki Light") { root.selected-preset-idx = 19; root.apply-theme(#205ea6, #fffcf0, #e6e4d9, #fffef8, #d9d8d3, #100f0f, #879a39, #d0a215, #d14d41, #3aa99f, "flexoki-light__1-orb"); }
+        else if (name == "Selene · Gruvbox") { root.selected-preset-idx = 20; root.apply-theme(#7daea3, #282828, #3c3836, #343231, #514b44, #d4be98, #a9b665, #d8a657, #ea6962, #89b482, "gruvbox__1-the-backwater"); }
+        else if (name == "Selene · Hackerman") { root.selected-preset-idx = 21; root.apply-theme(#82fb9c, #0b0c16, #151828, #111321, #363c49, #ddf7ff, #4fe88f, #50f7d4, #50f872, #7cf8f7, "hackerman__1-synth-scape"); }
+        else if (name == "Selene · Kanagawa") { root.selected-preset-idx = 22; root.apply-theme(#dcd7ba, #1f1f28, #223249, #212b3c, #434a53, #dcd7ba, #76946a, #c0a36e, #c34043, #7e9cd8, "kanagawa__1-kanagawa"); }
+        else if (name == "Selene · Last Horizon") { root.selected-preset-idx = 23; root.apply-theme(#b59790, #0c0b0c, #242324, #1b1a1b, #434343, #fafcfb, #87a9b0, #c0a36e, #c38b7b, #c4d8e2, "last-horizon__1-eyes-wide"); }
+        else if (name == "Selene · Frost") { root.selected-preset-idx = 24; root.apply-theme(#8bc9eb, #16242d, #1b2d40, #192a39, #3b4b5a, #d6e2ee, #5e95bc, #e0b974, #d98b8b, #8bc9eb, "lumon__01-united-in-severance"); }
+        else if (name == "Selene · Lupine") { root.selected-preset-idx = 25; root.apply-theme(#3264eb, #fafafa, #ededed, #fdfdfd, #dadada, #212121, #2f9e44, #c9a227, #c900c4, #026fde, "lupine__01-cherry-blossom-bokeh"); }
+        else if (name == "Selene · Matte Black") { root.selected-preset-idx = 26; root.apply-theme(#e68e0d, #121212, #1e1e1e, #191919, #373737, #bebebe, #5fb878, #ffc107, #d35f5f, #e68e0d, "matte-black__0-ship-at-sea"); }
+        else if (name == "Selene · Miasma") { root.selected-preset-idx = 27; root.apply-theme(#78824b, #222222, #2c2c2c, #282828, #444440, #c2c2b0, #5f875f, #c9a554, #b36d43, #78824b, "miasma__01-nature-of-fear"); }
+        else if (name == "Selene · Nord") { root.selected-preset-idx = 28; root.apply-theme(#81a1c1, #2e3440, #3b4252, #363d4b, #535a67, #d8dee9, #a3be8c, #ebcb8b, #bf616a, #88c0d0, "nord__0-black-moon"); }
+        else if (name == "Selene · Osaka Jade") { root.selected-preset-idx = 29; root.apply-theme(#509475, #111c18, #23372b, #1c2d24, #3a4839, #c1c497, #549e6a, #a2734b, #ff5345, #2dd5b7, "osaka-jade__1-glowing-city"); }
+        else if (name == "Selene · Retro 82") { root.selected-preset-idx = 30; root.apply-theme(#faa968, #05182e, #0a2540, #082039, #33424e, #f6dcac, #028391, #e97b3c, #f85525, #8cbfb8, "retro-82__1-in-the-groove"); }
+        else if (name == "Selene · Ristretto") { root.selected-preset-idx = 31; root.apply-theme(#f38d70, #2c2525, #3d2f2a, #372b28, #564a48, #e6d9db, #adda78, #f9cc6c, #fd6883, #85dacc, "ristretto__0-launch"); }
+        else if (name == "Selene · Rosé Pine") { root.selected-preset-idx = 32; root.apply-theme(#56949f, #faf4ed, #f2e9e1, #fdfaf7, #e2dfe3, #575279, #286983, #ea9d34, #b4637a, #56949f, "rose-pine__1-funky-shapes"); }
+        else if (name == "Selene · Solitude") { root.selected-preset-idx = 33; root.apply-theme(#798186, #101315, #232627, #1c1f20, #3b3e3f, #cacccc, #8bb59a, #c9bd8b, #c98b8b, #8ba5c9, "solitude__1-on-pole"); }
+        else if (name == "Selene · Tokyo Night") { root.selected-preset-idx = 34; root.apply-theme(#7aa2f7, #1a1b26, #24283b, #202333, #393d50, #a9b1d6, #9ece6a, #e0af68, #f7768e, #449dab, "tokyo-night__0-winding-road"); }
+        else if (name == "Selene · Vantablack") { root.selected-preset-idx = 35; root.apply-theme(#8d8d8d, #000000, #1a1a1a, #101010, #3b3b3b, #ffffff, #b6b6b6, #cecece, #a4a4a4, #b0b0b0, "vantablack__0-dot-hands"); }
+        else if (name == "Selene · White") { root.selected-preset-idx = 36; root.apply-theme(#6e6e6e, #ffffff, #f5f5f5, #ffffff, #d6d6d6, #000000, #3e3e3e, #4a4a4a, #2a2a2a, #1a1a1a, "white__1-white"); }
     }
 
     width: 100%;
@@ -828,55 +933,103 @@ export component ThemePage inherits Rectangle {
         padding: 0px;
         spacing: 0px;
 
-        // ── Top Stremio Native Header Bar ──
+        // ── Studio Header ────────────────────────────────────────────────
         Rectangle {
-            height: 3.5 * root.unit;
-            background: transparent;
+            width: 100%;
+            height: 4.8 * root.unit;
+            background: Theme.card-background;
             border-width: 1px;
             border-color: Theme.card-border;
 
             HorizontalLayout {
+                width: 100%;
+                height: 100%;
                 padding-left: 1.25 * root.unit;
                 padding-right: 1.25 * root.unit;
-                padding-top: 0.55 * root.unit;
-                padding-bottom: 0.55 * root.unit;
+                spacing: 1 * root.unit;
                 alignment: space-between;
 
-                // Left Action: Back to Settings
                 HorizontalLayout {
-                    spacing: 1 * root.unit;
+                    spacing: 0.85 * root.unit;
                     alignment: start;
 
                     PillButton {
                         unit: root.unit;
-                        height: 2.4 * root.unit;
+                        height: 2.7 * root.unit;
                         icon-size: 1.1 * root.unit;
-                        label-font-size: 0.85 * root.unit;
+                        label-font-size: 0.82 * root.unit;
                         label: @tr("Back to Settings");
                         show-icon: true;
                         icon-source: @image-url("../assets/images/icons/chevron-back.svg");
                         outlined: true;
                         clicked => { root.close-page(); }
                     }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 0.15 * root.unit;
+
+                        Text {
+                            text: "Theme Studio";
+                            color: Theme.primary-foreground;
+                            font-size: 1.08 * root.unit;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: @tr("37 curated themes · 23 from Selene · Live preview");
+                            color: Theme.text-muted;
+                            font-size: 0.74 * root.unit;
+                        }
+                    }
                 }
 
-                // Header Right Actions
                 HorizontalLayout {
-                    spacing: 0.6 * root.unit;
+                    spacing: 0.7 * root.unit;
                     alignment: end;
+
+                    Rectangle {
+                        height: 2.7 * root.unit;
+                        border-radius: 0.7 * root.unit;
+                        background: Theme.overlay;
+                        border-width: 1px;
+                        border-color: Theme.card-border;
+
+                        HorizontalLayout {
+                            padding-left: 0.8 * root.unit;
+                            padding-right: 0.9 * root.unit;
+                            spacing: 0.45 * root.unit;
+                            alignment: center;
+
+                            for swatch in [Theme.background, Theme.card-background, Theme.primary-accent, Theme.secondary-accent] : Rectangle {
+                                width: 1.05 * root.unit;
+                                height: 1.05 * root.unit;
+                                border-radius: self.width / 2;
+                                background: swatch;
+                                border-width: 1px;
+                                border-color: Theme.text-primary.with-alpha(0.25);
+                            }
+                            Text {
+                                text: root.preset-names[root.selected-preset-idx];
+                                color: Theme.text-primary;
+                                font-size: 0.82 * root.unit;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
 
                     PillButton {
                         unit: root.unit;
-                        height: 2.4 * root.unit;
+                        height: 2.7 * root.unit;
                         icon-size: 1.1 * root.unit;
-                        label-font-size: 0.85 * root.unit;
+                        label-font-size: 0.82 * root.unit;
                         label: @tr("Reset Default");
                         show-icon: true;
                         icon-source: @image-url("../assets/images/icons/reset.svg");
                         outlined: true;
                         clicked => {
                             root.selected-preset-idx = 0;
-                            root.apply-theme(#7b5bf5, #0c0b11, #1a173e, #151320, #201e2f, #ffffffe6);
+                            root.apply-theme(#7b5bf5, #0c0b11, #1a173e, #151320, #201e2f, #ffffffe6, #22b365, #f6c700, #dc2626, #1245a6, "matte-black__0-ship-at-sea");
                             root.reset-theme();
                         }
                     }
@@ -890,19 +1043,20 @@ export component ThemePage inherits Rectangle {
 
             // ── Left Column: Tweakcn Sidebar Customizer Controls ──
             Rectangle {
-                width: 24 * root.unit;
-                background: transparent;
+                width: 28 * root.unit;
+                background: Theme.card-background;
                 border-width: 1px;
                 border-color: Theme.card-border;
+                clip: true;
 
                 VerticalLayout {
                     padding: 1 * root.unit;
-                    spacing: 1 * root.unit;
+                    spacing: 0.85 * root.unit;
 
                     // Interactive Select Dropdown for Preset Selection
                     SelectField {
                         unit: root.unit;
-                        field-width: 22 * root.unit;
+                        field-width: 26 * root.unit;
                         value: root.preset-names[root.selected-preset-idx];
                         options: root.preset-names;
                         open <=> root.preset-dropdown-open;
@@ -914,10 +1068,12 @@ export component ThemePage inherits Rectangle {
                         height: 2.2 * root.unit;
                         spacing: 0.25 * root.unit;
 
-                        for tab-title[t-idx] in [@tr("Colors"), @tr("Presets"), @tr("Typography"), @tr("Other")] : ButtonSurface {
+                        for tab-title[t-idx] in [@tr("Presets"), @tr("Colors"), @tr("Typography"), @tr("Effects")] : ButtonSurface {
                             horizontal-stretch: 1;
                             height: parent.height;
-                            background: root.active-left-tab == t-idx ? Theme.overlay-hover : transparent;
+                            background: root.active-left-tab == t-idx ? Theme.primary-accent.with-alpha(0.2) : Theme.overlay;
+                            border-width: 1px;
+                            border-color: root.active-left-tab == t-idx ? Theme.primary-accent : transparent;
                             border-radius: Theme.compact-radius;
                             clicked => { root.active-left-tab = t-idx; }
 
@@ -933,7 +1089,7 @@ export component ThemePage inherits Rectangle {
                     }
 
                     // Tab 0: Colors Scroll View
-                    if (root.active-left-tab == 0) : ScrollView {
+                    if (root.active-left-tab == 1) : ScrollView {
                         horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
 
                         VerticalLayout {
@@ -1125,56 +1281,214 @@ export component ThemePage inherits Rectangle {
                     }
 
                     // Tab 1: Presets List View
-                    if (root.active-left-tab == 1) : ScrollView {
+                    if (root.active-left-tab == 0) : ScrollView {
                         horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                        viewport-width: self.width;
 
                         VerticalLayout {
                             padding-right: 0.5 * root.unit;
                             spacing: 0.6 * root.unit;
 
-                            Text {
-                                text: @tr("SELECT PRESET THEME");
-                                color: Theme.text-muted;
-                                font-size: 0.75 * root.unit;
-                                font-weight: 700;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                VerticalLayout {
+                                    spacing: 0.15 * root.unit;
+                                    Text {
+                                        text: @tr("THEME GALLERY");
+                                        color: Theme.text-muted;
+                                        font-size: 0.75 * root.unit;
+                                        font-weight: 700;
+                                        letter-spacing: 0.06 * root.unit;
+                                    }
+                                    Text {
+                                        text: root.presets.length + " " + @tr("palettes - 14 built-in + 23 Selene");
+                                        color: Theme.text-secondary;
+                                        font-size: 0.72 * root.unit;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 0.3 * root.unit;
+                                for family[f-idx] in ["All", "Selene", "Stremio"] : ButtonSurface {
+                                    horizontal-stretch: 1;
+                                    height: 2.1 * root.unit;
+                                    border-radius: Theme.compact-radius;
+                                    background: root.preset-family-filter == family
+                                        ? Theme.primary-accent.with-alpha(0.22)
+                                        : Theme.overlay;
+                                    border-width: 1px;
+                                    border-color: root.preset-family-filter == family
+                                        ? Theme.primary-accent
+                                        : Theme.card-border;
+                                    clicked => { root.preset-family-filter = family; }
+                                    Text {
+                                        text: family == "All" ? @tr("All") : family;
+                                        color: root.preset-family-filter == family
+                                            ? Theme.text-primary
+                                            : Theme.text-secondary;
+                                        font-size: 0.75 * root.unit;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
                             }
 
                             for p[p-idx] in root.presets : ButtonSurface {
-                                height: 3.2 * root.unit;
-                                background: root.selected-preset-idx == p-idx ? Theme.overlay-hover : Theme.overlay;
-                                border-radius: Theme.compact-radius;
-                                border-width: 1px;
-                                border-color: root.selected-preset-idx == p-idx ? Theme.primary-accent : Theme.card-border;
+                                visible: root.preset-family-filter == "All"
+                                    || root.preset-family-filter == p.family;
+                                height: 6.1 * root.unit;
+                                border-radius: Theme.border-radius;
+                                background: root.selected-preset-idx == p-idx
+                                    ? Theme.overlay-hover
+                                    : Theme.overlay;
+                                border-width: root.selected-preset-idx == p-idx ? 2px : 1px;
+                                border-color: root.selected-preset-idx == p-idx
+                                    ? Theme.primary-accent
+                                    : Theme.card-border;
                                 clicked => {
                                     root.selected-preset-idx = p-idx;
-                                    root.apply-theme(p.accent, p.background, p.secondary, p.card, p.border, p.text);
+                                    root.apply-theme(p.accent, p.background, p.secondary, p.card, p.border, p.text, p.success, p.warning, p.danger, p.info, p.wallpaper);
                                 }
 
-                                HorizontalLayout {
-                                    padding-left: 0.8 * root.unit;
-                                    padding-right: 0.8 * root.unit;
-                                    alignment: space-between;
+                                VerticalLayout {
+                                    padding: 0.45 * root.unit;
+                                    spacing: 0.4 * root.unit;
 
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Text {
-                                            text: p.name;
-                                            color: Theme.primary-foreground;
-                                            font-size: 0.85 * root.unit;
-                                            font-weight: root.selected-preset-idx == p-idx ? 700 : 500;
+                                    // Mini live preview painted entirely from the preset's own tokens.
+                                    Rectangle {
+                                        height: 2.7 * root.unit;
+                                        border-radius: Theme.compact-radius;
+                                        background: p.background;
+                                        border-width: 1px;
+                                        border-color: p.border;
+                                        clip: true;
+
+                                        Rectangle {
+                                            x: 0px;
+                                            y: 0px;
+                                            width: 0.55 * root.unit;
+                                            height: parent.height;
+                                            background: p.secondary;
+                                        }
+                                        Rectangle {
+                                            x: 0.9 * root.unit;
+                                            y: 0.45 * root.unit;
+                                            width: parent.width * 0.42 - 0.5 * root.unit;
+                                            height: 1.35 * root.unit;
+                                            border-radius: 0.25 * root.unit;
+                                            background: p.card;
+                                            border-width: 1px;
+                                            border-color: p.border;
+                                        }
+                                        Rectangle {
+                                            x: 1.25 * root.unit;
+                                            y: 0.85 * root.unit;
+                                            width: 2.2 * root.unit;
+                                            height: 0.28 * root.unit;
+                                            border-radius: 0.14 * root.unit;
+                                            background: p.accent;
+                                        }
+                                        Rectangle {
+                                            x: 1.25 * root.unit;
+                                            y: 1.35 * root.unit;
+                                            width: 3.5 * root.unit;
+                                            height: 0.16 * root.unit;
+                                            border-radius: 0.08 * root.unit;
+                                            background: p.text.with-alpha(0.55);
+                                        }
+                                        Rectangle {
+                                            x: parent.width * 0.46;
+                                            y: 0.5 * root.unit;
+                                            width: parent.width * 0.48;
+                                            height: 1.55 * root.unit;
+                                            border-radius: 0.25 * root.unit;
+                                            background: p.secondary;
+                                            border-width: 1px;
+                                            border-color: p.border;
+                                        }
+                                        Rectangle {
+                                            x: parent.width * 0.46 + 0.35 * root.unit;
+                                            y: 0.85 * root.unit;
+                                            width: parent.width * 0.22;
+                                            height: 0.26 * root.unit;
+                                            border-radius: 0.13 * root.unit;
+                                            background: p.text.with-alpha(0.9);
+                                        }
+                                        Rectangle {
+                                            x: parent.width * 0.46 + 0.35 * root.unit;
+                                            y: 1.3 * root.unit;
+                                            width: parent.width * 0.3;
+                                            height: 0.18 * root.unit;
+                                            border-radius: 0.09 * root.unit;
+                                            background: p.accent;
+                                        }
+                                        HorizontalLayout {
+                                            x: 1.2 * root.unit;
+                                            y: parent.height - 0.9 * root.unit;
+                                            height: 0.55 * root.unit;
+                                            spacing: 0.25 * root.unit;
+                                            for dot in [p.success, p.warning, p.danger, p.info] : Rectangle {
+                                                width: 0.4 * root.unit;
+                                                height: 0.4 * root.unit;
+                                                y: (parent.height - self.height) / 2;
+                                                border-radius: 0.2 * root.unit;
+                                                background: dot;
+                                            }
                                         }
                                     }
 
                                     HorizontalLayout {
-                                        spacing: 0.3 * root.unit;
-                                        alignment: end;
-                                        for swatch in [p.background, p.card, p.accent] : Rectangle {
-                                            y: (parent.height - self.height) / 2;
-                                            width: 1 * root.unit;
-                                            height: 1 * root.unit;
-                                            border-radius: 0.5 * root.unit;
-                                            background: swatch;
+                                        spacing: 0.35 * root.unit;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 0.1 * root.unit;
+                                            alignment: center;
+                                            Text {
+                                                text: p.name;
+                                                color: Theme.primary-foreground;
+                                                font-size: 0.82 * root.unit;
+                                                font-weight: root.selected-preset-idx == p-idx ? 700 : 600;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: p.family + "  -  " + p.mode;
+                                                color: Theme.text-muted;
+                                                font-size: 0.68 * root.unit;
+                                            }
                                         }
+                                        HorizontalLayout {
+                                            alignment: end;
+                                            spacing: 0.22 * root.unit;
+                                            for swatch in [p.background, p.secondary, p.card, p.accent, p.text] : Rectangle {
+                                                y: (parent.height - self.height) / 2;
+                                                width: 0.82 * root.unit;
+                                                height: 0.82 * root.unit;
+                                                border-radius: 0.41 * root.unit;
+                                                background: swatch;
+                                                border-width: 1px;
+                                                border-color: Theme.text-primary.with-alpha(0.22);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (root.selected-preset-idx == p-idx) : Rectangle {
+                                    x: parent.width - 1.75 * root.unit;
+                                    y: 0.35 * root.unit;
+                                    width: 1.35 * root.unit;
+                                    height: 1.35 * root.unit;
+                                    border-radius: self.width / 2;
+                                    background: Theme.primary-accent;
+                                    Image {
+                                        x: 0.25 * root.unit;
+                                        y: 0.25 * root.unit;
+                                        width: parent.width - 0.5 * root.unit;
+                                        height: parent.height - 0.5 * root.unit;
+                                        source: @image-url("../assets/images/icons/checkmark.svg");
+                                        colorize: Theme.background;
+                                        image-fit: contain;
                                     }
                                 }
                             }
@@ -1224,6 +1538,7 @@ export component ThemePage inherits Rectangle {
                                     maximum: 20;
                                     changed(val) => {
                                         Theme.root-font-size = val * 1px;
+                                        root.persist-ui-scale(Math.round(val));
                                     }
                                 }
                             }
@@ -1243,7 +1558,10 @@ export component ThemePage inherits Rectangle {
                                     field-width: 20 * root.unit;
                                     value: Theme.font-family;
                                     options: ["Plus Jakarta Sans", "Inter", "Outfit", "Roboto", "Segoe UI", "Cinzel", "Fira Code", "JetBrains Mono"];
-                                    selected(val) => { Theme.font-family = val; }
+                                    selected(val) => {
+                                        Theme.font-family = val;
+                                        root.persist-font(val);
+                                    }
                                 }
                             }
 
@@ -1271,7 +1589,10 @@ export component ThemePage inherits Rectangle {
                                     border-radius: Theme.compact-radius;
                                     border-width: 1px;
                                     border-color: Theme.font-family == font-item.name ? Theme.primary-accent : Theme.card-border;
-                                    clicked => { Theme.font-family = font-item.name; }
+                                    clicked => {
+                                        Theme.font-family = font-item.name;
+                                        root.persist-font(font-item.name);
+                                    }
 
                                     HorizontalLayout {
                                         padding-left: 0.8 * root.unit;
@@ -1371,52 +1692,107 @@ export component ThemePage inherits Rectangle {
                             padding-right: 0.5 * root.unit;
                             spacing: 1 * root.unit;
 
-                            Text { text: @tr("Layout & Surfaces"); color: Theme.primary-foreground; font-size: 1 * root.unit; font-weight: 700; }
+                            Text { text: @tr("Layout & Effects"); color: Theme.primary-foreground; font-size: 1 * root.unit; font-weight: 700; }
 
                             VerticalLayout {
-                                spacing: 0.4 * root.unit;
-                                Text { text: @tr("Corner Radius (px)"); color: Theme.text-secondary; font-size: 0.8 * root.unit; }
-                                Slider { height: 2 * root.unit; unit: root.unit; value: 10; minimum: 0; maximum: 24; }
+                                spacing: 0.5 * root.unit;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: @tr("Corner Radius"); color: Theme.text-secondary; font-size: 0.82 * root.unit; font-weight: 600; }
+                                    Text { text: Math.round(Theme.border-radius / 1px) + " px"; color: Theme.primary-accent; font-size: 0.8 * root.unit; font-weight: 700; }
+                                }
+                                Slider {
+                                    height: 2 * root.unit;
+                                    unit: root.unit;
+                                    value: Theme.border-radius / 1px;
+                                    minimum: 0;
+                                    maximum: 24;
+                                    changed(val) => {
+                                        Theme.border-radius = Math.round(val) * 1px;
+                                        Theme.compact-radius = Math.max(4px, Math.round(val * 0.67) * 1px);
+                                        root.persist-radius(Math.round(val));
+                                    }
+                                }
                             }
 
                             VerticalLayout {
-                                spacing: 0.4 * root.unit;
-                                Text { text: @tr("Glassmorphism Blur"); color: Theme.text-secondary; font-size: 0.8 * root.unit; }
-                                Slider { height: 2 * root.unit; unit: root.unit; value: 20; minimum: 0; maximum: 40; }
+                                spacing: 0.5 * root.unit;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: @tr("Glow Strength"); color: Theme.text-secondary; font-size: 0.82 * root.unit; font-weight: 600; }
+                                    Text { text: Math.round(Theme.outer-glow-blur / 1px) + " px"; color: Theme.primary-accent; font-size: 0.8 * root.unit; font-weight: 700; }
+                                }
+                                Slider {
+                                    height: 2 * root.unit;
+                                    unit: root.unit;
+                                    value: Theme.outer-glow-blur / 1px;
+                                    minimum: 0;
+                                    maximum: 40;
+                                    changed(val) => {
+                                        Theme.outer-glow-blur = Math.round(val) * 1px;
+                                        root.persist-glow(Math.round(val));
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-
-            // ── Right Column: Stremio Native Live Canvas Grid ──
+            // Right Column: Live Preview Canvas
             VerticalLayout {
                 horizontal-stretch: 1;
                 padding: 1.25 * root.unit;
-                spacing: 1.25 * root.unit;
+                spacing: 1 * root.unit;
 
-                // Canvas Top Sub-Tabs
                 HorizontalLayout {
-                    height: 2.4 * root.unit;
+                    width: 100%;
+                    height: 2.8 * root.unit;
                     alignment: space-between;
 
-                    HorizontalLayout {
-                        spacing: 0.5 * root.unit;
-                        for tab[c-idx] in ["Stremio Native", @tr("Player"), @tr("Library"), @tr("Addons")] : ButtonSurface {
-                            height: parent.height;
-                            background: root.active-canvas-tab == c-idx ? Theme.overlay-hover : transparent;
-                            border-radius: Theme.compact-radius;
-                            clicked => { root.active-canvas-tab = c-idx; }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 0.15 * root.unit;
+                        Text {
+                            text: @tr("Live Preview");
+                            color: Theme.primary-foreground;
+                            font-size: 1.05 * root.unit;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: @tr("Real components rendered with the selected palette, wallpaper, and tokens.");
+                            color: Theme.text-muted;
+                            font-size: 0.76 * root.unit;
+                        }
+                    }
 
-                            HorizontalLayout {
-                                padding-left: 1 * root.unit;
-                                padding-right: 1 * root.unit;
+                    Rectangle {
+                        height: 2.5 * root.unit;
+                        border-radius: 1.25 * root.unit;
+                        background: Theme.card-background;
+                        border-width: 1px;
+                        border-color: Theme.card-border;
+
+                        HorizontalLayout {
+                            padding-left: 0.15 * root.unit;
+                            padding-right: 0.15 * root.unit;
+                            spacing: 0.1 * root.unit;
+                            alignment: center;
+
+                            for tab[c-idx] in ["RustyStremio", @tr("Player"), @tr("Library"), @tr("Addons")] : ButtonSurface {
+                                width: 6.4 * root.unit;
+                                height: 1.9 * root.unit;
+                                border-radius: 0.95 * root.unit;
+                                background: root.active-canvas-tab == c-idx ? Theme.primary-accent.with-alpha(0.22) : transparent;
+                                border-width: root.active-canvas-tab == c-idx ? 1px : 0px;
+                                border-color: Theme.primary-accent;
+                                clicked => { root.active-canvas-tab = c-idx; }
 
                                 Text {
                                     text: tab;
                                     color: root.active-canvas-tab == c-idx ? Theme.primary-foreground : Theme.text-muted;
-                                    font-size: 0.85 * root.unit;
+                                    font-size: 0.72 * root.unit;
                                     font-weight: root.active-canvas-tab == c-idx ? 700 : 500;
+                                    horizontal-alignment: center;
                                     vertical-alignment: center;
                                 }
                             }
@@ -1424,18 +1800,23 @@ export component ThemePage inherits Rectangle {
                     }
                 }
 
-                // Interactive Stremio Native Cards Grid View
                 ScrollView {
+                    width: 100%;
+                    vertical-stretch: 1;
+                    viewport-width: self.width;
                     horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
 
-                    // Sub-tab 0: Stremio Native 2x2 Grid View
                     if (root.active-canvas-tab == 0) : HorizontalLayout {
+                        width: 100%;
                         spacing: 1.25 * root.unit;
                         alignment: start;
 
                         VerticalLayout {
                             horizontal-stretch: 1;
+                            min-width: 0px;
+                            max-width: (parent.width - 1.25 * root.unit) / 2;
                             spacing: 1.25 * root.unit;
+                            alignment: start;
 
                             StremioMediaHeroCard { unit: root.unit; }
                             StremioStreamsCard { unit: root.unit; }
@@ -1443,7 +1824,10 @@ export component ThemePage inherits Rectangle {
 
                         VerticalLayout {
                             horizontal-stretch: 1;
+                            min-width: 0px;
+                            max-width: (parent.width - 1.25 * root.unit) / 2;
                             spacing: 1.25 * root.unit;
+                            alignment: start;
 
                             StremioPlayerCard { unit: root.unit; }
                             StremioLibraryCard { unit: root.unit; }
@@ -1451,33 +1835,34 @@ export component ThemePage inherits Rectangle {
                         }
                     }
 
-                    // Sub-tab 1: Player Focused View
                     if (root.active-canvas-tab == 1) : VerticalLayout {
+                        width: 100%;
                         spacing: 1.25 * root.unit;
-
+                        alignment: start;
                         StremioPlayerCard { unit: root.unit; }
                         StremioStreamsCard { unit: root.unit; }
                         NativeControlsShowcaseCard { unit: root.unit; }
                     }
 
-                    // Sub-tab 2: Library Focused View
                     if (root.active-canvas-tab == 2) : VerticalLayout {
+                        width: 100%;
                         spacing: 1.25 * root.unit;
-
+                        alignment: start;
                         StremioLibraryCard { unit: root.unit; }
                         StremioMediaHeroCard { unit: root.unit; }
                         NativeControlsShowcaseCard { unit: root.unit; }
                     }
 
-                    // Sub-tab 3: Addons Ecosystem View
                     if (root.active-canvas-tab == 3) : VerticalLayout {
+                        width: 100%;
                         spacing: 1.25 * root.unit;
-
+                        alignment: start;
                         AddonsHealthCard { unit: root.unit; }
                         NativeControlsShowcaseCard { unit: root.unit; }
                     }
                 }
             }
+
         }
     }
 }

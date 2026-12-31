@@ -102,7 +102,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lockfile", type=Path, default=Path("Cargo.lock"))
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--name", default="stremio-native-enhanced")
+    parser.add_argument("--name", default="rusty-stremio")
     parser.add_argument("--version", default="0.0.0")
     args = parser.parse_args()
 

@@ -82,7 +82,7 @@ function Find-Dumpbin {
 }
 
 $resolvedBuildRoot = [System.IO.Path]::GetFullPath($BuildRoot)
-$application = Join-Path $resolvedBuildRoot "stremio-native.exe"
+$application = Join-Path $resolvedBuildRoot "rusty-stremio.exe"
 $mpv = Join-Path $resolvedBuildRoot "libmpv-2.dll"
 foreach ($required in @($application, $mpv)) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
@@ -140,11 +140,27 @@ if ($missing.Count -gt 0) {
     throw "The app-local MSVC runtime is incomplete. Missing: $($missing -join ', ')"
 }
 
+function Get-Sha256Lower {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        try {
+            $bytes = $sha.ComputeHash($stream)
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
+    }
+    return -join ($bytes | ForEach-Object { $_.ToString("x2") })
+}
+
 $manifestPath = Join-Path $stageDirectory "runtime-manifest.sha256"
 $manifest = $stagedDlls |
     Sort-Object -Property Name |
     ForEach-Object {
-        $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $hash = Get-Sha256Lower -Path $_.FullName
         "$hash  $($_.Name)"
     }
 Set-Content -LiteralPath $manifestPath -Value $manifest -Encoding ascii

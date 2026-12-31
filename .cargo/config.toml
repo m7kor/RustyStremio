@@ -21,6 +21,11 @@ rustflags = ["-Zthreads=4"]
 [profile.release]
 rustflags = ["-Zthreads=4"]
 
+[profile.fast]
+# The fast profile skips ThinLTO and uses incremental codegen; give the
+# frontend more threads since it is not sharing the machine with a long link.
+rustflags = ["-Zthreads=8"]
+
 [target.'cfg(all(target_arch = "x86_64", windows, target_env = "msvc"))']
 # Match the pinned MPV x86-64-v3 baseline. Rust and native libraries use the
 # dynamic MSVC runtime so rust-skia's published Windows binaries can be used.

@@ -1,0 +1,704 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ButtonSurface, SoftButton } from "button.slint";
+import { Checkbox } from "checkbox.slint";
+import { NativeTextField } from "text_input.slint";
+import { SubtitleAppearanceCard } from "subtitle_appearance.slint";
+
+export struct RustySubsItem {
+    id: string,
+    title: string,
+    detail: string,
+    meta: string,
+    quality: int,
+}
+
+component SectionCard inherits Rectangle {
+    in property <length> unit: Theme.root-font-size;
+    in property <length> card-height: 0px;
+    in property <string> title;
+    in property <string> description: "";
+    background: Theme.card-background;
+    border-radius: Theme.border-radius;
+    border-width: 1px;
+    border-color: Theme.card-border;
+    height: root.card-height;
+    clip: false;
+
+    content := VerticalLayout {
+        x: root.unit;
+        y: root.unit;
+        width: parent.width - 2 * root.unit;
+        height: parent.height - 2 * root.unit;
+        alignment: start;
+        spacing: 0.65 * root.unit;
+
+        Text {
+            text: root.title;
+            color: Theme.primary-foreground;
+            font-size: 0.98 * root.unit;
+            font-weight: 700;
+        }
+        if (root.description != "") : Text {
+            text: root.description;
+            color: Theme.text-muted;
+            font-size: 0.78 * root.unit;
+            wrap: word-wrap;
+        }
+        @children
+    }
+}
+
+component ToggleLine inherits Rectangle {
+    in property <length> unit: Theme.root-font-size;
+    in property <string> label;
+    in property <string> description;
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+    height: 3.2 * root.unit;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 0.75 * root.unit;
+        alignment: space-between;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 0.1 * root.unit;
+            Text {
+                text: root.label;
+                color: Theme.text-primary;
+                font-size: 0.86 * root.unit;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.description;
+                color: Theme.text-muted;
+                font-size: 0.72 * root.unit;
+                overflow: elide;
+            }
+        }
+        Checkbox {
+            unit: root.unit;
+            width: 1.8 * root.unit;
+            height: 2.2 * root.unit;
+            checked: root.checked;
+            toggled(value) => {
+                root.checked = value;
+                root.toggled(value);
+            }
+        }
+    }
+}
+
+export component RustySubsPanel inherits Rectangle {
+    in property <length> unit: Theme.root-font-size;
+    in-out property <bool> open: false;
+    in-out property <bool> subdl-connected: false;
+    in-out property <string> subdl-key: "";
+    in-out property <string> status: "";
+    in property <string> diagnostics: "";
+    in property <string> cache-status: "";
+    in-out property <bool> auto-download: true;
+    in-out property <bool> prefer-local: true;
+    in-out property <bool> save-to-library: false;
+    in-out property <bool> voice-sync: true;
+    in-out property <bool> scanning: false;
+    in-out property <[string]> roots: [];
+    in-out property <[RustySubsItem]> items: [];
+    in-out property <int> total: 0;
+    in property <string> media-title: "";
+    in property <string> media-kind: "Movie";
+    in property <image> media-poster;
+    in property <string> preview-text: "";
+    in property <string> preview-source: "";
+    in-out property <bool> show-key: false;
+    in-out property <int> subtitle-font-idx: 0;
+    in property <[string]> subtitle-font-labels: ["Default", "Arial", "Segoe UI", "Tahoma", "Noto Sans Arabic", "Noto Sans", "Roboto", "Cairo", "Tajawal", "Amiri", "Dubai", "Times New Roman", "Verdana"];
+    in-out property <int> subtitle-text-color-idx: 0;
+    in-out property <int> subtitle-border-color-idx: 0;
+    in-out property <float> subtitle-border-size: 2.0;
+    in-out property <float> subtitle-shadow-offset: 1.0;
+    in-out property <int> subtitle-back-color-idx: 0;
+    in-out property <float> subtitle-back-opacity: 0.0;
+    in-out property <float> subtitle-size-percent: 100.0;
+    in-out property <float> subtitle-offset-percent: 5.0;
+    in-out property <bool> subtitle-override-ass: false;
+
+    callback refresh();
+    callback close();
+    callback save-key(string);
+    callback disconnect();
+    callback toggle-auto-download(bool);
+    callback toggle-prefer-local(bool);
+    callback toggle-save-to-library(bool);
+    callback toggle-voice-sync(bool);
+    callback add-root();
+    callback remove-root(string);
+    callback scan();
+    callback open-subdl();
+    callback clear-cache();
+    callback change-subtitle-font(int);
+    callback change-subtitle-text-color(int);
+    callback change-subtitle-border-color(int);
+    callback change-subtitle-border-size(float);
+    callback change-subtitle-shadow-offset(float);
+    callback change-subtitle-back-color(int);
+    callback change-subtitle-back-opacity(float);
+    callback change-subtitle-size(float);
+    callback change-subtitle-offset(float);
+    callback change-subtitle-override-ass(bool);
+    callback reset-subtitle-style();
+    callback preview-tick();
+
+    visible: root.open;
+
+    Timer {
+        interval: 300ms;
+        running: root.open;
+        triggered => { root.preview-tick(); }
+    }
+    background: Theme.scrim;
+    z: 2700;
+
+    backdrop := TouchArea {
+        clicked => { root.close(); }
+    }
+
+    card := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(74 * root.unit, parent.width - 3 * root.unit);
+        height: min(44 * root.unit, parent.height - 2 * root.unit);
+        border-radius: Theme.border-radius;
+        background: Theme.modal-background;
+        border-width: 1px;
+        border-color: Theme.divider;
+        drop-shadow-blur: Theme.outer-glow-blur;
+        drop-shadow-color: Theme.outer-glow-color;
+        clip: true;
+
+        TouchArea { }
+
+        VerticalLayout {
+            padding: 1.25 * root.unit;
+            spacing: 0.8 * root.unit;
+
+            // Header
+            HorizontalLayout {
+                height: 3.2 * root.unit;
+                spacing: 0.75 * root.unit;
+                alignment: center;
+
+                Rectangle {
+                    width: 2.8 * root.unit;
+                    height: 2.8 * root.unit;
+                    border-radius: 0.75 * root.unit;
+                    background: Theme.primary-accent.with-alpha(0.16);
+
+                    Image {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 1.6 * root.unit;
+                        height: 1.6 * root.unit;
+                        source: @image-url("../assets/images/icons/subtitles.svg");
+                        colorize: Theme.primary-accent;
+                        image-fit: contain;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 0.05 * root.unit;
+                    Text {
+                        text: "RustySubs";
+                        color: Theme.primary-foreground;
+                        font-size: 1.35 * root.unit;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: @tr("Arabic subtitles, SubDL auto-download, local library and voice sync.");
+                        color: Theme.text-muted;
+                        font-size: 0.76 * root.unit;
+                        overflow: elide;
+                    }
+                }
+
+                Rectangle {
+                    height: 2 * root.unit;
+                    width: status-text.preferred-width + 1.4 * root.unit;
+                    border-radius: 1 * root.unit;
+                    background: root.subdl-connected
+                        ? Theme.success.with-alpha(0.16)
+                        : Theme.overlay;
+                    border-width: 1px;
+                    border-color: root.subdl-connected
+                        ? Theme.success.with-alpha(0.45)
+                        : Theme.card-border;
+                    status-text := Text {
+                        text: root.subdl-connected ? @tr("SubDL connected") : @tr("Local library only");
+                        color: root.subdl-connected ? Theme.success : Theme.text-secondary;
+                        font-size: 0.72 * root.unit;
+                        font-weight: 650;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                SoftButton {
+                    unit: root.unit;
+                    label: @tr("Close");
+                    quiet: true;
+                    clicked => { root.close(); }
+                }
+            }
+
+            if (root.status != "") : Rectangle {
+                height: 2.2 * root.unit;
+                border-radius: Theme.compact-radius;
+                background: Theme.overlay;
+                Text {
+                    x: 0.75 * root.unit;
+                    width: parent.width - 1.5 * root.unit;
+                    text: root.status;
+                    color: Theme.text-secondary;
+                    font-size: 0.76 * root.unit;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            if (root.diagnostics != "") : Rectangle {
+                height: 3.2 * root.unit;
+                border-radius: Theme.compact-radius;
+                background: Theme.overlay;
+                Text {
+                    x: 0.75 * root.unit;
+                    y: 0.3 * root.unit;
+                    width: parent.width - 1.5 * root.unit;
+                    height: parent.height - 0.6 * root.unit;
+                    text: root.diagnostics;
+                    color: Theme.text-muted;
+                    font-size: 0.7 * root.unit;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
+            }
+
+            content := ScrollView {
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                viewport-width: self.width;
+
+                VerticalLayout {
+                    width: parent.width;
+                    padding-right: 0.4 * root.unit;
+                    spacing: 0.75 * root.unit;
+
+                    // Current media preview
+                    Rectangle {
+                        height: 9.2 * root.unit;
+                        border-radius: Theme.border-radius;
+                        border-width: 1px;
+                        border-color: Theme.card-border;
+                        background: @linear-gradient(120deg, Theme.card-background 0%, Theme.secondary-background 100%);
+                        clip: true;
+
+                        HorizontalLayout {
+                            padding: 0.85 * root.unit;
+                            spacing: 0.95 * root.unit;
+                            alignment: center;
+
+                            Rectangle {
+                                width: 5.1 * root.unit;
+                                height: 7.3 * root.unit;
+                                border-radius: Theme.compact-radius;
+                                background: Theme.overlay;
+                                clip: true;
+
+                                if (root.media-poster.width > 0) : Image {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    source: root.media-poster;
+                                    image-fit: cover;
+                                }
+                                if (root.media-poster.width <= 0) : Image {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 2.4 * root.unit;
+                                    height: 2.4 * root.unit;
+                                    source: @image-url("../assets/images/icons/movies-outline.svg");
+                                    colorize: Theme.text-muted;
+                                    image-fit: contain;
+                                    opacity: 0.65;
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 0.28 * root.unit;
+
+                                Text {
+                                    text: root.media-title != "" ? root.media-kind : @tr("No media selected");
+                                    color: Theme.primary-accent;
+                                    font-size: 0.66 * root.unit;
+                                    font-weight: 700;
+                                    letter-spacing: 0.5px;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: root.media-title != "" ? root.media-title : @tr("Open a movie or episode to preview its subtitle style.");
+                                    color: Theme.primary-foreground;
+                                    font-size: 1.02 * root.unit;
+                                    font-weight: 700;
+                                    wrap: word-wrap;
+                                }
+
+                                Text {
+                                    text: root.preview-source != "" ? root.preview-source : @tr("No active subtitle");
+                                    color: Theme.text-muted;
+                                    font-size: 0.72 * root.unit;
+                                    overflow: elide;
+                                }
+
+                                if (root.preview-text != "") : Text {
+                                    text: root.preview-text;
+                                    color: Theme.text-secondary;
+                                    font-size: 0.76 * root.unit;
+                                    font-weight: 500;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+
+                    // SubDL
+                    SectionCard {
+                        unit: root.unit;
+                        card-height: 11.5 * root.unit;
+                        title: @tr("SubDL Arabic subtitles");
+                        description: root.subdl-connected
+                            ? @tr("The API key is stored in your OS credential vault. RustySubs downloads a verified Arabic subtitle automatically when needed.")
+                            : @tr("Connect a SubDL API key to fetch verified Arabic subtitles. The key is validated before it is stored in the OS vault.");
+
+                        HorizontalLayout {
+                            spacing: 0.6 * root.unit;
+
+                            NativeTextField {
+                                horizontal-stretch: 1;
+                                height: 2.7 * root.unit;
+                                unit: root.unit;
+                                text <=> root.subdl-key;
+                                input-type: root.show-key ? InputType.text : InputType.password;
+                                placeholder-text: @tr("SubDL API key");
+                                accepted => {
+                                    if (root.subdl-key != "") {
+                                        root.save-key(root.subdl-key);
+                                    }
+                                }
+                            }
+
+                            SoftButton {
+                                unit: root.unit;
+                                label: root.show-key ? @tr("Hide") : @tr("Show");
+                                quiet: true;
+                                clicked => { root.show-key = !root.show-key; }
+                            }
+                            SoftButton {
+                                unit: root.unit;
+                                label: @tr("Connect");
+                                primary: true;
+                                enabled: root.subdl-key != "";
+                                clicked => {
+                                    if (root.subdl-key != "") {
+                                        root.save-key(root.subdl-key);
+                                    }
+                                }
+                            }
+                            if (root.subdl-connected) : SoftButton {
+                                unit: root.unit;
+                                label: @tr("Disconnect");
+                                dangerous: true;
+                                clicked => { root.disconnect(); }
+                            }
+                            SoftButton {
+                                unit: root.unit;
+                                label: @tr("Get key");
+                                quiet: true;
+                                clicked => { root.open-subdl(); }
+                            }
+                        }
+                    }
+
+                    // Automation
+                    SectionCard {
+                        unit: root.unit;
+                        card-height: 22.5 * root.unit;
+                        title: @tr("Playback automation");
+
+                        ToggleLine {
+                            unit: root.unit;
+                            label: @tr("Auto-download Arabic subtitles");
+                            description: @tr("Use SubDL automatically when local subtitles do not match.");
+                            checked: root.auto-download;
+                            toggled(value) => { root.toggle-auto-download(value); }
+                        }
+                        ToggleLine {
+                            unit: root.unit;
+                            label: @tr("Prefer local subtitle library");
+                            description: @tr("Try the best Arabic match from your configured folders first.");
+                            checked: root.prefer-local;
+                            toggled(value) => { root.toggle-prefer-local(value); }
+                        }
+                        ToggleLine {
+                            unit: root.unit;
+                            label: @tr("Voice sync (audio analysis)");
+                            description: @tr("Analyze a short local audio sample with ffmpeg to align subtitle timing.");
+                            checked: root.voice-sync;
+                            toggled(value) => { root.toggle-voice-sync(value); }
+                        }
+                        ToggleLine {
+                            unit: root.unit;
+                            label: @tr("Save downloads into library folder");
+                            description: @tr("When a library folder is configured, keep a structured copy under Shows or Movies.");
+                            checked: root.save-to-library;
+                            toggled(value) => { root.toggle-save-to-library(value); }
+                        }
+
+                        HorizontalLayout {
+                            height: 2.4 * root.unit;
+                            spacing: 0.6 * root.unit;
+                            alignment: center;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.cache-status;
+                                color: Theme.text-muted;
+                                font-size: 0.72 * root.unit;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            SoftButton {
+                                unit: root.unit;
+                                label: @tr("Clear cache");
+                                quiet: true;
+                                clicked => { root.clear-cache(); }
+                            }
+                        }
+                    }
+
+                    SubtitleAppearanceCard {
+                        unit: root.unit;
+                        poster: root.media-poster;
+                        live-text: root.preview-text;
+                        live-source: root.preview-source;
+                        font-idx: root.subtitle-font-idx;
+                        font-labels: root.subtitle-font-labels;
+                        text-color-idx: root.subtitle-text-color-idx;
+                        border-color-idx: root.subtitle-border-color-idx;
+                        border-size: root.subtitle-border-size;
+                        shadow-offset: root.subtitle-shadow-offset;
+                        back-color-idx: root.subtitle-back-color-idx;
+                        back-opacity: root.subtitle-back-opacity;
+                        size-percent: root.subtitle-size-percent;
+                        offset-percent: root.subtitle-offset-percent;
+                        override-ass: root.subtitle-override-ass;
+                        change-font(idx) => {
+                            root.subtitle-font-idx = idx;
+                            root.subtitle-override-ass = true;
+                            root.change-subtitle-font(idx);
+                        }
+                        change-text-color(idx) => {
+                            root.subtitle-text-color-idx = idx;
+                            root.subtitle-override-ass = true;
+                            root.change-subtitle-text-color(idx);
+                        }
+                        change-border-color(idx) => {
+                            root.subtitle-border-color-idx = idx;
+                            root.subtitle-override-ass = true;
+                            root.change-subtitle-border-color(idx);
+                        }
+                        change-border-size(val) => {
+                            root.subtitle-border-size = val;
+                            root.subtitle-override-ass = true;
+                            root.change-subtitle-border-size(val);
+                        }
+                        change-shadow-offset(val) => {
+                            root.subtitle-shadow-offset = val;
+                            root.subtitle-override-ass = true;
+                            root.change-subtitle-shadow-offset(val);
+                        }
+                        change-back-color(idx) => {
+                            root.subtitle-back-color-idx = idx;
+                            root.subtitle-override-ass = true;
+                            root.change-subtitle-back-color(idx);
+                        }
+                        change-back-opacity(val) => {
+                            root.subtitle-back-opacity = val;
+                            root.subtitle-override-ass = true;
+                            root.change-subtitle-back-opacity(val);
+                        }
+                        change-size(val) => {
+                            root.subtitle-size-percent = val;
+                            root.change-subtitle-size(val);
+                        }
+                        change-offset(val) => {
+                            root.subtitle-offset-percent = val;
+                            root.change-subtitle-offset(val);
+                        }
+                        change-override-ass(val) => {
+                            root.subtitle-override-ass = val;
+                            root.change-subtitle-override-ass(val);
+                        }
+                        reset => { root.reset-subtitle-style(); }
+                    }
+
+                    // Folders
+                    SectionCard {
+                        unit: root.unit;
+                        card-height: (13.5 + root.roots.length * 3.2) * root.unit;
+                        title: @tr("Local subtitle folders");
+                        description: @tr("Subtitle files (.srt/.ass/.ssa/.vtt) and ZIP packs are indexed read-only. Nothing in these folders is modified.");
+
+                        HorizontalLayout {
+                            spacing: 0.6 * root.unit;
+                            SoftButton {
+                                unit: root.unit;
+                                label: @tr("Add folder");
+                                primary: true;
+                                clicked => { root.add-root(); }
+                            }
+                            SoftButton {
+                                unit: root.unit;
+                                label: root.scanning ? @tr("Scanning...") : @tr("Rescan library");
+                                enabled: !root.scanning;
+                                clicked => { root.scan(); }
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.total + @tr(" subtitles indexed");
+                                color: Theme.text-muted;
+                                font-size: 0.78 * root.unit;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if (root.roots.length == 0) : Text {
+                            text: @tr("No folders yet. Add a folder with Arabic subtitle files to build your local library.");
+                            color: Theme.text-muted;
+                            font-size: 0.8 * root.unit;
+                            wrap: word-wrap;
+                        }
+
+                        for folder[index] in root.roots : Rectangle {
+                            height: 2.5 * root.unit;
+                            border-radius: Theme.compact-radius;
+                            background: Theme.overlay;
+
+                            HorizontalLayout {
+                                padding-left: 0.7 * root.unit;
+                                padding-right: 0.4 * root.unit;
+                                spacing: 0.6 * root.unit;
+                                alignment: center;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: folder;
+                                    color: Theme.text-secondary;
+                                    font-size: 0.78 * root.unit;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                SoftButton {
+                                    unit: root.unit;
+                                    label: @tr("Remove");
+                                    dangerous: true;
+                                    quiet: true;
+                                    clicked => { root.remove-root(folder); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Library list
+                    SectionCard {
+                        unit: root.unit;
+                        card-height: (root.items.length == 0 ? 10.5 : 8.5 + root.items.length * 3.6) * root.unit;
+                        title: @tr("Indexed subtitles");
+                        description: @tr("Best matches are chosen by title, season, episode, source, completeness and Arabic quality.");
+
+                        if (root.items.length == 0) : Text {
+                            text: @tr("No indexed subtitles yet. Add a folder and rescan, or download via SubDL during playback.");
+                            color: Theme.text-muted;
+                            font-size: 0.8 * root.unit;
+                            wrap: word-wrap;
+                        }
+
+                        for item[index] in root.items : Rectangle {
+                            height: 3.1 * root.unit;
+                            border-radius: Theme.compact-radius;
+                            background: Math.mod(index, 2) == 0 ? Theme.overlay : transparent;
+
+                            HorizontalLayout {
+                                padding-left: 0.7 * root.unit;
+                                padding-right: 0.7 * root.unit;
+                                spacing: 0.6 * root.unit;
+                                alignment: center;
+
+                                Rectangle {
+                                    width: 2 * root.unit;
+                                    height: 2 * root.unit;
+                                    border-radius: 1 * root.unit;
+                                    background: Theme.primary-accent.with-alpha(0.14);
+                                    Text {
+                                        text: item.quality >= 70 ? "A" : (item.quality >= 45 ? "B" : "C");
+                                        color: Theme.primary-accent;
+                                        font-size: 0.78 * root.unit;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 0.05 * root.unit;
+                                    Text {
+                                        text: item.title;
+                                        color: Theme.text-primary;
+                                        font-size: 0.84 * root.unit;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: item.detail;
+                                        color: Theme.text-muted;
+                                        font-size: 0.7 * root.unit;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                Text {
+                                    text: item.meta;
+                                    color: Theme.text-secondary;
+                                    font-size: 0.72 * root.unit;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

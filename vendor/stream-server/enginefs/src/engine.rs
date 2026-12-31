@@ -656,6 +656,11 @@ impl<H: TorrentHandle> Engine<H> {
         // Use ffmpeg to extract and convert to VTT
         // ffmpeg -i input.mkv -map 0:s:INDEX -c:s webvtt -f webvtt -
         let mut cmd = tokio::process::Command::new("ffmpeg");
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         cmd.kill_on_drop(true);
         cmd.args(["-protocol_whitelist", "file,pipe"]);
 
@@ -700,6 +705,11 @@ async fn probe_embedded_subtitles(
     }
     tracing::info!("[SUBTITLES] Executing ffprobe on: {}", path);
     let mut cmd = tokio::process::Command::new("ffprobe");
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd.kill_on_drop(true).args([
         "-v",
         "quiet",

@@ -367,13 +367,13 @@ pub fn setup(
                 navigation.dispatch(NavigationIntent::SelectDiscoverPreview {
                     media_id: id.clone(),
                 });
-                load_meta_details_for_video(
-                    &runtime,
-                    id.clone(),
-                    Some(media_type.to_string()),
-                    (!video_id.is_empty()).then(|| video_id.to_string()),
-                );
             }
+            load_meta_details_for_video(
+                &runtime,
+                id.clone(),
+                Some(media_type.to_string()),
+                (!video_id.is_empty()).then(|| video_id.to_string()),
+            );
             if let Some(ui) = ui_weak.upgrade() {
                 crate::models::details::open_details_route(&ui, &runtime, &navigation, &id);
             }
@@ -392,51 +392,18 @@ pub fn setup(
                 return;
             };
             crate::models::details::open_details_route(&ui, &runtime, &navigation, &media_id);
+            load_meta_details_for_video(&runtime, media_id, None, None);
         }
     });
 
     ui.on_toggle_library_preview({
         let runtime = runtime.clone();
+        let ui_weak = ui_weak.clone();
         move || {
             let rt = runtime.clone();
+            let ui_weak = ui_weak.clone();
             tokio::spawn(async move {
-                let Ok(model) = rt.model() else {
-                    tracing::warn!("toggle_library_preview skipped: model unavailable");
-                    return;
-                };
-                if let Some(selected) = &model.meta_details.selected {
-                    let id = selected.meta_path.id.clone();
-                    let mut meta_preview = None;
-                    for resource in &model.meta_details.meta_items {
-                        if let Some(Loadable::Ready(meta_item)) = &resource.content
-                            && meta_item.preview.id == id
-                        {
-                            meta_preview = Some(meta_item.preview.clone());
-                            break;
-                        }
-                    }
-
-                    let is_in_library = model
-                        .ctx
-                        .library
-                        .items
-                        .get(&id)
-                        .map(|item| !item.removed)
-                        .unwrap_or(false);
-                    drop(model);
-
-                    if is_in_library {
-                        rt.dispatch(RuntimeAction {
-                            field: None,
-                            action: Action::Ctx(ActionCtx::RemoveFromLibrary(id)),
-                        });
-                    } else if let Some(preview) = meta_preview {
-                        rt.dispatch(RuntimeAction {
-                            field: None,
-                            action: Action::Ctx(ActionCtx::AddToLibrary(preview)),
-                        });
-                    }
-                }
+                crate::models::toggle_library_for_selected_meta(&rt, ui_weak);
             });
         }
     });

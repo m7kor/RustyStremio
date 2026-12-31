@@ -32,6 +32,7 @@ pub struct AppConfig {
     pub auto_launch_player: bool,
     pub torrent_port: u16,
     pub hardware_acceleration: bool,
+    pub esc_exit_fullscreen: bool,
     pub theme: ThemeConfig,
     pub tidb_api_key: String,
     pub tidb_show_intro: bool,
@@ -58,12 +59,30 @@ fn default_font_family() -> String {
     "Plus Jakarta Sans".to_string()
 }
 
+fn default_ui_scale() -> f32 {
+    16.0
+}
+
+fn default_border_radius() -> f32 {
+    12.0
+}
+
+fn default_outer_glow_blur() -> f32 {
+    15.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeConfig {
     pub active_preset_idx: i32,
     #[serde(default = "default_font_family")]
     pub font_family: String,
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
+    #[serde(default = "default_border_radius")]
+    pub border_radius: f32,
+    #[serde(default = "default_outer_glow_blur")]
+    pub outer_glow_blur: f32,
     pub background: String,
     pub secondary_background: String,
     pub sidebar_background: String,
@@ -115,6 +134,9 @@ impl Default for ThemeConfig {
         Self {
             active_preset_idx: 0,
             font_family: "Plus Jakarta Sans".to_string(),
+            ui_scale: 16.0,
+            border_radius: 12.0,
+            outer_glow_blur: 15.0,
             background: "#0c0b11".to_string(),
             secondary_background: "#1a173e".to_string(),
             sidebar_background: "#0f0d2099".to_string(),
@@ -169,6 +191,7 @@ impl Default for AppConfig {
             auto_launch_player: true,
             torrent_port: 11470,
             hardware_acceleration: true,
+            esc_exit_fullscreen: true,
             theme: ThemeConfig::default(),
             tidb_api_key: String::new(),
             tidb_show_intro: true,

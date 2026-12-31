@@ -376,13 +376,16 @@ impl PlaybackSelections {
         generation: u64,
         availability: HashMap<String, stream_ranking::DebridAvailability>,
     ) -> bool {
+        let mut cache = self
+            .debrid_availability
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Re-check under the write lock so clear()/rebuild cannot interleave
+        // between the generation check and insertion of stale results.
         if self.source_generation.load(Ordering::Acquire) != generation {
             return false;
         }
-        self.debrid_availability
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .extend(availability);
+        cache.extend(availability);
         true
     }
 

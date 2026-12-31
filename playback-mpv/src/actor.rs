@@ -281,6 +281,10 @@ pub struct PlaybackState {
     pub video_format: Option<String>,
     pub audio_format: Option<String>,
     pub hardware_decoder: Option<String>,
+    /// Current on-screen subtitle line reported by mpv (`sub-text`). This is
+    /// populated for external, embedded, and remote tracks alike and already
+    /// reflects subtitle delay, so UI previews can mirror real playback.
+    pub subtitle_text: String,
 }
 
 impl Default for PlaybackState {
@@ -319,6 +323,7 @@ impl Default for PlaybackState {
             video_format: None,
             audio_format: None,
             hardware_decoder: None,
+            subtitle_text: String::new(),
         }
     }
 }
@@ -1155,6 +1160,7 @@ fn observe_properties(client: &MpvClient) -> Result<(), MpvError> {
         (22, "video-params/primaries", FORMAT_STRING),
         (23, "video-params/gamma", FORMAT_STRING),
         (24, "af-metadata/stremio_silencedetect", FORMAT_STRING),
+        (25, "sub-text", FORMAT_STRING),
     ];
     for (id, name, format) in properties {
         client.observe(id, name, format)?;
@@ -1173,6 +1179,7 @@ fn actor_loop(
     let mut in_flight_subtitle_replies = HashSet::new();
     let mut addon_subtitles = AddonSubtitleQueue::default();
     let mut silence_skip = SilenceSkipState::Idle;
+    let mut last_timing_emit = Instant::now();
     let mut running = true;
 
     while running {
@@ -1226,6 +1233,7 @@ fn actor_loop(
             &sink,
             &mut running,
             &spatial_audio,
+            &mut last_timing_emit,
         );
     }
 
@@ -1718,6 +1726,7 @@ fn drain_events(
     sink: &Arc<dyn Fn(PlaybackEvent) + Send + Sync>,
     running: &mut bool,
     spatial_audio: &SpatialAudioRuntime,
+    last_timing_emit: &mut Instant,
 ) {
     loop {
         let event = client.wait_event(0.0);
@@ -1788,6 +1797,15 @@ fn drain_events(
                 }
                 let update = update_property(event, state);
                 match update {
+                    PropertyUpdate::Timing => {
+                        // Position/buffer properties can arrive at video frame
+                        // rate. Coalesce them to ~10 Hz so the UI/event loop
+                        // stays responsive without burning CPU or battery.
+                        if last_timing_emit.elapsed() < Duration::from_millis(100) {
+                            continue;
+                        }
+                        *last_timing_emit = Instant::now();
+                    }
                     PropertyUpdate::Chapters => {
                         sink(PlaybackEvent::ChaptersUpdated(state.chapters.clone()));
                     }

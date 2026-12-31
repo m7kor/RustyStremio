@@ -380,10 +380,6 @@ fn community_page_weight(key: &str, page: &CommunityAddonPage) -> usize {
         )
 }
 
-pub fn visible_for_profile(addon: &CommunityAddon, role: crate::profiles::ProfileRole) -> bool {
-    !addon.adult || role == crate::profiles::ProfileRole::Owner
-}
-
 pub fn validate_configuration_url(
     manifest_url: &str,
     configuration_url: &str,
@@ -459,42 +455,28 @@ pub fn setup(ui: &crate::MainWindow) {
             ));
         }
     });
-    let limiter = std::sync::Arc::new(crate::profiles::PinAttemptLimiter::default());
     ui.on_addons_community_unlock_adult({
         let ui_weak = ui_weak.clone();
         let request_revision = request_revision.clone();
-        move |pin, media_type, sort, category, query| {
-            let limiter = limiter.clone();
+        move |media_type, sort, category, query| {
             let ui_weak = ui_weak.clone();
             let request_revision = request_revision.clone();
-            let pin = pin.to_string();
             let filters = filters_from_ui(&media_type, &sort, &category, &query, true);
-            tokio::spawn(async move {
-                match crate::profiles::authorize_owner_pin(&pin, &limiter).await {
-                    Ok(_) => {
-                        let weak = ui_weak.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = weak.upgrade() {
-                                ui.set_addons_community_adult_unlocked(true);
-                                ui.set_addons_community_owner_pin("".into());
-                                ui.set_addons_community_loading(true);
-                            }
-                        });
-                        let revision =
-                            request_revision.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-                        fetch_and_project(ui_weak, filters, false, request_revision, revision)
-                            .await;
-                    }
-                    Err(error) => {
-                        let message = error.to_string();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = ui_weak.upgrade() {
-                                ui.set_error_message(message.into());
-                            }
-                        });
-                    }
+            let weak = ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_addons_community_adult_unlocked(true);
+                    ui.set_addons_community_loading(true);
                 }
             });
+            let revision = request_revision.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+            tokio::spawn(fetch_and_project(
+                ui_weak,
+                filters,
+                false,
+                request_revision,
+                revision,
+            ));
         }
     });
     ui.on_addons_community_open_directory(|| {
@@ -700,19 +682,6 @@ mod tests {
             ),
             Err(CommunityAddonError::UntrustedConfigurationUrl)
         );
-    }
-
-    #[test]
-    fn adult_addons_are_hidden_outside_owner_profiles() {
-        let addon = addon(true);
-        assert!(!visible_for_profile(
-            &addon,
-            crate::profiles::ProfileRole::Kids
-        ));
-        assert!(visible_for_profile(
-            &addon,
-            crate::profiles::ProfileRole::Owner
-        ));
     }
 
     #[test]

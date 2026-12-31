@@ -1,4 +1,5 @@
-name: Desktop release builds
+
+name: Desktop release builds
 
 on:
   workflow_dispatch:
@@ -78,9 +79,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: vcpkg_installed
-          key: Windows-vcpkg-x86-64-v3-static-md-release-v1-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
+          key: Windows-vcpkg-x86-64-v3-static-md-release-v2-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
           restore-keys: |
-            Windows-vcpkg-x86-64-v3-static-md-release-v1-
+            Windows-vcpkg-x86-64-v3-static-md-release-v2-
       - name: Prepare vcpkg with retries
         shell: pwsh
         run: |
@@ -138,10 +139,10 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: vcpkg_installed
-          key: Windows-vcpkg-x86-64-v3-static-md-release-v1-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
+          key: Windows-vcpkg-x86-64-v3-static-md-release-v2-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
       - uses: Swatinem/rust-cache@v2
       - name: Build release
-        run: cargo build --locked --release --package stremio-native
+        run: cargo build --locked --release --package rusty-stremio
         env:
           VCPKG_ROOT: ${{ github.workspace }}/vcpkg
           VCPKG_INSTALLED_DIR: ${{ github.workspace }}/vcpkg_installed
@@ -155,53 +156,30 @@ jobs:
         shell: pwsh
         run: |
           $root = "target/release"
-          @("stremio-native.exe", "libmpv-2.dll", "licenses/mpv/LICENSE.GPL", "licenses/mpv/LICENSE.LGPL") | ForEach-Object {
+          @("rusty-stremio.exe", "libmpv-2.dll", "licenses/mpv/LICENSE.GPL", "licenses/mpv/LICENSE.LGPL") | ForEach-Object {
             if (-not (Test-Path (Join-Path $root $_))) { throw "Missing release artifact: $_" }
           }
-      - name: Provide Inno Setup for the installer
-        shell: pwsh
-        run: |
-          # create_setup.cmd needs ISCC.exe. GitHub's Windows images ship Inno
-          # Setup; the Blacksmith one does not, so install it when missing and
-          # hand the script an explicit ISCC_EXE instead of letting it probe.
-          $roots = @(
-            "${env:ProgramFiles(x86)}\Inno Setup 6",
-            "$env:ProgramFiles\Inno Setup 6"
-          )
-          function Find-Iscc {
-            foreach ($root in $roots) {
-              $candidate = Join-Path $root 'ISCC.exe'
-              if (Test-Path $candidate) { return $candidate }
-            }
-            return $null
-          }
-
-          $iscc = Find-Iscc
-          if (-not $iscc) {
-            Write-Output 'Inno Setup not present on the image; installing'
-            choco install innosetup --no-progress --yes
-            $iscc = Find-Iscc
-          }
-          if (-not $iscc) {
-            throw "ISCC.exe not found after installing Inno Setup; searched: $($roots -join '; ')"
-          }
-          Write-Output "Using Inno Setup at $iscc"
-          "ISCC_EXE=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Build installer and updater archive
+      - name: Build installer, updater, and portable archives
         shell: cmd
+        env:
+          VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+          VCPKG_INSTALLED_DIR: ${{ github.workspace }}/vcpkg_installed
+          VCPKGRS_TRIPLET: x64-windows-v3-static-md-release
+          PKG_CONFIG_PATH: ${{ github.workspace }}/vcpkg_installed/x64-windows-v3-static-md-release/lib/pkgconfig
         run: |
           set "SKIP_BUILD=1"
           call setup\create_setup.cmd
       - uses: actions/upload-artifact@v7
         with:
-          name: stremio-native-windows-x64
+          name: rusty-stremio-windows-x64
           path: |
-            target/release/stremio-native.exe
+            target/release/rusty-stremio.exe
             target/release/libmpv-2.dll
             target/release/msvc-runtime
             target/release/licenses/mpv
-            artifacts/StremioSetup-v*-x64.exe
-            artifacts/stremio-native-v*-x86_64-pc-windows-msvc.zip
+            artifacts/RustyStremioSetup-v*-x64.exe
+            artifacts/rusty-stremio-v*-x86_64-pc-windows-msvc.zip
+            artifacts/rusty-stremio-v*-windows-x64-portable.zip
           if-no-files-found: error
 
   linux:
@@ -249,9 +227,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: vcpkg_installed
-          key: Linux-vcpkg-x64-linux-v3-static-release-v1-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
+          key: Linux-vcpkg-x64-linux-v3-static-release-v2-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
           restore-keys: |
-            Linux-vcpkg-x64-linux-v3-static-release-v1-
+            Linux-vcpkg-x64-linux-v3-static-release-v2-
       - name: Install static libtorrent 2.1.1
         uses: lukka/run-vcpkg@v11
         with:
@@ -264,7 +242,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: vcpkg_installed
-          key: Linux-vcpkg-x64-linux-v3-static-release-v1-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
+          key: Linux-vcpkg-x64-linux-v3-static-release-v2-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
       - name: Free disk space and enable swap for Linux release link
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
@@ -275,7 +253,7 @@ jobs:
           free -h
           df -h
       - name: Build release
-        run: cargo build --locked --release --package stremio-native
+        run: cargo build --locked --release --package rusty-stremio
         env:
           CARGO_BUILD_JOBS: "2"
           CARGO_PROFILE_RELEASE_LTO: "off"
@@ -287,15 +265,15 @@ jobs:
         with:
           tool: cargo-deb
       - name: Build DEB Package
-        run: cargo deb --package stremio-native --no-build
+        run: cargo deb --package rusty-stremio --no-build
       - uses: actions/upload-artifact@v7
         with:
-          name: stremio-native-linux-x64
-          path: target/release/stremio-native
+          name: rusty-stremio-linux-x64
+          path: target/release/rusty-stremio
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
-          name: stremio-native-linux-deb
+          name: rusty-stremio-linux-deb
           path: target/debian/*.deb
           if-no-files-found: error
 
@@ -309,7 +287,7 @@ jobs:
       - name: Download Linux binary
         uses: actions/download-artifact@v8
         with:
-          name: stremio-native-linux-x64
+          name: rusty-stremio-linux-x64
           path: target/release
       - name: Install packaging dependencies
         run: |
@@ -321,23 +299,23 @@ jobs:
           mkdir -p pkg
           cat > pkg/PKGBUILD << EOF
           # Maintainer: perpetus <perpetus.github@gmail.com>
-          pkgname=stremio-native
+          pkgname=rusty-stremio
           pkgver=${pkgver}
           pkgrel=1
-          pkgdesc="High-performance native Stremio client built with Rust and Slint"
+          pkgdesc="RustyStremio: high-performance native Stremio client built with Rust and Slint"
           arch=('x86_64')
-          url="https://github.com/m7kor/stremio-native-enhanced"
+          url="https://github.com/m7kor/RustyStremio"
           license=('GPL-3.0')
           depends=('openssl' 'mpv' 'gtk3' 'libayatana-appindicator' 'fontconfig' 'freetype2' 'libxkbcommon' 'libxcursor' 'libx11' 'wayland')
           options=('!strip' '!debug')
-          source=("stremio-native")
+          source=("rusty-stremio")
           sha256sums=('SKIP')
 
           package() {
-              install -Dm755 "\$srcdir/stremio-native" "\$pkgdir/usr/bin/stremio-native"
+              install -Dm755 "\$srcdir/rusty-stremio" "\$pkgdir/usr/bin/rusty-stremio"
           }
           EOF
-          cp target/release/stremio-native pkg/stremio-native
+          cp target/release/rusty-stremio pkg/rusty-stremio
       - name: Build package
         run: |
           cd pkg
@@ -349,7 +327,7 @@ jobs:
       - name: Upload Arch Package
         uses: actions/upload-artifact@v7
         with:
-          name: stremio-native-arch-pkg
+          name: rusty-stremio-arch-pkg
           path: pkg/*.pkg.tar.zst
           if-no-files-found: error
 
@@ -363,7 +341,7 @@ jobs:
       - name: Download Linux binary
         uses: actions/download-artifact@v8
         with:
-          name: stremio-native-linux-x64
+          name: rusty-stremio-linux-x64
           path: target/release
       - name: Restore dnf cache
         id: dnf-cache
@@ -384,44 +362,44 @@ jobs:
         run: |
           pkgver=$(grep -m1 'version = ' app/Cargo.toml | cut -d '"' -f2)
           mkdir -p rpmbuild/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
-          cp target/release/stremio-native rpmbuild/SOURCES/
-          cat > rpmbuild/SPECS/stremio-native.spec << 'SPEC'
-          Name:           stremio-native
+          cp target/release/rusty-stremio rpmbuild/SOURCES/
+          cat > rpmbuild/SPECS/rusty-stremio.spec << 'SPEC'
+          Name:           rusty-stremio
           Version:        __VERSION__
           Release:        1%{?dist}
-          Summary:        High-performance native Stremio client built with Rust and Slint
+          Summary:        RustyStremio: high-performance native Stremio client built with Rust and Slint
           License:        GPLv3
-          URL:            https://github.com/m7kor/stremio-native-enhanced
-          Source0:        stremio-native
+          URL:            https://github.com/m7kor/RustyStremio
+          Source0:        rusty-stremio
           Requires:       openssl mpv-libs gtk3 libayatana-appindicator-gtk3 fontconfig freetype libxkbcommon libXcursor libX11 libwayland-client
 
           %description
-          High-performance native Stremio client built with Rust and Slint.
+          RustyStremio: high-performance native Stremio client built with Rust and Slint.
 
           %install
           rm -rf %{buildroot}
           mkdir -p %{buildroot}%{_bindir}
-          install -p -m 755 %{_sourcedir}/stremio-native %{buildroot}%{_bindir}/stremio-native
+          install -p -m 755 %{_sourcedir}/rusty-stremio %{buildroot}%{_bindir}/rusty-stremio
 
           %files
-          %{_bindir}/stremio-native
+          %{_bindir}/rusty-stremio
 
           %changelog
           * Sun Jul 19 2026 perpetus <perpetus.github@gmail.com> - __VERSION__-1
           - Initial release
           SPEC
-          sed -i "s/__VERSION__/$pkgver/g" rpmbuild/SPECS/stremio-native.spec
+          sed -i "s/__VERSION__/$pkgver/g" rpmbuild/SPECS/rusty-stremio.spec
       - name: Validate RPM runtime dependencies
         run: |
-          read -r -a runtime_deps <<< "$(sed -n 's/^Requires:[[:space:]]*//p' rpmbuild/SPECS/stremio-native.spec)"
+          read -r -a runtime_deps <<< "$(sed -n 's/^Requires:[[:space:]]*//p' rpmbuild/SPECS/rusty-stremio.spec)"
           dnf install -y "${runtime_deps[@]}"
       - name: Build RPM Package
         run: |
-          rpmbuild -bb rpmbuild/SPECS/stremio-native.spec --define "_topdir $(pwd)/rpmbuild"
+          rpmbuild -bb rpmbuild/SPECS/rusty-stremio.spec --define "_topdir $(pwd)/rpmbuild"
       - name: Upload RPM Package
         uses: actions/upload-artifact@v7
         with:
-          name: stremio-native-fedora-rpm
+          name: rusty-stremio-fedora-rpm
           path: rpmbuild/RPMS/x86_64/*.rpm
           if-no-files-found: error
 
@@ -457,25 +435,26 @@ jobs:
             cp "$source" release/
           }
 
-          copy_latest "StremioSetup-v*-x64.exe"
-          copy_latest "stremio-native-v*-x86_64-pc-windows-msvc.zip"
+          copy_latest "RustyStremioSetup-v*-x64.exe"
+          copy_latest "rusty-stremio-v*-x86_64-pc-windows-msvc.zip"
+          copy_latest "rusty-stremio-v*-windows-x64-portable.zip"
           copy_latest "*.deb"
-          copy_latest "stremio-native-[0-9]*.pkg.tar.zst"
+          copy_latest "rusty-stremio-[0-9]*.pkg.tar.zst"
           copy_latest "*.rpm"
 
-          linux_binary="$(find artifacts/stremio-native-linux-x64 -type f -name stremio-native | head -n 1)"
+          linux_binary="$(find artifacts/rusty-stremio-linux-x64 -type f -name rusty-stremio | head -n 1)"
           if [[ -z "$linux_binary" ]]; then
             echo "Missing required Linux release binary" >&2
             exit 1
           fi
-          linux_asset="release/stremio-native-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu"
+          linux_asset="release/rusty-stremio-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu"
           cp "$linux_binary" "$linux_asset"
           chmod +x "$linux_asset"
 
           python3 scripts/generate_sbom.py \
             --lockfile Cargo.lock \
             --output release/sbom.cdx.json \
-            --name stremio-native-enhanced \
+            --name rusty-stremio \
             --version "${GITHUB_REF_NAME#v}"
 
           (cd release && sha256sum * > SHA256SUMS.txt)

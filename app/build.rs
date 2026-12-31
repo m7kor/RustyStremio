@@ -159,11 +159,106 @@ fn generate_po_files(translations_src_dir: &Path, output_dir: &Path) -> std::io:
         let lc_messages_dir = output_dir.join(locale).join("LC_MESSAGES");
         std::fs::create_dir_all(&lc_messages_dir)?;
         write_if_changed(
-            &lc_messages_dir.join("stremio-native.po"),
+            &lc_messages_dir.join("rusty-stremio.po"),
             po_content.as_bytes(),
         )?;
     }
 
+    Ok(())
+}
+
+fn generate_avatar_archive(out_dir: &Path) -> std::io::Result<()> {
+    let avatars_dir = Path::new("assets/profile-avatars");
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(avatars_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg"))
+        {
+            files.push(path);
+        }
+    }
+    files.sort();
+
+    let mut archive = Vec::new();
+    archive.extend_from_slice(b"SNAVAT01");
+    archive.extend_from_slice(&(files.len() as u32).to_le_bytes());
+    for path in &files {
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "avatar filename is not UTF-8",
+                )
+            })?;
+        if stem.len() > u16::MAX as usize {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "avatar name too long",
+            ));
+        }
+        let bytes = std::fs::read(path)?;
+        archive.extend_from_slice(&(stem.len() as u16).to_le_bytes());
+        archive.extend_from_slice(stem.as_bytes());
+        archive.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        archive.extend_from_slice(&bytes);
+    }
+    write_if_changed(&out_dir.join("avatars.bin"), &archive)?;
+    for path in &files {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    Ok(())
+}
+
+fn generate_wallpaper_archive(out_dir: &Path) -> std::io::Result<()> {
+    let wallpapers_dir = Path::new("assets/themes/wallpapers");
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(wallpapers_dir)? {
+        let path = entry?.path();
+        if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg"))
+        {
+            files.push(path);
+        }
+    }
+    files.sort();
+    let mut archive = Vec::new();
+    archive.extend_from_slice(b"SNWALL01");
+    archive.extend_from_slice(&(files.len() as u32).to_le_bytes());
+    for path in &files {
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "wallpaper filename is not UTF-8",
+                )
+            })?;
+        if stem.len() > u16::MAX as usize {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "wallpaper name too long",
+            ));
+        }
+        let bytes = std::fs::read(path)?;
+        archive.extend_from_slice(&(stem.len() as u16).to_le_bytes());
+        archive.extend_from_slice(stem.as_bytes());
+        archive.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        archive.extend_from_slice(&bytes);
+    }
+    write_if_changed(&out_dir.join("wallpapers.bin"), &archive)?;
+    println!("cargo:rerun-if-changed=assets/themes/wallpapers");
+    for path in &files {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
     Ok(())
 }
 
@@ -175,9 +270,9 @@ fn embed_windows_resources() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=assets/app.ico");
     let mut resources = winres::WindowsResource::new();
     resources.set_icon_with_id("assets/app.ico", "MAINICON");
-    resources.set("FileDescription", "Stremio");
-    resources.set("ProductName", "Stremio");
-    resources.set("OriginalFilename", "stremio-native.exe");
+    resources.set("FileDescription", "RustyStremio");
+    resources.set("ProductName", "RustyStremio");
+    resources.set("OriginalFilename", "RustyStremio.exe");
     resources.compile()?;
     Ok(())
 }
@@ -189,6 +284,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=../.git/HEAD");
     println!("cargo:rustc-env=STREMIO_BUILD_VERSION={}", build_version());
     embed_windows_resources()?;
+    println!("cargo:rerun-if-changed=assets/profile-avatars");
+    let out_dir = std::env::var("OUT_DIR")?;
+    generate_avatar_archive(Path::new(&out_dir))?;
+    generate_wallpaper_archive(Path::new(&out_dir))?;
 
     // 1. Generate Slint imports file for imported_fonts.slint
     let slint_imports =

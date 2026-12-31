@@ -4,7 +4,10 @@ use core_env::DesktopEnv;
 use slint::ComponentHandle;
 use std::{
     borrow::Cow,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use stremio_core::{
     models::{
@@ -27,6 +30,36 @@ static ACTIVE_EPISODE_IDX: OnceLock<Mutex<usize>> = OnceLock::new();
 static EPISODE_SEARCH_QUERY: OnceLock<Mutex<String>> = OnceLock::new();
 static LAST_LOADED_ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static PENDING_SEASON_SELECTION_ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static PROFILE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn profile_generation() -> u64 {
+    PROFILE_GENERATION.load(Ordering::Acquire)
+}
+
+/// Clears route-local caches when the active local profile changes so another
+/// profile cannot inherit season/search state or skip enrichment/ratings.
+pub(crate) fn reset_profile_state() {
+    *get_active_season()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = 1;
+    *get_active_episode_idx()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = 0;
+    get_search_query()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
+    *LAST_LOADED_ID
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    *PENDING_SEASON_SELECTION_ID
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    LAST_SYNCED_EPISODES.with(|cache| cache.set(None));
+    PROFILE_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
 thread_local! {
     static LAST_SYNCED_EPISODES: std::cell::Cell<Option<SyncFingerprint>> = const { std::cell::Cell::new(None) };
 }
@@ -165,6 +198,36 @@ pub fn open_details_route(
     ui.set_details_loading(!ready);
 }
 
+fn resolve_media_type(rt: &Arc<Runtime<DesktopEnv, AppModel>>, id: &str) -> Option<String> {
+    rt.model().ok().and_then(|model| {
+        if let Some(item) = model.ctx.library.items.get(id) {
+            return Some(item.r#type.clone());
+        }
+        if let Some(preview) = model
+            .board
+            .catalogs
+            .iter()
+            .chain(model.search.catalogs.iter())
+            .flatten()
+            .chain(model.discover.catalog.iter())
+            .find_map(|page| match page.content.as_ref() {
+                Some(Loadable::Ready(items)) => items
+                    .iter()
+                    .find(|item| item.id == id)
+                    .map(|item| &item.r#type),
+                _ => None,
+            })
+        {
+            return Some(preview.clone());
+        }
+        model
+            .discover
+            .selected
+            .as_ref()
+            .map(|selected| selected.request.path.r#type.clone())
+    })
+}
+
 pub fn load_meta_details_for_video(
     rt: &Arc<Runtime<DesktopEnv, AppModel>>,
     id: String,
@@ -173,17 +236,7 @@ pub fn load_meta_details_for_video(
 ) {
     let r_type = match media_type.filter(|value| !value.is_empty()) {
         Some(media_type) => media_type,
-        None => rt
-            .model()
-            .ok()
-            .and_then(|model| {
-                model
-                    .discover
-                    .selected
-                    .as_ref()
-                    .map(|selected| selected.request.path.r#type.clone())
-            })
-            .unwrap_or_else(|| "movie".to_string()),
+        None => resolve_media_type(rt, &id).unwrap_or_else(|| "movie".to_string()),
     };
 
     let meta_path = ResourcePath {
@@ -231,47 +284,12 @@ pub fn setup(
     // Toggle library callback (Add / Remove)
     ui.on_details_toggle_library({
         let runtime = runtime.clone();
+        let ui_weak = ui_weak.clone();
         move || {
             let rt = runtime.clone();
+            let ui_weak = ui_weak.clone();
             tokio::spawn(async move {
-                let Ok(model) = rt.model() else {
-                    tracing::warn!("details_toggle_library skipped: model unavailable");
-                    return;
-                };
-                if let Some(selected) = &model.meta_details.selected {
-                    let id = selected.meta_path.id.clone();
-                    // Find preview
-                    let mut meta_preview = None;
-                    for resource in &model.meta_details.meta_items {
-                        if let Some(Loadable::Ready(meta_item)) = &resource.content
-                            && meta_item.preview.id == id
-                        {
-                            meta_preview = Some(meta_item.preview.clone());
-                            break;
-                        }
-                    }
-
-                    let is_in_library = model
-                        .ctx
-                        .library
-                        .items
-                        .get(&id)
-                        .map(|item| !item.removed)
-                        .unwrap_or(false);
-                    drop(model);
-
-                    if is_in_library {
-                        rt.dispatch(RuntimeAction {
-                            field: None,
-                            action: Action::Ctx(ActionCtx::RemoveFromLibrary(id)),
-                        });
-                    } else if let Some(preview) = meta_preview {
-                        rt.dispatch(RuntimeAction {
-                            field: None,
-                            action: Action::Ctx(ActionCtx::AddToLibrary(preview)),
-                        });
-                    }
-                }
+                crate::models::toggle_library_for_selected_meta(&rt, ui_weak);
             });
         }
     });
@@ -410,30 +428,48 @@ pub fn setup(
 
     ui.on_details_manual_episode_selected({
         let runtime = runtime.clone();
+        let ui_weak_manual = ui.as_weak();
         move |season, episode| {
             if episode < 1 || season < 0 {
                 return;
             }
             let video_id = runtime.model().ok().and_then(|model| {
                 let selected = model.meta_details.selected.as_ref()?;
-                let ready_meta = model.meta_details.meta_items.iter().find_map(|resource| {
-                    match &resource.content {
-                        Some(Loadable::Ready(meta)) if meta.preview.id == selected.meta_path.id => {
-                            Some(meta)
-                        }
-                        _ => None,
-                    }
-                });
-                ready_meta
-                    .and_then(|meta| {
-                        meta.videos.iter().find_map(|video| {
-                            video.series_info.as_ref().and_then(|info| {
-                                (info.season as i32 == season && info.episode as i32 == episode)
-                                    .then(|| video.id.clone())
-                            })
+                let selected_id = selected.meta_path.id.clone();
+                let ready_meta = find_ready_meta_item(&model.meta_details, &selected_id);
+                if let Some(meta) = ready_meta {
+                    let episodes = series_videos(meta, season);
+                    let episode_idx = episodes
+                        .iter()
+                        .position(|video| {
+                            video
+                                .series_info
+                                .as_ref()
+                                .is_some_and(|info| info.episode as i32 == episode)
                         })
-                    })
-                    .or_else(|| Some(format!("{}:{season}:{episode}", selected.meta_path.id)))
+                        .unwrap_or(0);
+                    *get_active_season()
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = season;
+                    *get_active_episode_idx()
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = episode_idx;
+                    if let Some(ui) = ui_weak_manual.upgrade() {
+                        sync_series_details(&ui, Some(meta), &episodes);
+                    }
+                    episodes
+                        .iter()
+                        .find(|video| {
+                            video
+                                .series_info
+                                .as_ref()
+                                .is_some_and(|info| info.episode as i32 == episode)
+                        })
+                        .map(|video| video.id.clone())
+                } else {
+                    None
+                }
+                .or_else(|| Some(format!("{}:{season}:{episode}", selected.meta_path.id)))
             });
             if let Some(video_id) = video_id {
                 reload_stream_for_video(&runtime, video_id);
@@ -578,11 +614,16 @@ pub fn setup(
         }
     });
 
-    ui.on_details_share_copy(|share_url| {
-        if let Err(error) = arboard::Clipboard::new()
+    ui.on_details_share_copy({
+        let ui_weak = ui_weak.clone();
+        move |share_url| match arboard::Clipboard::new()
             .and_then(|mut clipboard| clipboard.set_text(share_url.to_string()))
         {
-            tracing::warn!(%error, "failed to copy details share link");
+            Ok(()) => crate::toast::success_weak(ui_weak.clone(), "Link copied to clipboard"),
+            Err(error) => {
+                tracing::warn!(%error, "failed to copy details share link");
+                crate::toast::error_weak(ui_weak.clone(), "Could not copy the link.");
+            }
         }
     });
 
@@ -917,7 +958,24 @@ pub fn sync(
     };
 
     let _span = tracing::info_span!("extract_meta_resource").entered();
-    let Some(meta_item) = find_ready_meta_item(meta_details, selected_id) else {
+    let meta_item = find_ready_meta_item(meta_details, selected_id);
+    let Some(meta_item) = meta_item else {
+        drop(_span);
+        // Every metadata provider has settled without usable metadata. Stop
+        // the skeleton and explain the failure instead of spinning forever.
+        if ui.get_details_loading()
+            && !meta_details.meta_items.is_empty()
+            && meta_details
+                .meta_items
+                .iter()
+                .all(|resource| !matches!(resource.content, Some(Loadable::Loading)))
+        {
+            ui.set_details_loading(false);
+            crate::toast::error_weak(
+                ui_weak.clone(),
+                "Couldn't load this title. Check your add-ons and try again.",
+            );
+        }
         return;
     };
     let detail_title = meta_item.preview.name.as_str();

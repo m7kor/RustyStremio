@@ -1,4 +1,7 @@
-use std::sync::{Arc, OnceLock};
+use std::{
+    collections::HashSet,
+    sync::{Arc, OnceLock},
+};
 
 use credential_store::{CredentialError, CredentialRef, CredentialStore, SecretKind, SecretValue};
 use debrid::{AccountStatus, DebridProvider, HttpDebridProvider, ProviderKind};
@@ -21,6 +24,8 @@ pub enum IntegrationError {
     InvalidNotification,
     #[error("notification delivery failed")]
     NotificationDelivery,
+    #[error("backup contains a credential reference not owned by this installation")]
+    UnauthorizedSecretReference,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -247,10 +252,13 @@ pub fn install(store: Arc<dyn CredentialStore>) {
     let _ = STORE.set(store);
 }
 
-pub async fn delete_profile_credentials(profile_id: &str) -> Result<(), IntegrationError> {
-    debrid::invalidate_availability_cache();
-    media_integrations::invalidate_response_cache();
-    let store = STORE.get().ok_or(CredentialError::Unavailable)?;
+/// Collects every vault reference owned by a profile *before* its database
+/// rows are cascade-deleted. The OS-vault entries are not covered by SQLite's
+/// `ON DELETE CASCADE`, so callers must pass these references to
+/// [`delete_credential_refs`] after the row deletion succeeds.
+pub async fn profile_credential_refs(
+    profile_id: &str,
+) -> Result<Vec<CredentialRef>, IntegrationError> {
     let conn = crate::db::get_conn()
         .await
         .map_err(|_| IntegrationError::Database)?;
@@ -295,14 +303,30 @@ pub async fn delete_profile_credentials(profile_id: &str) -> Result<(), Integrat
     drop(conn);
     references.sort();
     references.dedup();
+    references
+        .into_iter()
+        .map(|reference| CredentialRef::new(reference).map_err(IntegrationError::from))
+        .collect()
+}
+
+pub async fn delete_credential_refs(
+    references: Vec<CredentialRef>,
+) -> Result<(), IntegrationError> {
+    debrid::invalidate_availability_cache();
+    media_integrations::invalidate_response_cache();
+    let store = STORE.get().ok_or(CredentialError::Unavailable)?;
     for reference in references {
-        let reference = CredentialRef::new(reference)?;
         match store.delete(&reference).await {
             Ok(()) | Err(CredentialError::Missing) => {}
             Err(error) => return Err(error.into()),
         }
     }
     Ok(())
+}
+
+pub async fn delete_profile_credentials(profile_id: &str) -> Result<(), IntegrationError> {
+    let references = profile_credential_refs(profile_id).await?;
+    delete_credential_refs(references).await
 }
 
 pub async fn exportable_secrets() -> Result<Vec<(String, SecretKind, Vec<u8>)>, IntegrationError> {
@@ -395,7 +419,11 @@ pub async fn restore_secrets(
     entries: Vec<crate::backup::SecretExportEntry>,
 ) -> Result<(), IntegrationError> {
     let store = STORE.get().ok_or(CredentialError::Unavailable)?;
+    let allowed = owned_secret_references().await?;
     for mut entry in entries {
+        if !allowed.contains(&entry.credential_ref) {
+            return Err(IntegrationError::UnauthorizedSecretReference);
+        }
         let reference = CredentialRef::new(entry.credential_ref)?;
         let value = std::mem::take(&mut entry.value);
         store
@@ -403,6 +431,46 @@ pub async fn restore_secrets(
             .await?;
     }
     Ok(())
+}
+
+/// Credential references a backup may legitimately restore: each profile's
+/// Stremio auth entry plus rows explicitly referenced by restored integration
+/// and download records. Prevents an archive from writing arbitrary vault keys.
+async fn owned_secret_references() -> Result<HashSet<String>, IntegrationError> {
+    let conn = crate::db::get_conn()
+        .await
+        .map_err(|_| IntegrationError::Database)?;
+    let mut allowed = HashSet::new();
+    let mut profiles = conn
+        .query("SELECT id FROM local_profiles", ())
+        .await
+        .map_err(|_| IntegrationError::Database)?;
+    while let Some(row) = profiles
+        .next()
+        .await
+        .map_err(|_| IntegrationError::Database)?
+    {
+        let profile_id: String = row.get(0).map_err(|_| IntegrationError::Database)?;
+        if let Ok(reference) = CredentialRef::stremio_auth(&profile_id) {
+            allowed.insert(reference.expose_id().to_owned());
+        }
+    }
+    drop(profiles);
+    for query in [
+        "SELECT credential_ref FROM profile_integrations WHERE credential_ref IS NOT NULL",
+        "SELECT credential_ref FROM download_jobs",
+    ] {
+        let mut rows = conn
+            .query(query, ())
+            .await
+            .map_err(|_| IntegrationError::Database)?;
+        while let Some(row) = rows.next().await.map_err(|_| IntegrationError::Database)? {
+            if let Ok(reference) = row.get::<String>(0) {
+                allowed.insert(reference);
+            }
+        }
+    }
+    Ok(allowed)
 }
 
 pub async fn configure_debrid(

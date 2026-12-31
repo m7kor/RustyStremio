@@ -4,6 +4,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
+// Kept as the legacy service name so credentials saved by Stremio Native
+// remain readable by RustyStremio without a vault migration.
 const SERVICE_NAME: &str = "stremio-native";
 type MemoryEntry = (SecretKind, Vec<u8>);
 type MemoryEntries = HashMap<CredentialRef, MemoryEntry>;

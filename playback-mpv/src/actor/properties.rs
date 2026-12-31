@@ -13,6 +13,7 @@ use super::nodes::{normalize_chapter_ends, parse_chapters, parse_tracks};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PropertyUpdate {
     StateOnly,
+    Timing,
     Chapters,
     Hdr,
 }
@@ -30,7 +31,10 @@ pub(super) fn update_property(event: &MpvEvent, state: &mut PlaybackState) -> Pr
     let name = unsafe { CStr::from_ptr(property.name) }.to_string_lossy();
     match name.as_ref() {
         "pause" => state.paused = property_flag(property).unwrap_or(state.paused),
-        "time-pos" => state.time = property_double(property).unwrap_or(state.time).max(0.0),
+        "time-pos" => {
+            state.time = property_double(property).unwrap_or(state.time).max(0.0);
+            return PropertyUpdate::Timing;
+        }
         "duration" => {
             state.duration = property_double(property).unwrap_or(state.duration).max(0.0);
             if !state.chapters.is_empty() {
@@ -43,7 +47,8 @@ pub(super) fn update_property(event: &MpvEvent, state: &mut PlaybackState) -> Pr
         "demuxer-cache-time" => {
             state.buffered_until = property_double(property)
                 .unwrap_or(state.buffered_until)
-                .max(0.0)
+                .max(0.0);
+            return PropertyUpdate::Timing;
         }
         "paused-for-cache" => state.buffering = property_flag(property).unwrap_or(state.buffering),
         "seeking" => state.seeking = property_flag(property).unwrap_or(state.seeking),
@@ -95,6 +100,7 @@ pub(super) fn update_property(event: &MpvEvent, state: &mut PlaybackState) -> Pr
                 state.subtitle_tracks = subtitles.into();
             }
         }
+        "sub-text" => state.subtitle_text = property_string(property).unwrap_or_default(),
         _ => {}
     }
     PropertyUpdate::StateOnly

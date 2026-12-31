@@ -1,122 +1,205 @@
-# <img src="app/assets/app.ico" width="36" align="center" /> Stremio Native
+<p align="center">
+  <img src="app/assets/app.ico" alt="RustyStremio icon" width="96" />
+</p>
 
-### A faster, lighter desktop client for Stremio — built from scratch in Rust.
+<h1 align="center">RustyStremio</h1>
 
-[![Desktop release builds](https://github.com/m7kor/stremio-native-enhanced/actions/workflows/release.yml/badge.svg)](https://github.com/m7kor/stremio-native-enhanced/actions/workflows/release.yml)
-[![Clippy](https://github.com/m7kor/stremio-native-enhanced/actions/workflows/clippy.yml/badge.svg)](https://github.com/m7kor/stremio-native-enhanced/actions/workflows/clippy.yml)
-[![Latest Release](https://img.shields.io/github/v/release/m7kor/stremio-native-enhanced?color=7c3aed&label=release)](https://github.com/m7kor/stremio-native-enhanced/releases)
-![Rust](https://img.shields.io/badge/rust-2024_stable-orange.svg?logo=rust)
-![Slint UI](https://img.shields.io/badge/UI-Slint_1.17-blue.svg?logo=slint)
-![License](https://img.shields.io/github/license/m7kor/stremio-native-enhanced?color=informational)
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey)
+<p align="center">
+  <strong>A fast, lightweight, native desktop client for Stremio — built from scratch in Rust and Slint.</strong>
+</p>
 
-<!-- SEO Meta Tags & Keywords -->
-<!-- Keywords: Stremio alternative client, Stremio desktop, fast Stremio player, lightweight Stremio app, Stremio web ui offline, Slint media player Rust, BitTorrent streaming player, local database media center, open source stream server -->
-<meta name="description" content="Stremio Native is an ultra-fast, lightweight, and modern desktop client for Stremio. Built with Rust and Slint UI, it features a custom, open-source stream server instead of the proprietary server.js." />
+<p align="center">
+  <a href="https://github.com/m7kor/RustyStremio/actions/workflows/release.yml"><img src="https://github.com/m7kor/RustyStremio/actions/workflows/release.yml/badge.svg" alt="Desktop release builds" /></a>
+  <a href="https://github.com/m7kor/RustyStremio/actions/workflows/clippy.yml"><img src="https://github.com/m7kor/RustyStremio/actions/workflows/clippy.yml/badge.svg" alt="Clippy" /></a>
+  <a href="https://github.com/m7kor/RustyStremio/releases"><img src="https://img.shields.io/github/v/release/m7kor/RustyStremio?color=7c3aed&label=release" alt="Latest release" /></a>
+  <img src="https://img.shields.io/badge/Rust-2024_stable-orange.svg?logo=rust" alt="Rust 2024" />
+  <img src="https://img.shields.io/badge/UI-Slint_1.17-blue.svg?logo=slint" alt="Slint UI" />
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey" alt="Windows and Linux" />
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/m7kor/RustyStremio?color=informational" alt="GPL-3.0 license" /></a>
+</p>
 
----
-
-### 🤔 Why Use Stremio Native?
-
-The official Stremio desktop app runs on Electron-style WebViews backed by a separate Node.js server (`server.js`). At idle it spawns **10 processes** and holds **800+ MB of RAM**.
-
-**Stremio Native** replaces all of that with a single Rust binary and a native [Slint](https://slint.dev/) UI:
-
-* **🚀 Instant Startup** — launches in under a second with zero UI lag.
-* **💧 56% Less RAM** — **358 MB** idle vs. the 814 MB official baseline.
-* **⚡ 1 Process Instead of 10** — an open-source stream server runs in-process; no Node.js required.
-* **🔋 Battery-Friendly** — GPU hardware video decoding keeps CPU usage near **0%** during playback.
-* **🔒 100% Local & Private** — local SQLite database, zero telemetry, no cloud dependencies.
-
-![Stremio Native Interface](app/assets/preview.png)
-
-See the [changelog](CHANGELOG.md) for the current build's implementation notes and known limitations.
-
-> [!IMPORTANT]
-> **⚠️ Full UI Rewrite & Feedback Notice**: Stremio Native is a complete ground-up rewrite in Rust & Slint UI. As a result, some features may not be fully implemented or might not work as intended in all scenarios. If you encounter any bugs, unexpected behavior, or missing features, please [raise an issue on GitHub](https://github.com/m7kor/stremio-native-enhanced/issues) so the developer can look into it!
->
-> **💻 Modern Hardware Requirements**: Current precompiled release binaries require a **modern CPU** (`x86-64-v3` architecture baseline with AVX2/BMI2 instruction support) and a **modern GPU** (OpenGL 3.3+ support for Skia UI rendering & Anime4K/FSR upscaler shaders, with hardware GPU video decoding for H.264, HEVC, AV1, and VP9).
+<p align="center">
+  <a href="https://github.com/m7kor/RustyStremio/releases">Releases</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="SECURITY.md">Security</a> ·
+  <a href="AUDIT_REPORT_AR.md">Audit report (Arabic)</a>
+</p>
 
 ---
 
-## 📥 Download
+## Overview
 
-| Platform | Format | Link |
-| :--- | :--- | :--- |
-| **Windows** | Installer | [StremioSetup-v1.2.0-x64.exe](https://github.com/m7kor/stremio-native-enhanced/releases/download/v1.2.0/StremioSetup-v1.2.0-x64.exe) |
-| **Windows** | Updater ZIP | [stremio-native-v1.2.0-x86_64-pc-windows-msvc.zip](https://github.com/m7kor/stremio-native-enhanced/releases/download/v1.2.0/stremio-native-v1.2.0-x86_64-pc-windows-msvc.zip) |
-| **Arch Linux** | Pacman `.pkg.tar.zst` | [stremio-native-1.2.0-1-x86_64.pkg.tar.zst](https://github.com/m7kor/stremio-native-enhanced/releases/download/v1.2.0/stremio-native-1.2.0-1-x86_64.pkg.tar.zst) |
-| **Debian / Ubuntu** | `.deb` | [stremio-native_1.2.0-1_amd64.deb](https://github.com/m7kor/stremio-native-enhanced/releases/download/v1.2.0/stremio-native_1.2.0-1_amd64.deb) |
-| **Fedora / RHEL** | `.rpm` | [stremio-native-1.2.0-1.x86_64.rpm](https://github.com/m7kor/stremio-native-enhanced/releases/tag/v1.2.0) |
-| **Linux** | Standalone binary | [stremio-native-v1.2.0-x86_64-unknown-linux-gnu](https://github.com/m7kor/stremio-native-enhanced/releases/download/v1.2.0/stremio-native-v1.2.0-x86_64-unknown-linux-gnu) |
+RustyStremio replaces the Electron/WebView shell and the separate Node.js streaming server with a single native Rust process. The UI is rendered with Slint/Skia, video playback uses `libmpv`, and the streaming server runs in-process.
 
----
+The project is designed around four principles:
 
-## 📊 Performance Comparison
+- **Native-first** — one desktop binary, native OS controls, and no Python/Node/Tk runtime for RustySubs or any core feature.
+- **Local and private** — local SQLite storage, no telemetry, OS credential vaults for secrets, and scoped HTTP access controls.
+- **Resource-conscious** — bounded caches, coalesced UI/event updates, pause-aware background work, and no idle polling loops.
+- **Reliable by default** — signed updater manifests, transactional database migrations, backup/restore integrity checks, and explicit failure states instead of silent retries.
 
-| Metric | Official Stremio | Stremio Native | Improvement |
-| :--- | ---: | ---: | :---: |
-| Processes | 10 | **1** | 90% fewer |
-| Idle memory (RAM) | 814.4 MB | **358.6 MB** | 56% lower |
-| Idle CPU | — | **0.19%** | near-zero |
-| Threads | 190 | **72** | 62% fewer |
-| Handles | 4,872 | **891** | 82% fewer |
-
-Measured on Windows x64 from the settled, idle v1.0.0 release process. CPU and I/O are five-second samples; other values are point-in-time readings. The official baseline was captured from a corresponding settled Stremio session. This is an observational comparison, not a controlled laboratory benchmark.
+![RustyStremio interface](app/assets/preview.png)
 
 ---
 
-## ✨ Features
+## نظرة سريعة (العربية)
 
-### 🎨 Native Desktop UI & Customization
-* **Slint UI & Custom Themes** — native desktop rendering with Side Rail, Top Bar, Minimal, and Classic theme presets.
-* **Browser-Style Smooth Scrolling** — tuned scroll physics (100px wheel step, cubic ease-out, 1200px/s² fling) across all list views.
-* **Picture-in-Picture (PiP)** — compact always-on-top window mode with integrated player controls.
-* **Multi-Profile Management** — Owner, Standard, and Kids profiles with Argon2id PIN protection and live profile switching.
-* **Remappable Hotkeys** — typed Winit hotkey editor with modifier support, hold/release actions, and conflict detection.
-* **Native Localization** — Fluent localization engine for English, Portuguese, and Arabic with full RTL support.
+**RustyStremio** هو عميل سطح مكتب خفيف وسريع لـ Stremio، مكتوب بالكامل بلغة **Rust** وواجهة **Slint** الأصلية، مع خادم البث المدمج داخل نفس العملية دون الحاجة إلى Node.js أو Electron.
 
-### ⚡ Embedded Stream Server & Debrid
-* **No External Dependencies** — eliminates the separate Node.js `server.js` process. The stream engine runs asynchronously inside the Rust async runtime.
-* **Smart Stream Ranking** — deterministic offline stream parsing with Seeders, Quality, Smallest, and Smart ranking modes.
-* **Vault-Secured Debrid** — native integrations for Real-Debrid, AllDebrid, Premiumize, Debrid-Link, and TorBox with OS credential protection.
-* **Community Addon Adapter** — manifest validation, pagination, and PIN-gated adult addon filtering.
+أبرز المزايا:
 
-### 🎞️ Advanced MPV Playback & Shaders
-* **Hardware-Accelerated Decoding** — powered by `libmpv` with full GPU hardware video decoding (H.264, HEVC, AV1, VP9).
-* **Anime4K and AMD FSR Upscalers** — all six Anime4K GLSL shader modes plus AMD FSR upscaling on desktop OpenGL 3.3+.
-* **Dual Subtitle Selection** — independent primary and secondary subtitle selection with position and scale adjustments.
-* **Playback Tools** — A/B repeat markers, episode-aware sleep timers, HDR modes (Auto, Passthrough, Tone Map, Disabled), and PNG screenshot capture.
-* **Timeline Previews** — secondary persistent `libmpv` worker delivering zero-lag seekbar thumbnail previews with a 16 MiB exact-frame cache.
-
-### 📦 Download Manager & Local Media Indexing
-* **Native Download Manager** — profile-scoped manager supporting HTTP Range resume, `.part` recovery, atomic completion, and bandwidth limits.
-* **Local Library Scanner** — recursive directory watching, movie/episode filename parsing, file fingerprinting, external subtitle discovery, and direct playback.
-
-### 🔒 OS Integrations & Local-First Storage
-* **Native OS Media Controls** — SMTC on Windows, MPRIS on Linux, and MediaRemote on macOS with taskbar thumbnail controls and sleep inhibition.
-* **OS Credential Encryption** — backed by Windows Credential Manager and Linux Secret Service for auth tokens and API keys.
-* **Local-First SQLite Database** — Turso/Limbo engine with zero telemetry, transactional schema migrations, and automated backups.
+- **مشغّل فيديو أصلي** عبر `libmpv` مع دعم فك الترميز بالعتاد واختيار الترجمة والصوت.
+- **RustySubs** للترجمات العربية: بحث وتنزيل من SubDL مع تخزين المفتاح في خزنة نظام التشغيل، مكتبة محلية مفهرسة، ومعاينة حية لنص الترجمة الفعلي أثناء التشغيل.
+- **تخصيص كامل للترجمة**: الخط، الألوان، الحدود، الظل، الخلفية، الحجم والموضع، مع زر **Restore original** لاستعادة الأصل.
+- **مكتبة محلية وسيرفر بث مدمج** مع إدارة تنزيلات، ترتيب ذكي للبثوث، ودعم Debrid.
+- **واجهة عربية RTL** وثيمات متعددة، أفاتار للملفات، لوحة أوامر `Ctrl+K`، ودعم يد التحكم.
+- **خصوصية وأمان**: قاعدة بيانات محلية، أسرار في خزنة النظام، نسخ احتياطي مشفّر اختياري، وتحديثات موقّعة.
+- **بياناتك القديمة متوافقة**: يتم ترحيل بيانات `stremio-native` تلقائيًا إلى مجلد `RustyStremio` مع الحفاظ على مفاتيح الخزنة وقاعدة البيانات.
 
 ---
 
-## 🛠️ Building From Source
+## Why RustyStremio?
+
+| | Official desktop stack | RustyStremio |
+|---|---|---|
+| Runtime | Electron/WebView + Node.js server | One native Rust process |
+| Processes | ~10 | **1** |
+| Idle RAM (measured v1.0.0) | 814.4 MB | **358.6 MB** |
+| Idle CPU (measured v1.0.0) | — | **~0.19%** |
+| Threads | 190 | **72** |
+| Handles | 4,872 | **891** |
+
+> These figures are observational measurements from a settled Windows x64 idle session, not a controlled laboratory benchmark. See the performance section in [CHANGELOG.md](CHANGELOG.md) for context.
+
+---
+
+## Features
+
+### Playback
+
+- **Native `libmpv` playback** with hardware decoding for H.264, HEVC, AV1 and VP9.
+- **Primary and secondary subtitles**, forced subtitle handling, subtitle delay, size/position, and drag-and-drop or file-picker loading.
+- **Subtitle appearance studio** — font, text/outline/background colors, outline width, shadow, background opacity, size, vertical position, and ASS override; changes apply live and persist per profile.
+- **Live subtitle preview** — the RustySubs panel shows the current movie/episode and mirrors the actual on-screen subtitle line from mpv, including external, embedded and remote tracks, with subtitle delay already applied.
+- **RustySubs** — automatic Arabic subtitle provisioning:
+  - read-only local library for `.srt`, `.ass`, `.ssa`, `.vtt` files and ZIP packs;
+  - ranked local matching before any network request;
+  - verified SubDL search/download fallback with the API key stored only in the OS credential vault;
+  - voice-sync alignment using a short ffmpeg audio window around the current playback position;
+  - optional organized saving under `Shows/` or `Movies/` without overwriting existing files;
+  - content-addressed cache, resolution cache, single-flight provisioning, failure backoff, and per-profile library indexes.
+- **Playback tools** — A/B loop, episode-aware sleep timer, anime/recap/credits/preview skip with TheIntroDB, AniSkip, embedded chapters and silence fallback, HDR modes, screenshots, and timeline thumbnail previews.
+- **Audio modes** — stereo, spatial/Omniphony modes with binaural HRTF, room/reflection/reverb controls, and 7.1 virtual surround where supported.
+- **Anime4K and AMD FSR** shader presets exposed through the Rust UI and loaded into mpv.
+
+### Browsing and library
+
+- **Stremio Core** integration for catalogs, search, library, add-ons, calendar, and stream resolution.
+- **Discover, Movies, Shows, Anime and Kids** tabs with catalog filters and paging.
+- **Details pages** with poster/backdrop artwork, metadata, ratings, cast, episodes, stream filters, debrid availability and quick quality filters.
+- **Native Download Manager** — profile-scoped HTTP downloads with Range resume, `.part` recovery, atomic completion, pause/cancel, and bandwidth limits.
+- **Local media library** — incremental folder scanning, filename parsing, media fingerprinting, sidecar subtitle discovery, and direct playback. File-system changes are debounced and only scan what changed.
+- **Hover trailer previews** using a dedicated secondary mpv worker with generation cancellation.
+
+### Desktop experience
+
+- **Themes and Theme Studio** — 37 built-in/Selene color presets, wallpapers, semantic token editing, gradients, UI scale, border radius and glow controls.
+- **Profiles** — local profiles, avatars, full-bleed “Who’s Watching” chooser, and live profile switching.
+- **Localization** — English, Arabic (full RTL) and Portuguese.
+- **Command palette** — `Ctrl + K` fuzzy launcher for pages, library items, profile switching, actions, themes and search.
+- **Keyboard and gamepad** — remappable hotkeys with conflict detection, XInput/Windows.Gaming.Input controller support, and fullscreen handling across window/state changes.
+- **System integration** — Windows taskbar media controls, SMTC/MPRIS media session, themed system tray, Discord Rich Presence (optional), keep-awake during playback, `stremio://` and `magnet:` handling.
+
+---
+
+## Download
+
+All downloads live on the [RustyStremio releases page](https://github.com/m7kor/RustyStremio/releases). The current published version is **v1.2.1**:
+
+| Platform | Format | Asset |
+|---|---|---|
+| Windows | Installer | [RustyStremioSetup-v1.2.1-x64.exe](https://github.com/m7kor/RustyStremio/releases/download/v1.2.1/RustyStremioSetup-v1.2.1-x64.exe) |
+| Windows | Updater ZIP | [rusty-stremio-v1.2.1-x86_64-pc-windows-msvc.zip](https://github.com/m7kor/RustyStremio/releases/download/v1.2.1/rusty-stremio-v1.2.1-x86_64-pc-windows-msvc.zip) |
+| Windows | Portable ZIP | [rusty-stremio-v1.2.1-windows-x64-portable.zip](https://github.com/m7kor/RustyStremio/releases/download/v1.2.1/rusty-stremio-v1.2.1-windows-x64-portable.zip) |
+| Arch Linux | Pacman package | [rusty-stremio-1.2.1-1-x86_64.pkg.tar.zst](https://github.com/m7kor/RustyStremio/releases/download/v1.2.1/rusty-stremio-1.2.1-1-x86_64.pkg.tar.zst) |
+| Debian / Ubuntu | `.deb` | [rusty-stremio_1.2.1-1_amd64.deb](https://github.com/m7kor/RustyStremio/releases/download/v1.2.1/rusty-stremio_1.2.1-1_amd64.deb) |
+| Fedora / RHEL | `.rpm` | [rusty-stremio-1.2.1-1.x86_64.rpm](https://github.com/m7kor/RustyStremio/releases/download/v1.2.1/rusty-stremio-1.2.1-1.x86_64.rpm) |
+| Linux | Standalone binary | [rusty-stremio-v1.2.1-x86_64-unknown-linux-gnu](https://github.com/m7kor/RustyStremio/releases/download/v1.2.1/rusty-stremio-v1.2.1-x86_64-unknown-linux-gnu) |
+
+The Windows installer provides a native dark setup flow, optional cleanup of previous app data, desktop/Start Menu shortcuts, `stremio://` protocol registration, silent update installation, and a standard uninstaller. The portable ZIP keeps its data in a `data/` folder beside the executable.
+
+> **Development build notice:** `main` is a ground-up native rewrite. Some edge cases may differ from the official Stremio client. Please report reproducible bugs through [GitHub Issues](https://github.com/m7kor/RustyStremio/issues).
+
+### Hardware requirements
+
+- **Windows x64:** x86-64-v3 baseline (AVX2/BMI2) for published binaries, OpenGL 3.3+ for Skia UI rendering and shaders, and GPU decoding support for the desired codecs.
+- **Linux:** x86_64 with OpenGL 3.3+, `libmpv`, and the packaged/Flatpak runtime dependencies.
+
+---
+
+## RustySubs in Detail
+
+RustySubs is a native Rust subsystem (`app/src/rustysubs/`) with no external runtime:
+
+1. **Resolution cache** — media fingerprints (title, aliases, year, season/episode, release source/group, duration/FPS bucket) map to a content-addressed subtitle store. Local resolutions expire after 24 hours and remote resolutions after 7 days, with bounded entries and periodic content garbage collection.
+2. **Single-flight provisioning** — duplicate playback events for the same media cannot launch overlapping searches or downloads.
+3. **Failure backoff** — key rejection and rate limits are suppressed for 10 minutes, offline failures for 45 seconds, and no-match results for 3 minutes per profile/media. Failures clear on reconnect or successful resolution.
+4. **Per-profile local index** — subtitle folders are scanned incrementally (unchanged files and archives are reused), limited by depth/count/size, and isolated per profile so one profile cannot garbage-collect another profile’s extracted archive entries.
+5. **Safety limits** — subtitle/archive size caps, archive member limits, path traversal protection, no-overwrite saves, and bounded UTF-8/Windows-1256 decoding.
+6. **Live preview** — the preview uses mpv’s observed `sub-text` property for the exact line currently displayed, with a file-parsed fallback when no subtitle line is active. Changing appearance controls updates the preview immediately.
+7. **Voice sync** — extracts a bounded 16 kHz mono audio window with ffmpeg and correlates speech activity against subtitle cue positions; paused playback never starts analysis, and the 3-minute recheck is configurable.
+
+The SubDL API key is validated before storage and held only in the OS credential vault under `provider/<profile>/subdl`. It is never written to settings, logs, diagnostics or backup metadata.
+
+---
+
+## Data, Storage and Privacy
+
+RustyStremio stores data in `%LOCALAPPDATA%\RustyStremio` on Windows and the platform data directory on Linux/macOS:
+
+| Path | Purpose |
+|---|---|
+| `stremio.db` | Profiles, settings, library state, HTTP cache, downloads and local media index |
+| `logs/` | Rotating application logs |
+| `cache/image-cache-v1/` | Bounded poster/artwork disk cache |
+| `cache/streaming-server/` | Torrent/streaming cache managed by the embedded server |
+| `cache/rustysubs/` | Subtitle content store, resolution index and per-profile library caches |
+| `streaming-server/` | Stream-server settings and tools |
+| `downloads/` | Native Download Manager destinations |
+| `plugins/` | Optional Lua plugins |
+| `updates/` | Staged auto-update installers |
+| `backups/` | User-created backup archives |
+
+Key behavior:
+
+- **Automatic migration:** first launch moves `%LOCALAPPDATA%\stremio-native` to `%LOCALAPPDATA%\RustyStremio` atomically where possible, or uses a staged copy fallback, and rewrites absolute paths in migrated settings.
+- **Portable mode:** create a `portable.flag` file beside `RustyStremio.exe`; all data is kept in `data/` beside the executable and background self-update installation is disabled.
+- **Data directory override:** `RUSTYSTREMIO_DATA_DIR` (or legacy `STREMIO_DATA_DIR`) redirects all data for testing or advanced setups.
+- **Credential vault:** Stremio session tokens, SubDL keys, debrid keys, integration tokens and download source headers live in Windows Credential Manager / macOS Keychain / Linux Secret Service. The legacy `stremio-native` service name is retained for compatibility. On startup, legacy plaintext token rows are migrated to the vault.
+- **Permissions:** Unix data roots use owner-only permissions (`0700` directories, `0600` sensitive files); Windows applies a protected current-user/SYSTEM DACL, including portable and redirected roots.
+- **Backups:** backups exclude secrets by default. Including secrets requires a passphrase of at least 12 characters and encrypts the secrets block with XChaCha20-Poly1305 using an Argon2id-derived key. Restore validates checksums and rejects unmanaged download destinations.
+- **Diagnostics:** credential-bearing headers, query parameters and key/value tokens are redacted before diagnostics are archived.
+- **No telemetry:** catalog/image/update network requests go only to the endpoints required by configured add-ons, metadata providers, image hosts and GitHub release checks.
+
+See [SECURITY.md](SECURITY.md) for the full security model and private vulnerability reporting process.
+
+---
+
+## Building From Source
 
 ### Prerequisites
-- **Windows**: [Rust toolchain (`msvc`)](https://rustup.rs/), Visual Studio 2022 C++ Build Tools with the x64 MSVC v143 toolset, a Windows SDK, and LLVM/Clang for native dependencies. Release builds use the dynamic MSVC CRT (`/MD`) while vcpkg libraries remain static.
-- **Linux**: Rust, `pkg-config`, `libmpv-dev`, and standard X11/Wayland GUI packages (see the CI workflow for the full list).
 
-### Build & Run
+**Windows**
+- Rust toolchain (`msvc`) matching `rust-toolchain.toml`
+- Visual Studio 2022 C++ Build Tools with the x64 MSVC v143 toolset and Windows SDK
+- LLVM/Clang (libclang) for native bindings
+- vcpkg for static libtorrent dependencies (release builds use the dynamic MSVC CRT `/MD` while vcpkg libraries remain static)
 
-```bash
-git clone https://github.com/m7kor/stremio-native-enhanced.git
-cd stremio-native-enhanced
-cargo run --release --package stremio-native
-```
+**Linux**
+- Rust (`rust-toolchain.toml`), `pkg-config`, `libmpv-dev`, `libssl-dev`, `libfontconfig1-dev`, `libfreetype6-dev`, `libxkbcommon-dev`, Wayland/X11 headers, GTK 3 and appindicator development packages
+- `ffmpeg` on `PATH` (or in the streaming-server tools directory) for voice sync and diagnostics
 
-Before the first Windows build, install the manifest dependencies with the
-project triplet so the static native libraries use the same dynamic CRT as
-Rust and Skia:
+### Install vcpkg dependencies (Windows)
 
 ```powershell
 & "$env:VCPKG_ROOT\vcpkg.exe" install `
@@ -127,28 +210,157 @@ Rust and Skia:
   --overlay-ports="$PWD\vcpkg-overlays"
 ```
 
-`cargo build` then discovers that exact installation through the repository's
-Cargo configuration. Do not substitute `x64-windows-static`: that triplet uses
-the static `/MT` CRT and is incompatible with the `/MD` Skia build.
+Do not substitute `x64-windows-static`: that triplet uses `/MT` and is incompatible with Skia’s `/MD` build.
 
-Settings, logs, and image caches are stored in `./storage/` inside the project directory.
+### Build and run
 
-On Windows, `setup/create_setup.cmd` runs `scripts/stage_windows_msvc_runtime.ps1` for both fresh and `SKIP_BUILD=1` builds. The script copies the newest x64 `Microsoft.VC143.CRT` DLLs beside the packaged app, validates runtime imports with `dumpbin`, and writes a SHA-256 manifest. This app-local deployment supports the project's per-user, non-admin installer.
+```bash
+git clone https://github.com/m7kor/RustyStremio.git
+cd RustyStremio
 
-Timeline previews reuse the same packaged libmpv library as the main player. Building or running the application does not depend on the implementation-reference checkout under `docs/thumbfast`.
+# Optimized development build (no ThinLTO, faster iteration)
+cargo build --profile fast -p rusty-stremio --bin rusty-stremio
 
-### CI & Releases
+# Fully optimized release build
+cargo build --release -p rusty-stremio --bin rusty-stremio
+```
 
-Pushing a `v*` tag builds both Windows and Linux and publishes a GitHub release automatically. Windows release builds target the `x64-windows-v3-static-md-release` triplet (`x86-64-v3` / `/arch:AVX2`, static native libraries, dynamic CRT) for broad CPU compatibility. The release includes installers, portable archives, Linux packages, SHA-256 checksums, changelog notes, and a linked commit diff.
+The desktop binary target is `rusty-stremio`; the product name is **RustyStremio**.
+
+### Windows installer and portable ZIP
+
+```powershell
+setup\create_setup.cmd
+```
+
+The script builds the Rust + Slint installer in `installer/`, packages the portable archive, runs `scripts/stage_windows_msvc_runtime.ps1` to place the matching x64 `Microsoft.VC143.CRT` DLLs beside the app, validates runtime imports with `dumpbin`, and writes a SHA-256 manifest. Set `SKIP_BUILD=1` to repackage already-built release binaries.
+
+### Tests and checks
+
+```bash
+cargo test --offline -p rusty-stremio --bin rusty-stremio
+cargo test --offline -p playback-mpv --lib
+cargo clippy --offline -p rusty-stremio --all-targets -- -D warnings
+```
+
+The Rust workspace also includes tests for `core-env`, `credential-store`, `debrid`, `media-integrations`, `server-connector`, `stream-ranking`, and the embedded `vendor/stream-server`.
+
+- Wiring and package documentation: [`FFI_SAFETY.md`](FFI_SAFETY.md)
+- Dependency policy: [`deny.toml`](deny.toml)
+- CI: `.github/workflows/` (`clippy.yml`, `release.yml`, `security-audit.yml`, `mpv-runtime.yml`)
 
 ---
 
-## Attribution
+## Architecture at a Glance
 
-The timeline preview scheduler is based on the interaction and seek strategy of [ThumbFast](https://github.com/po5/thumbfast), licensed under the Mozilla Public License 2.0. The source notice, referenced Lua snapshot hash, and license are recorded in [`licenses/thumbfast`](licenses/thumbfast/NOTICE.md).
+```
+app/                    Slint UI + desktop application logic
+  src/main.rs           Startup, services, event loop wiring
+  src/mpv_*             libmpv session, playback sync, subtitles and UI projection
+  src/rustysubs/        Native RustySubs subsystem (cache, pipeline, library, SubDL, sync, preview)
+  src/models/           Core model projections for board/details/library/settings
+  src/downloads.rs      Native HTTP download manager
+  src/local_library.rs  Local media scanner and watcher
+  ui/                   Slint pages, components, theme and localization
+playback-mpv/           Safe-ish FFI wrapper and actor around libmpv
+core-env/               Desktop environment, storage and HTTP cache adapter for stremio-core
+credential-store/       OS credential vault abstraction
+debrid/                 Debrid provider clients
+stream-ranking/         Deterministic offline stream ranking
+server-connector/       Client for the embedded/standalone streaming server
+vendor/stream-server/   Hardened in-process streaming server (Axum + libtorrent)
+installer/              Native Rust + Slint Windows installer
+flatpak/                Flatpak packaging metadata
+scripts/                Release, SBOM, notes and packaging helpers
+```
+
+### Resource and reliability engineering
+
+- Playback state updates are coalesced in the mpv actor (~10 Hz for timing properties) and the UI projection is scheduled on the Slint event loop with generation cancellation.
+- Media metadata projection is throttled independently from high-frequency playback timing updates.
+- Image downloads use SSRF-protected DNS resolution, content-type checks, response-size caps, retry backoff and bounded memory/disk caches with LRU/TTL maintenance.
+- Catalog HTTP caching uses a bounded SQLite cache with single-flight misses, ETag/Last-Modified revalidation and stale entry cleanup.
+- RustySubs scans skip unchanged local files/archives, cancelled downloads stop between candidate requests, and expired caches are pruned periodically rather than only once per process.
+- The gamepad loop sleeps on a notification while disabled; the updater throttles automatic checks to once per day; the updater and all helper process launches use hidden windows on Windows.
+- Pause-aware background tasks avoid running subtitle sync/voice analysis while playback is paused.
 
 ---
 
-## ⚠️ Disclaimer
+## CI, Releases and Signing
 
-Stremio Native is an independent, community-developed project. It is not affiliated with, authorized, maintained, sponsored, or endorsed by SmartCode Ltd (the creators of the official Stremio application).
+- `v*` tags trigger Windows and Linux release builds, producing the installer, updater ZIP, portable ZIP, Linux packages, SHA-256 checksums, release notes and an SBOM.
+- Windows automatic updates verify the release’s `SHA256SUMS.txt` against its Ed25519 signature (`SHA256SUMS.txt.sig`) when `STREMIO_UPDATE_PUBLIC_KEY` is configured at build time; release builds refuse unsigned update manifests.
+- Vulnerability scanning runs through `cargo-audit` and `cargo-deny`.
+- The repository was renamed to **RustyStremio**; existing GitHub links and release assets continue through GitHub’s repository redirects and this README points at the canonical repository: <https://github.com/m7kor/RustyStremio>.
+
+---
+
+## Source Projects and Upstream Credits
+
+RustyStremio is built from scratch in Rust and Slint, but its architecture and feature set are informed by the following projects and services. We are grateful to their authors and maintainers.
+
+### Foundations and project lineage
+
+| Project | What we use or learned from it |
+|---|---|
+| [Stremio Core](https://github.com/Stremio/stremio-core) and the pinned [perpetus fork](https://github.com/perpetus/stremio-core) | Core models, runtime, Addon/Stream/Library state, deep links and playback state machine; pinned at revision `4562b37` |
+| [Stremio Web](https://github.com/Stremio/stremio-web) | Interaction model, UI structure, subtitle/player behavior and protocol compatibility reference |
+| [Stremio Native](https://github.com/perpetus/stremio-native) (`stremio-native/stremio-native`) | Original native client foundation and lineage before the RustyStremio rebirth; legacy data and credential compatibility are preserved |
+| [stream-server](https://github.com/perpetus/stream-server) / [m7kor stream-server fork](https://github.com/m7kor/stream-server) | Open-source replacement for Stremio’s `server.js`; embedded and hardened locally under `vendor/stream-server/` |
+| MySubs Desktop | Workflow inspiration for RustySubs: Arabic SubDL search, local library ranking, subtitle quality assessment, ZIP handling and organized saving — reimplemented natively in Rust |
+| Hydra launcher-style installer | Visual and UX inspiration for the native Rust + Slint Windows installer (`installer/`) |
+
+### Media, playback and visual technology
+
+| Project | What we use or learned from it |
+|---|---|
+| [mpv / libmpv](https://github.com/mpv-player/mpv) | Playback, subtitle rendering, audio/video decoding, shaders, screenshots and timeline preview workers |
+| [FFmpeg](https://ffmpeg.org) | Subtitle extraction, audio sampling for voice sync, probing, transcoding and helper pipelines |
+| [Omniphony / liborender](https://github.com/mgth/Omniphony) | Spatial-audio decoder, binaural renderer, HRTF/SOFA support and OSC head-tracking controls (via the pinned mpv patch and runtime detection) |
+| [Anime4K](https://github.com/bloc97/Anime4K) | Anime upscaling/restoration shader presets |
+| [AMD FidelityFX Super Resolution (FSR)](https://github.com/GPUOpen-Effects/FidelityFX-FSR) | Spatial upscaling shader preset |
+| [ThumbFast](https://github.com/po5/thumbfast) (MPL-2.0) | Persistent-worker, coalesced fast-seek and delayed exact-seek design for timeline previews; see [`licenses/thumbfast/NOTICE.md`](licenses/thumbfast/NOTICE.md) |
+| [libtorrent](https://github.com/arvidn/libtorrent) and [librqbit](https://github.com/ikatson/rqbit) | BitTorrent session/streaming engines used by the embedded stream server |
+| [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake) | Pinned Windows libmpv runtime build workflow and patch pipeline |
+
+### Interface, themes and assets
+
+| Project | What we use or learned from it |
+|---|---|
+| [Slint](https://github.com/slint-ui/slint) | Native UI language, renderer integration and `winit` backend; local performance patches live in `vendor/i-slint-core` and `vendor/i-slint-renderer-skia` |
+| [Skia](https://skia.org) | GPU-accelerated rendering backend through Slint |
+| [Selene](https://github.com/mattxslv/Selene) (MIT) | Theme palettes, wallpapers and curated profile avatars; see [`licenses/selene/NOTICE.md`](licenses/selene/NOTICE.md) and [`licenses/selene/THIRD-PARTY-NOTICES.md`](licenses/selene/THIRD-PARTY-NOTICES.md) |
+| [Playnite](https://github.com/JosefNemec/Playnite) (MIT) | Fullscreen theme template lineage referenced by Selene’s palette/theme catalog |
+| [Omarchy](https://github.com/basecamp/omarchy) (MIT) | Theme/wallpaper collection and palette inspiration used through Selene; individual palettes include Catppuccin, Everforest, Flexoki, Gruvbox, Kanagawa, Nord, Rose Pine and Tokyo Night |
+| [Simple Icons](https://simpleicons.org) (CC0) | Store/brand icon shapes referenced by the upstream theme notices |
+
+### Data sources and protocols
+
+These are external services or data formats integrated for interoperability, not bundled source code:
+
+- **SubDL** (`subdl.com`) — Arabic subtitle search/download API; API keys stay in the OS credential vault.
+- **TheIntroDB** and **AniSkip** — intro/recap/credits/preview skip segment data.
+- **Stremio Addons directory** (`stremio-addons.net`) — community addon catalog and discovery endpoints.
+- **Metadata and ratings providers** — TMDB, OMDb, Fanart.tv, RPDB, Kitsu, AniZip, Trakt, MDBList, Rotten Tomatoes, Metacritic, Letterboxd, AniList and Kitsu ratings, plus Stremio’s canonical metadata as the primary source.
+- **Debrid providers** — Real-Debrid, AllDebrid, Premiumize, Debrid-Link and TorBox.
+- **Stremio protocol** — `stremio://`, `magnet:` and addon transport conventions.
+
+### Rust and native libraries
+
+RustyStremio also relies on high-quality open-source crates and native libraries including Tokio, Turso, Axum, reqwest, Moka, serde, zip, mlua, ring, argon2, chacha20poly1305, blake3, keyring, windows-rs/windows-sys, notify, walkdir, arboard, encoding_rs, regex, image, souvlaki, keepawake and discord-rich-presence. Their licenses and notices remain with their respective authors; release SBOMs are generated from the locked dependency graph.
+
+Licenses for bundled upstream material are kept in [`licenses/`](licenses/), [`FFI_SAFETY.md`](FFI_SAFETY.md) documents native invariants, and security expectations are documented in [`SECURITY.md`](SECURITY.md).
+
+---
+
+## License and Disclaimer
+
+RustyStremio is licensed under **GPL-3.0-only** (see [LICENSE](LICENSE)).
+
+RustyStremio is an independent, community-developed project. It is not affiliated with, authorized, maintained, sponsored, or endorsed by SmartCode Ltd (the creators of the official Stremio application). Third-party names, services and trademarks belong to their respective owners. Users are responsible for using add-ons, sources and media in compliance with their local laws and the terms of the services they use.
+
+---
+
+## Disclaimer
+
+RustyStremio is an independent, community-developed project. It is not affiliated with, authorized, maintained, sponsored, or endorsed by SmartCode Ltd (the creators of the official Stremio application). Users are responsible for using add-ons, sources and media in compliance with their local laws and the terms of the services they use.

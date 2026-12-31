@@ -484,7 +484,7 @@ export component PlayerPage inherits Rectangle {
     in-out property <float> subtitle-offset-percent: 5.0;
     // Subtitle customization & auto-sync
     in-out property <int> subtitle-font-idx: 0;
-    in property <[string]> subtitle-font-labels: ["Default", "Arial", "Segoe UI", "Tahoma", "Noto Sans Arabic", "Roboto"];
+    in property <[string]> subtitle-font-labels: ["Default", "Arial", "Segoe UI", "Tahoma", "Noto Sans Arabic", "Noto Sans", "Roboto", "Cairo", "Tajawal", "Amiri", "Dubai", "Times New Roman", "Verdana"];
     in-out property <int> subtitle-text-color-idx: 0;
     in-out property <int> subtitle-border-color-idx: 0;
     in-out property <float> subtitle-border-size: 2.0;
@@ -495,7 +495,9 @@ export component PlayerPage inherits Rectangle {
     in-out property <bool> show-subtitle-style-panel: false;
     in-out property <bool> subtitle-auto-sync: false;
     in-out property <bool> subtitle-sync-recheck: true;
+    in-out property <bool> subtitle-voice-sync: true;
     in property <string> subtitle-sync-status: "Auto-sync off";
+    in property <string> rustysubs-status: "";
     in-out property <float> audio-delay-seconds: 0.0;
     
     // Episode playlist
@@ -596,7 +598,9 @@ export component PlayerPage inherits Rectangle {
     callback reset-subtitle-style();
     callback toggle-subtitle-auto-sync(bool);
     callback toggle-subtitle-sync-recheck(bool);
+    callback toggle-subtitle-voice-sync(bool);
     callback run-subtitle-sync-now();
+    callback open-rustysubs();
     callback change-audio-delay(float);
     callback change-speed(float);
     callback change-video-scale(int);
@@ -1061,7 +1065,7 @@ export component PlayerPage inherits Rectangle {
             Image {
                 width: 100%;
                 height: 100%;
-                source: @image-url("../assets/images/stremio_symbol.png");
+                source: @image-url("../assets/images/rustystremio_symbol.png");
                 image-fit: contain;
                 opacity: 0.2;
             }
@@ -1075,7 +1079,7 @@ export component PlayerPage inherits Rectangle {
                 Image {
                     width: buffer-mark.width;
                     height: buffer-mark.height;
-                    source: @image-url("../assets/images/stremio_symbol.png");
+                    source: @image-url("../assets/images/rustystremio_symbol.png");
                     image-fit: contain;
                 }
             }
@@ -2616,6 +2620,32 @@ export component PlayerPage inherits Rectangle {
                             }
                         }
 
+                        SubtitleToggleRow {
+                            label: @tr("Voice sync");
+                            description: @tr("Audio analysis fallback");
+                            checked: root.subtitle-voice-sync;
+                            toggled(val) => {
+                                root.subtitle-voice-sync = val;
+                                root.toggle-subtitle-voice-sync(val);
+                            }
+                        }
+
+                        ButtonSurface {
+                            height: 30px;
+                            border-radius: 15px;
+                            background: self.has-hover ? Theme.overlay-pressed : Theme.overlay;
+                            clicked => { root.open-rustysubs(); }
+
+                            Text {
+                                text: @tr("RustySubs manager");
+                                color: Theme.text-secondary;
+                                font-size: 11px;
+                                font-weight: 650;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
                         ButtonSurface {
                             height: 30px;
                             border-radius: 15px;
@@ -2637,6 +2667,14 @@ export component PlayerPage inherits Rectangle {
                         Text {
                             text: root.subtitle-sync-status;
                             color: Theme.text-muted;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if (root.rustysubs-status != "") : Text {
+                            text: root.rustysubs-status;
+                            color: Theme.primary-accent;
                             font-size: 10px;
                             horizontal-alignment: center;
                             overflow: elide;

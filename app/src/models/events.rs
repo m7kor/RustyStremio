@@ -39,7 +39,7 @@ pub fn setup(ui: &MainWindow, runtime: &Arc<Runtime<DesktopEnv, AppModel>>) {
             } else if !url.is_empty()
                 && let Err(error) = crate::callbacks::open_safe_http_url(url.as_str())
             {
-                tracing::warn!(%error, %url, "failed to open event URL");
+                tracing::warn!(%error, "failed to open event URL");
             }
         }
     });

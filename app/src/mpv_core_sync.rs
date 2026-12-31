@@ -219,7 +219,13 @@ pub(super) fn dispatch_state_to_core(
                     .last_discord_projection_at
                     .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(5))
                     || current.last_discord_paused != Some(state.paused)),
-            state.loaded,
+            // The title/poster projection clones strings and walks the library;
+            // metadata changes rarely, so refresh it at most once per second
+            // instead of on every playback state tick.
+            state.loaded
+                && current
+                    .last_media_meta_projection_at
+                    .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(1)),
             !current.video_hash_resolved,
         )
     };
@@ -234,6 +240,9 @@ pub(super) fn dispatch_state_to_core(
             needs_video_hash,
         )
     });
+    if needs_media_meta {
+        lock_session(session).last_media_meta_projection_at = Some(now);
+    }
 
     if let Some(request) = core_projection
         .as_ref()

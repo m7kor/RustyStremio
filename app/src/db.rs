@@ -93,6 +93,7 @@ pub async fn init_db(database_path: &Path) -> anyhow::Result<()> {
     .await?;
 
     run_migrations(&mut conn).await?;
+    normalize_profiles(&mut conn).await?;
     mark_profile_migration_initialized(database_path)?;
     drop(conn);
 
@@ -166,6 +167,127 @@ fn create_pre_migration_backup(database_path: &Path) -> anyhow::Result<Option<Pa
     fs::write(&marker, backup_path.to_string_lossy().as_bytes())?;
     tracing::info!(path = %backup_path.display(), "created pre-migration database backup");
     Ok(Some(backup_path))
+}
+
+const AUTH_VAULT_SENTINEL: &str = "__STREMIO_NATIVE_OS_VAULT__";
+
+fn redact_profile_auth_json(raw: &str) -> Option<String> {
+    let mut profile: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let key = profile.get_mut("auth")?.as_object_mut()?.get_mut("key")?;
+    if key.is_null() || key.as_str() == Some(AUTH_VAULT_SENTINEL) {
+        return None;
+    }
+    *key = serde_json::Value::String(AUTH_VAULT_SENTINEL.to_owned());
+    serde_json::to_string(&profile).ok()
+}
+
+/// Pre-migration snapshots are raw SQLite copies, so legacy plaintext Stremio
+/// tokens could otherwise survive on disk after the live database has been
+/// migrated to the OS vault. Rewrite every known snapshot in place to hold
+/// only the vault sentinel and clear legacy PIN hashes. Safe to run repeatedly.
+pub async fn sanitize_pre_migration_backups() -> anyhow::Result<usize> {
+    let root = crate::paths::get().root().join("database-backups");
+    if !root.is_dir() {
+        return Ok(0);
+    }
+    let mut sanitized = 0;
+    for directory in fs::read_dir(&root)?.flatten() {
+        let directory = directory.path();
+        if !directory.is_dir() {
+            continue;
+        }
+        for entry in fs::read_dir(&directory)?.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("db") {
+                continue;
+            }
+            match sanitize_backup_database(&path).await {
+                Ok(true) => sanitized += 1,
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    %error,
+                    path = %path.display(),
+                    "could not sanitize pre-migration database backup"
+                ),
+            }
+        }
+    }
+    Ok(sanitized)
+}
+
+async fn sanitize_backup_database(path: &Path) -> anyhow::Result<bool> {
+    let db = Builder::new_local(path.to_string_lossy().as_ref())
+        .build()
+        .await?;
+    let conn = db.connect()?;
+    let _ = conn.execute_batch("PRAGMA busy_timeout = 5000;").await;
+    let mut changed = false;
+
+    let mut updates = Vec::new();
+    if let Ok(mut rows) = conn
+        .query(
+            "SELECT profile_id, value FROM profile_core_storage WHERE key = 'profile'",
+            (),
+        )
+        .await
+    {
+        while let Some(row) = rows.next().await? {
+            let profile_id: String = row.get(0)?;
+            let raw: String = row.get(1)?;
+            if let Some(redacted) = redact_profile_auth_json(&raw) {
+                updates.push((profile_id, redacted));
+            }
+        }
+    }
+    for (profile_id, redacted) in updates {
+        conn.execute(
+            "UPDATE profile_core_storage SET value = ? WHERE profile_id = ? AND key = 'profile'",
+            (redacted, profile_id),
+        )
+        .await?;
+        changed = true;
+    }
+
+    let mut legacy_update = None;
+    if let Ok(mut rows) = conn
+        .query("SELECT value FROM core_storage WHERE key = 'profile'", ())
+        .await
+        && let Some(row) = rows.next().await?
+    {
+        let raw: String = row.get(0)?;
+        legacy_update = redact_profile_auth_json(&raw);
+    }
+    if let Some(redacted) = legacy_update {
+        conn.execute(
+            "UPDATE core_storage SET value = ? WHERE key = 'profile'",
+            [redacted],
+        )
+        .await?;
+        changed = true;
+    }
+
+    if let Ok(cleared) = conn
+        .execute(
+            "UPDATE local_profiles SET pin_hash = NULL WHERE pin_hash IS NOT NULL",
+            (),
+        )
+        .await
+        && cleared > 0
+    {
+        changed = true;
+    }
+    if let Ok(mut rows) = conn.query("PRAGMA wal_checkpoint(TRUNCATE);", ()).await {
+        while rows.next().await.ok().flatten().is_some() {}
+    }
+    drop(conn);
+    drop(db);
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{suffix}", path.display()));
+        if sidecar.is_file() {
+            let _ = fs::remove_file(sidecar);
+        }
+    }
+    Ok(changed)
 }
 
 async fn run_migrations(conn: &mut Connection) -> anyhow::Result<()> {
@@ -309,6 +431,19 @@ async fn migrate_downloads_and_local_media(
     Ok(())
 }
 
+async fn normalize_profiles(conn: &mut Connection) -> anyhow::Result<()> {
+    // Runs on every startup so upgraded databases pick up the UI cleanup
+    // without waiting for a schema version bump.
+    conn.execute_batch(
+        "UPDATE local_profiles SET avatar = '00016-00008'
+             WHERE avatar IS NULL OR TRIM(avatar) = '';
+         UPDATE local_profiles SET pin_hash = NULL WHERE pin_hash IS NOT NULL;
+         UPDATE local_profiles SET role = 'standard' WHERE role = 'kids';",
+    )
+    .await?;
+    Ok(())
+}
+
 async fn migrate_profiles(transaction: &turso::transaction::Transaction<'_>) -> anyhow::Result<()> {
     transaction
         .execute_batch(
@@ -348,6 +483,27 @@ async fn migrate_profiles(transaction: &turso::transaction::Transaction<'_>) -> 
         )
         .await?;
 
+    // Give legacy profiles (and fresh installs) the friendly default avatar.
+    transaction
+        .execute(
+            "UPDATE local_profiles SET avatar = '00016-00008' WHERE avatar IS NULL OR TRIM(avatar) = ''",
+            (),
+        )
+        .await?;
+    // PINs and parental roles were removed; normalise existing rows.
+    transaction
+        .execute(
+            "UPDATE local_profiles SET pin_hash = NULL WHERE pin_hash IS NOT NULL",
+            (),
+        )
+        .await?;
+    transaction
+        .execute(
+            "UPDATE local_profiles SET role = 'standard' WHERE role = 'kids'",
+            (),
+        )
+        .await?;
+
     let mut rows = transaction
         .query(
             "SELECT id FROM local_profiles ORDER BY created_at LIMIT 1",
@@ -368,8 +524,8 @@ async fn migrate_profiles(transaction: &turso::transaction::Transaction<'_>) -> 
     let now = chrono::Utc::now().timestamp();
     transaction
         .execute(
-            "INSERT INTO local_profiles(id, name, role, created_at, updated_at)
-             VALUES (?, 'Owner', 'owner', ?, ?)",
+            "INSERT INTO local_profiles(id, name, avatar, role, created_at, updated_at)
+             VALUES (?, 'Owner', '00016-00008', 'owner', ?, ?)",
             (profile_id.clone(), now, now),
         )
         .await?;
@@ -586,12 +742,33 @@ pub async fn get_logs(limit: usize) -> anyhow::Result<Vec<String>> {
     Ok(entries)
 }
 
+pub fn is_initialized() -> bool {
+    DB.get().is_some_and(|slot| {
+        slot.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+    })
+}
+
 /// Stops new app database work, performs a bounded WAL checkpoint, and releases
 /// the database handles retained by the app and core storage environment.
 #[cfg_attr(feature = "profiling", hotpath::measure)]
 pub async fn close_and_checkpoint_db() {
+    // Stop core storage first and drain its bounded connections so no
+    // detached catalog/cache write can race the final WAL checkpoint.
+    tracing::info!("shutdown: draining core storage connections");
+    core_env::shutdown_database().await;
+    tracing::info!("shutdown: core storage connections drained");
     let connection = if let Some(pool) = DB_POOL.get() {
-        pool.close().await
+        match tokio::time::timeout(std::time::Duration::from_secs(5), pool.close()).await {
+            Ok(connection) => connection,
+            Err(_) => {
+                tracing::warn!(
+                    "database pool did not close within 5s during shutdown; continuing cleanup"
+                );
+                None
+            }
+        }
     } else {
         None
     };
@@ -623,10 +800,12 @@ pub async fn close_and_checkpoint_db() {
         drop(conn);
     }
 
-    core_env::shutdown_database().await;
     if let Some(database) = DB.get().and_then(|slot| lock_slot(slot).take()) {
+        tracing::info!("shutdown: dropping app database handle");
         drop(database);
+        tracing::info!("shutdown: app database dropped");
     }
+    tracing::info!("shutdown: database cleanup complete");
 }
 
 async fn checkpoint_wal(conn: &Connection) -> anyhow::Result<(i64, i64, i64)> {
@@ -658,6 +837,64 @@ mod tests {
         let (busy, _, _) = checkpoint_wal(&conn).await.expect("checkpoint WAL");
 
         assert_eq!(busy, 0);
+    }
+
+    #[tokio::test]
+    async fn startup_normalization_clears_pins_roles_and_missing_avatars() {
+        let mut conn = memory_connection().await;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS core_storage (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )
+        .await
+        .expect("create base tables");
+        run_migrations(&mut conn).await.expect("run migrations");
+        conn.execute_batch(
+            "INSERT INTO local_profiles(id, name, avatar, role, pin_hash, created_at, updated_at)
+             VALUES ('owner', 'Owner', NULL, 'owner', 'legacy-pin', 1, 1);
+             INSERT INTO local_profiles(id, name, avatar, role, pin_hash, created_at, updated_at)
+             VALUES ('kid', 'Kid', '', 'kids', 'kid-pin', 1, 1);
+             INSERT INTO local_profiles(id, name, avatar, role, pin_hash, created_at, updated_at)
+             VALUES ('kept', 'Kept', '10000-00000', 'standard', 'pin', 1, 1);",
+        )
+        .await
+        .expect("seed legacy profiles");
+
+        normalize_profiles(&mut conn)
+            .await
+            .expect("normalize profiles");
+        // Running the cleanup twice must be a safe no-op (idempotent startup).
+        normalize_profiles(&mut conn)
+            .await
+            .expect("normalize profiles again");
+
+        let mut rows = conn
+            .query(
+                "SELECT id, avatar, role, pin_hash FROM local_profiles
+                 WHERE id IN ('owner', 'kid', 'kept') ORDER BY id",
+                (),
+            )
+            .await
+            .expect("query profiles");
+        let mut observed = Vec::new();
+        while let Some(row) = rows.next().await.expect("profile row") {
+            observed.push((
+                row.get::<String>(0).expect("id"),
+                row.get::<String>(1).expect("avatar"),
+                row.get::<String>(2).expect("role"),
+                row.get::<Option<String>>(3).expect("pin"),
+            ));
+        }
+        assert_eq!(observed.len(), 3, "normalization must not drop profiles");
+        for (id, avatar, role, pin) in observed {
+            assert!(pin.is_none(), "PIN hash must be cleared for {id}");
+            assert_ne!(role, "kids", "Kids profiles must become standard");
+            if id != "kept" {
+                assert_eq!(avatar, "00016-00008");
+            } else {
+                assert_eq!(avatar, "10000-00000", "valid custom avatars must be kept");
+            }
+        }
     }
 
     #[tokio::test]

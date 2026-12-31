@@ -1,5 +1,16 @@
 use super::*;
 
+fn apply_style_and_project(
+    controller: &PlaybackController,
+    weak: &slint::Weak<MainWindow>,
+    style: &crate::subtitle_sync::SubtitleStyle,
+) {
+    apply_subtitle_style_to_mpv(controller, style);
+    if let Some(ui) = weak.upgrade() {
+        project_subtitle_style_to_ui(&ui, style);
+    }
+}
+
 impl NativePlaybackBridge {
     pub(super) fn install_callbacks(
         &self,
@@ -170,36 +181,49 @@ impl NativePlaybackBridge {
         ui.on_player_change_subtitle_size({
             let controller = self.controller.clone();
             let core = core.clone();
+            let weak = ui.as_weak();
             move |percent| {
-                let percent = percent.clamp(50.0, 250.0);
+                let percent = percent.clamp(50.0, 200.0);
                 log_command(controller.send(PlaybackCommand::SetSubtitleScale(
                     f64::from(percent) / 100.0,
                 )));
                 update_stream_state(&core, |stream_state| {
                     stream_state.subtitle_size = Some(percent);
                 });
+                crate::models::settings::update_profile_settings(&core, |settings| {
+                    settings.subtitles_size = percent.round().clamp(50.0, 200.0) as u8;
+                });
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_player_subtitle_size_percent(percent);
+                }
             }
         });
 
         ui.on_player_change_subtitle_offset({
             let controller = self.controller.clone();
             let core = core.clone();
+            let weak = ui.as_weak();
             move |percent| {
                 let percent = percent.clamp(0.0, 100.0);
-                log_command(
-                    controller.send(PlaybackCommand::SetSubtitlePosition(f64::from(
-                        100.0 - percent,
-                    ))),
-                );
+                log_command(controller.send(PlaybackCommand::SetSubtitlePosition(
+                    mpv_sub_pos_from_offset(f64::from(percent)),
+                )));
                 update_stream_state(&core, |stream_state| {
                     stream_state.subtitle_offset = Some(percent);
                 });
+                crate::models::settings::update_profile_settings(&core, |settings| {
+                    settings.subtitles_offset = percent.round().clamp(0.0, 100.0) as u8;
+                });
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_player_subtitle_offset_percent(percent);
+                }
             }
         });
 
         ui.on_player_change_subtitle_font({
             let controller = self.controller.clone();
             let session = self.session.clone();
+            let weak = ui.as_weak();
             move |idx| {
                 let font = crate::subtitle_sync::SUBTITLE_FONT_OPTIONS
                     .get(idx.max(0) as usize)
@@ -212,14 +236,15 @@ impl NativePlaybackBridge {
                     guard.subtitle_style.override_ass = true;
                     guard.subtitle_style.sanitized()
                 };
-                apply_subtitle_style_to_mpv(&controller, &style);
-                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+                apply_style_and_project(&controller, &weak, &style);
+                crate::subtitle_sync::schedule_style_save(style);
             }
         });
 
         ui.on_player_change_subtitle_text_color({
             let controller = self.controller.clone();
             let session = self.session.clone();
+            let weak = ui.as_weak();
             move |idx| {
                 let color = crate::subtitle_sync::SUBTITLE_TEXT_COLORS
                     .get(idx.max(0) as usize)
@@ -232,14 +257,15 @@ impl NativePlaybackBridge {
                     guard.subtitle_style.override_ass = true;
                     guard.subtitle_style.sanitized()
                 };
-                apply_subtitle_style_to_mpv(&controller, &style);
-                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+                apply_style_and_project(&controller, &weak, &style);
+                crate::subtitle_sync::schedule_style_save(style);
             }
         });
 
         ui.on_player_change_subtitle_border_color({
             let controller = self.controller.clone();
             let session = self.session.clone();
+            let weak = ui.as_weak();
             move |idx| {
                 let color = crate::subtitle_sync::SUBTITLE_BORDER_COLORS
                     .get(idx.max(0) as usize)
@@ -252,14 +278,15 @@ impl NativePlaybackBridge {
                     guard.subtitle_style.override_ass = true;
                     guard.subtitle_style.sanitized()
                 };
-                apply_subtitle_style_to_mpv(&controller, &style);
-                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+                apply_style_and_project(&controller, &weak, &style);
+                crate::subtitle_sync::schedule_style_save(style);
             }
         });
 
         ui.on_player_change_subtitle_border_size({
             let controller = self.controller.clone();
             let session = self.session.clone();
+            let weak = ui.as_weak();
             move |size| {
                 let style = {
                     let mut guard = lock_session(&session);
@@ -267,14 +294,15 @@ impl NativePlaybackBridge {
                     guard.subtitle_style.override_ass = true;
                     guard.subtitle_style.sanitized()
                 };
-                apply_subtitle_style_to_mpv(&controller, &style);
-                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+                apply_style_and_project(&controller, &weak, &style);
+                crate::subtitle_sync::schedule_style_save(style);
             }
         });
 
         ui.on_player_change_subtitle_shadow_offset({
             let controller = self.controller.clone();
             let session = self.session.clone();
+            let weak = ui.as_weak();
             move |offset| {
                 let style = {
                     let mut guard = lock_session(&session);
@@ -282,14 +310,15 @@ impl NativePlaybackBridge {
                     guard.subtitle_style.override_ass = true;
                     guard.subtitle_style.sanitized()
                 };
-                apply_subtitle_style_to_mpv(&controller, &style);
-                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+                apply_style_and_project(&controller, &weak, &style);
+                crate::subtitle_sync::schedule_style_save(style);
             }
         });
 
         ui.on_player_change_subtitle_back_color({
             let controller = self.controller.clone();
             let session = self.session.clone();
+            let weak = ui.as_weak();
             move |idx| {
                 let color = crate::subtitle_sync::SUBTITLE_BACK_COLORS
                     .get(idx.max(0) as usize)
@@ -302,14 +331,15 @@ impl NativePlaybackBridge {
                     guard.subtitle_style.override_ass = true;
                     guard.subtitle_style.sanitized()
                 };
-                apply_subtitle_style_to_mpv(&controller, &style);
-                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+                apply_style_and_project(&controller, &weak, &style);
+                crate::subtitle_sync::schedule_style_save(style);
             }
         });
 
         ui.on_player_change_subtitle_back_opacity({
             let controller = self.controller.clone();
             let session = self.session.clone();
+            let weak = ui.as_weak();
             move |opacity| {
                 let style = {
                     let mut guard = lock_session(&session);
@@ -317,22 +347,23 @@ impl NativePlaybackBridge {
                     guard.subtitle_style.override_ass = true;
                     guard.subtitle_style.sanitized()
                 };
-                apply_subtitle_style_to_mpv(&controller, &style);
-                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+                apply_style_and_project(&controller, &weak, &style);
+                crate::subtitle_sync::schedule_style_save(style);
             }
         });
 
         ui.on_player_toggle_subtitle_override_ass({
             let controller = self.controller.clone();
             let session = self.session.clone();
+            let weak = ui.as_weak();
             move |enabled| {
                 let style = {
                     let mut guard = lock_session(&session);
                     guard.subtitle_style.override_ass = enabled;
                     guard.subtitle_style.sanitized()
                 };
-                apply_subtitle_style_to_mpv(&controller, &style);
-                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+                apply_style_and_project(&controller, &weak, &style);
+                crate::subtitle_sync::schedule_style_save(style);
             }
         });
 
@@ -348,12 +379,13 @@ impl NativePlaybackBridge {
                 if let Some(ui) = weak.upgrade() {
                     ui.set_player_subtitle_show_style_panel(enabled);
                 }
-                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+                crate::subtitle_sync::schedule_style_save(style);
             }
         });
 
         ui.on_player_reset_subtitle_style({
             let controller = self.controller.clone();
+            let core = core.clone();
             let session = self.session.clone();
             let weak = ui.as_weak();
             move || {
@@ -368,10 +400,25 @@ impl NativePlaybackBridge {
                     reset
                 };
                 apply_subtitle_style_to_mpv(&controller, &style);
+                log_command(controller.send(PlaybackCommand::SetSubtitleScale(1.0)));
+                log_command(controller.send(PlaybackCommand::SetSubtitlePosition(
+                    mpv_sub_pos_from_offset(5.0),
+                )));
+                update_stream_state(&core, |stream_state| {
+                    stream_state.subtitle_size = Some(100.0);
+                    stream_state.subtitle_offset = Some(5.0);
+                });
+                crate::models::settings::update_profile_settings(&core, |settings| {
+                    settings.subtitles_size = 100;
+                    settings.subtitles_offset = 5;
+                });
                 if let Some(ui) = weak.upgrade() {
                     project_subtitle_style_to_ui(&ui, &style);
+                    ui.set_player_subtitle_size_percent(100.0);
+                    ui.set_player_subtitle_offset_percent(5.0);
                 }
-                tokio::spawn(crate::subtitle_sync::save_style_for_active_profile(style));
+                crate::toast::success_weak(weak.clone(), "Subtitle style restored");
+                crate::subtitle_sync::schedule_style_save(style);
             }
         });
 
@@ -407,6 +454,32 @@ impl NativePlaybackBridge {
                     );
                 } else if let Some(ui) = weak.upgrade() {
                     ui.set_player_subtitle_sync_status("Auto-sync off".into());
+                }
+            }
+        });
+
+        ui.on_player_toggle_subtitle_voice_sync({
+            let controller = self.controller.clone();
+            let session = self.session.clone();
+            let state = self.state.clone();
+            let core = core.clone();
+            let weak = ui.as_weak();
+            move |enabled| {
+                let (settings, auto_active) = {
+                    let mut guard = lock_session(&session);
+                    guard.subtitle_sync.voice_sync = enabled;
+                    (guard.subtitle_sync.clone(), guard.subtitle_sync.auto_sync)
+                };
+                tokio::spawn(crate::subtitle_sync::save_sync_for_active_profile(settings));
+                if enabled && auto_active {
+                    schedule_subtitle_auto_sync(
+                        session.clone(),
+                        state.clone(),
+                        controller.clone(),
+                        core.clone(),
+                        weak.clone(),
+                        false,
+                    );
                 }
             }
         });
@@ -671,7 +744,11 @@ impl NativePlaybackBridge {
                     .with_winit_window(|window| pip_controller.borrow_mut().toggle(window))
                     .unwrap_or(false);
                 ui.set_player_pip_active(active);
-                ui.set_is_fullscreen(false);
+                if active {
+                    ui.set_is_fullscreen(false);
+                } else if let Some(ui) = weak.upgrade() {
+                    crate::fullscreen::sync_from_window(&ui);
+                }
                 ui.invoke_close_player_menus();
             }
         });
@@ -741,21 +818,33 @@ impl NativePlaybackBridge {
 
         ui.on_player_copy_stream_link({
             let session = self.session.clone();
+            let weak = ui.as_weak();
             move || {
                 let url = lock_session(&session).url.clone();
                 let Some(url) = url else {
                     tracing::warn!("cannot copy stream link before a stream is loaded");
+                    crate::toast::error_weak(
+                        weak.clone(),
+                        "Cannot copy the link before a stream is loaded.",
+                    );
                     return;
                 };
                 match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(url)) {
-                    Ok(()) => tracing::info!("stream link copied to clipboard"),
-                    Err(error) => tracing::error!(%error, "failed to copy stream link"),
+                    Ok(()) => {
+                        tracing::info!("stream link copied to clipboard");
+                        crate::toast::success_weak(weak.clone(), "Stream link copied");
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "failed to copy stream link");
+                        crate::toast::error_weak(weak.clone(), "Could not copy the stream link.");
+                    }
                 }
             }
         });
 
         ui.on_player_copy_magnet_link({
             let core = core.clone();
+            let weak = ui.as_weak();
             move || {
                 let link = core.model().ok().and_then(|model| {
                     let selected = model.player.selected.as_ref()?;
@@ -774,11 +863,21 @@ impl NativePlaybackBridge {
                 });
                 let Some(link) = link else {
                     tracing::warn!("no magnet link is available for the current stream");
+                    crate::toast::error_weak(
+                        weak.clone(),
+                        "No magnet link is available for this stream.",
+                    );
                     return;
                 };
                 match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(link)) {
-                    Ok(()) => tracing::info!("magnet link copied to clipboard"),
-                    Err(error) => tracing::error!(%error, "failed to copy magnet link"),
+                    Ok(()) => {
+                        tracing::info!("magnet link copied to clipboard");
+                        crate::toast::success_weak(weak.clone(), "Magnet link copied");
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "failed to copy magnet link");
+                        crate::toast::error_weak(weak.clone(), "Could not copy the magnet link.");
+                    }
                 }
             }
         });
@@ -797,7 +896,7 @@ impl NativePlaybackBridge {
                     return;
                 };
                 if let Err(error) = crate::callbacks::open_safe_http_url(&subtitle_url) {
-                    tracing::error!(%error, %subtitle_url, "failed to open subtitle URL");
+                    tracing::error!(%error, "failed to open subtitle URL");
                 }
             }
         });
@@ -813,12 +912,6 @@ impl NativePlaybackBridge {
                     .model()
                     .ok()
                     .and_then(|model| model.ctx.profile.settings.player_type.clone());
-                if let Ok(model) = core.model()
-                    && let Some(reason) = Self::parental_block_message(&model.player)
-                {
-                    show_player_error(&weak, reason.to_owned());
-                    return;
-                }
                 let snapshot = read_state(&state).clone();
                 let (url, start_secs, sub_url) = {
                     let guard = lock_session(&session);
@@ -845,13 +938,12 @@ impl NativePlaybackBridge {
                         if let Err(error) = crate::callbacks::open_safe_http_url(&url) {
                             tracing::error!(
                                 %error,
-                                %url,
                                 "failed to open stream in default external handler"
                             );
                         }
                     }
                     Err(error) => {
-                        tracing::error!(%error, %url, "failed to launch external player");
+                        tracing::error!(%error, "failed to launch external player");
                         show_player_error(
                             &weak,
                             format!("Could not open external player: {error}"),
@@ -896,23 +988,15 @@ impl NativePlaybackBridge {
         });
 
         ui.on_player_download_video({
-            let core = core.clone();
-            let weak = ui.as_weak();
             let session = self.session.clone();
             move || {
-                if let Ok(model) = core.model()
-                    && let Some(reason) = Self::parental_block_message(&model.player)
-                {
-                    show_player_error(&weak, reason.to_owned());
-                    return;
-                }
                 let url = lock_session(&session).url.clone();
                 let Some(url) = url else {
                     tracing::warn!("cannot download video before a stream is loaded");
                     return;
                 };
                 if let Err(error) = crate::callbacks::open_safe_http_url(&url) {
-                    tracing::error!(%error, %url, "failed to open video download URL");
+                    tracing::error!(%error, "failed to open video download URL");
                 }
             }
         });
@@ -1125,7 +1209,7 @@ impl NativePlaybackBridge {
                     ui.set_player_video_frame(slint::Image::default());
                     clear_player_episode_selector(&ui);
                     if ui.window().is_fullscreen() {
-                        ui.window().set_fullscreen(false);
+                        crate::fullscreen::exit(&ui);
                     }
                 }
             }
@@ -1235,7 +1319,7 @@ impl NativePlaybackBridge {
                     ui.set_player_video_frame(slint::Image::default());
                     clear_player_episode_selector(&ui);
                     if ui.window().is_fullscreen() {
-                        ui.window().set_fullscreen(false);
+                        crate::fullscreen::exit(&ui);
                     }
                 }
             }
@@ -1321,7 +1405,7 @@ impl NativePlaybackBridge {
                     ui.set_player_video_frame(slint::Image::default());
                     clear_player_episode_selector(&ui);
                     if ui.window().is_fullscreen() {
-                        ui.window().set_fullscreen(false);
+                        crate::fullscreen::exit(&ui);
                     }
                 }
             }
@@ -1362,8 +1446,7 @@ impl NativePlaybackBridge {
                     ui.set_player_video_frame(slint::Image::default());
                     clear_player_episode_selector(&ui);
                     if ui.window().is_fullscreen() {
-                        ui.window().set_fullscreen(false);
-                        ui.set_is_fullscreen(false);
+                        crate::fullscreen::exit(&ui);
                     }
                 }
                 if let Some(handle) = lock_autohide_task(&autohide_task).take() {
@@ -1446,9 +1529,7 @@ impl NativePlaybackBridge {
                         });
                         ui.set_player_pip_active(false);
                     }
-                    let fs = !ui.window().is_fullscreen();
-                    ui.window().set_fullscreen(fs);
-                    ui.set_is_fullscreen(fs);
+                    crate::fullscreen::toggle(&ui);
                 }
             }
         });

@@ -515,11 +515,16 @@ pub fn install(
         }
 
         match event {
-            winit::event::WindowEvent::Focused(true)
-                if last_focus_sync.get().elapsed() >= FOCUS_SYNC_DEBOUNCE =>
-            {
-                last_focus_sync.set(Instant::now());
-                dispatch_focus_sync(&runtime);
+            winit::event::WindowEvent::Resized(_) | winit::event::WindowEvent::Focused(true) => {
+                if let Some(ui) = ui_weak.upgrade() {
+                    crate::fullscreen::sync_from_window(&ui);
+                }
+                if matches!(event, winit::event::WindowEvent::Focused(true))
+                    && last_focus_sync.get().elapsed() >= FOCUS_SYNC_DEBOUNCE
+                {
+                    last_focus_sync.set(Instant::now());
+                    dispatch_focus_sync(&runtime);
+                }
             }
             winit::event::WindowEvent::DroppedFile(path) => {
                 handle_dropped_file(
@@ -634,7 +639,7 @@ mod tests {
     #[test]
     fn resolves_vobsub_sub_to_companion_idx_and_keeps_microdvd_sub() {
         let dir =
-            std::env::temp_dir().join(format!("stremio_native_vobsub_test_{}", std::process::id()));
+            std::env::temp_dir().join(format!("rusty_stremio_vobsub_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp test dir");
 

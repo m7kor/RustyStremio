@@ -65,9 +65,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: vcpkg_installed
-          key: Linux-vcpkg-x64-linux-v3-static-release-v1-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
+          key: Linux-vcpkg-x64-linux-v3-static-release-v2-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
           restore-keys: |
-            Linux-vcpkg-x64-linux-v3-static-release-v1-
+            Linux-vcpkg-x64-linux-v3-static-release-v2-
       - name: Install static libtorrent 2.1.1
         uses: lukka/run-vcpkg@v11
         with:
@@ -80,20 +80,20 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: vcpkg_installed
-          key: Linux-vcpkg-x64-linux-v3-static-release-v1-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
+          key: Linux-vcpkg-x64-linux-v3-static-release-v2-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
         run: |
-          cargo clippy --workspace --exclude stremio-native --all-targets --locked -- -D warnings
-          cargo clippy -p stremio-native --bins --locked -- -D warnings
-          cargo clippy -p stremio-native --tests --locked -- -D warnings
+          cargo clippy --workspace --exclude rusty-stremio --all-targets --locked -- -D warnings
+          cargo clippy -p rusty-stremio --bins --locked -- -D warnings
+          cargo clippy -p rusty-stremio --tests --locked -- -D warnings
       - name: Run tests
         run: |
-          cargo test --workspace --exclude stremio-native --exclude playback-mpv --locked
+          cargo test --workspace --exclude rusty-stremio --exclude playback-mpv --locked
           # Ubuntu 24.04 ships libmpv API 2.2, below playback-mpv's required 2.5 runtime.
           cargo test -p playback-mpv --lib --locked -- --skip ffi::tests::dynamically_linked_engine_should_initialize
-          cargo test -p stremio-native --locked
+          cargo test -p rusty-stremio --locked
       - name: Diagnose runner resources on failure
         if: failure()
         run: |
@@ -169,9 +169,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: vcpkg_installed
-          key: Windows-vcpkg-x86-64-v3-static-md-release-v1-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
+          key: Windows-vcpkg-x86-64-v3-static-md-release-v2-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
           restore-keys: |
-            Windows-vcpkg-x86-64-v3-static-md-release-v1-
+            Windows-vcpkg-x86-64-v3-static-md-release-v2-
       - name: Prepare vcpkg with retries
         shell: pwsh
         run: |
@@ -216,7 +216,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: vcpkg_installed
-          key: Windows-vcpkg-x86-64-v3-static-md-release-v1-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
+          key: Windows-vcpkg-x86-64-v3-static-md-release-v2-${{ hashFiles('vcpkg.json', 'triplets/**', 'vcpkg-overlays/**') }}
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -227,9 +227,9 @@ jobs:
           VCPKGRS_TRIPLET: x64-windows-v3-static-md-release
           PKG_CONFIG_PATH: ${{ github.workspace }}/vcpkg_installed/x64-windows-v3-static-md-release/lib/pkgconfig
         run: |
-          cargo clippy --workspace --exclude stremio-native --all-targets --locked -- -D warnings
-          cargo clippy -p stremio-native --bins --locked -- -D warnings
-          cargo clippy -p stremio-native --tests --locked -- -D warnings
+          cargo clippy --workspace --exclude rusty-stremio --all-targets --locked -- -D warnings
+          cargo clippy -p rusty-stremio --bins --locked -- -D warnings
+          cargo clippy -p rusty-stremio --tests --locked -- -D warnings
       - name: Run tests
         env:
           VCPKG_ROOT: ${{ github.workspace }}/vcpkg
@@ -237,5 +237,5 @@ jobs:
           VCPKGRS_TRIPLET: x64-windows-v3-static-md-release
           PKG_CONFIG_PATH: ${{ github.workspace }}/vcpkg_installed/x64-windows-v3-static-md-release/lib/pkgconfig
         run: |
-          cargo test --workspace --exclude stremio-native --locked
-          cargo test -p stremio-native --locked
+          cargo test --workspace --exclude rusty-stremio --locked
+          cargo test -p rusty-stremio --locked

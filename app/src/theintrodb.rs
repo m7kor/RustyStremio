@@ -86,10 +86,10 @@ async fn request_segments(
 ) -> anyhow::Result<Vec<TidbSegment>> {
     let url = build_media_url(id_type, media_id, season, episode, duration_secs)?;
 
-    tracing::info!(%url, "fetching TheIntroDB segments");
+    tracing::info!("fetching TheIntroDB segments");
     let mut request = client()
         .get(url)
-        .header("User-Agent", "TheIntroDB Stremio Native Client");
+        .header("User-Agent", "TheIntroDB RustyStremio Client");
     if !api_key.is_empty() {
         request = request.bearer_auth(api_key);
     }

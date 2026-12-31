@@ -40,6 +40,7 @@ vcpkg_from_github(
     PATCHES
         use-system-libdatachannel.patch
         fix-shared-extra-exports.patch
+        msvc-avx2-byte-array-compare.patch
 )
 
 vcpkg_from_github(

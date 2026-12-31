@@ -1,7 +1,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { PillButton } from "../components/button.slint";
-import { EmptyState } from "../components/feedback.slint";
+import { EmptyState, SkeletonBlock } from "../components/feedback.slint";
 
 export struct DownloadItem {
     id: string,
@@ -79,13 +79,39 @@ export component DownloadsPage inherits Rectangle {
             message: @tr("DOWNLOADS_EMPTY_HINT" => "Download a stream from its menu to keep it available offline.");
         }
 
-        if (root.loading) : Text {
+        if (root.loading) : VerticalLayout {
             vertical-stretch: 1;
-            text: @tr("LOADING" => "Loading…");
-            color: Theme.text-secondary;
-            font-size: root.unit;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+            spacing: 1.2 * root.unit;
+
+            for _row in [0, 1, 2] : Rectangle {
+                height: 7.6 * root.unit;
+                border-radius: Theme.border-radius;
+                background: Theme.card-background;
+                border-width: 1px;
+                border-color: Theme.card-border;
+
+                SkeletonBlock {
+                    x: 1.5 * root.unit;
+                    y: 1.4 * root.unit;
+                    width: parent.width * 0.34;
+                    height: 1.25 * root.unit;
+                    radius: 6px;
+                }
+                SkeletonBlock {
+                    x: 1.5 * root.unit;
+                    y: 3.5 * root.unit;
+                    width: parent.width * 0.62;
+                    height: 0.85 * root.unit;
+                    radius: 4px;
+                }
+                SkeletonBlock {
+                    x: 1.5 * root.unit;
+                    y: 5.35 * root.unit;
+                    width: parent.width - 3 * root.unit;
+                    height: 0.35 * root.unit;
+                    radius: 2px;
+                }
+            }
         }
 
         if (!root.loading && root.items.length > 0) : ListView {

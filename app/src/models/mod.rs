@@ -31,7 +31,7 @@ use stremio_core::{
         Runtime, RuntimeAction,
         msg::{Action, ActionCatalogsWithExtra},
     },
-    types::{addon::Descriptor, resource::MetaItemPreview},
+    types::{addon::Descriptor, library::LibraryItem, resource::MetaItemPreview},
 };
 
 const CATALOG_PREVIEW_SIZE: usize = 10;
@@ -57,6 +57,118 @@ impl CatalogScope {
             Self::Board => AppModelField::Board,
             Self::Search => AppModelField::Search,
         }
+    }
+}
+
+pub(crate) fn meta_preview_from_library_item(item: &LibraryItem) -> MetaItemPreview {
+    MetaItemPreview {
+        id: item.id.clone(),
+        r#type: item.r#type.clone(),
+        name: item.name.clone(),
+        poster: item.poster.clone(),
+        background: None,
+        logo: None,
+        description: None,
+        release_info: None,
+        runtime: None,
+        released: None,
+        poster_shape: item.poster_shape.clone(),
+        links: Vec::new(),
+        trailer_streams: Vec::new(),
+        behavior_hints: item.behavior_hints.clone(),
+    }
+}
+
+pub(crate) fn library_title_label(name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() {
+        String::new()
+    } else {
+        format!("\"{name}\"")
+    }
+}
+
+pub(crate) fn remove_library_item_with_undo(
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    ui_weak: slint::Weak<MainWindow>,
+    id: String,
+) {
+    let item_details = runtime.model().ok().and_then(|model| {
+        let item = model.ctx.library.items.get(&id)?;
+        Some((item.name.clone(), meta_preview_from_library_item(item)))
+    });
+    let (name, preview) = match item_details {
+        Some((name, preview)) => (name, Some(preview)),
+        None => (String::new(), None),
+    };
+    runtime.dispatch(RuntimeAction {
+        field: None,
+        action: Action::Ctx(stremio_core::runtime::msg::ActionCtx::RemoveFromLibrary(id)),
+    });
+    let label = library_title_label(&name);
+    let message = if label.is_empty() {
+        "Removed from Library".to_owned()
+    } else {
+        format!("{label} removed from Library")
+    };
+    if let Some(preview) = preview {
+        let rt = runtime.clone();
+        crate::toast::undo_weak(ui_weak, message, move || {
+            rt.dispatch(RuntimeAction {
+                field: None,
+                action: Action::Ctx(stremio_core::runtime::msg::ActionCtx::AddToLibrary(preview)),
+            });
+        });
+    } else {
+        crate::toast::info_weak(ui_weak, message);
+    }
+}
+
+pub(crate) fn toggle_library_for_selected_meta(
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    ui_weak: slint::Weak<MainWindow>,
+) {
+    let Ok(model) = runtime.model() else {
+        tracing::warn!("toggle_library skipped: model unavailable");
+        return;
+    };
+    let Some(selected) = &model.meta_details.selected else {
+        return;
+    };
+    let id = selected.meta_path.id.clone();
+    let meta_preview =
+        model
+            .meta_details
+            .meta_items
+            .iter()
+            .find_map(|resource| match &resource.content {
+                Some(Loadable::Ready(meta_item)) if meta_item.preview.id == id => {
+                    Some(meta_item.preview.clone())
+                }
+                _ => None,
+            });
+    let is_in_library = model
+        .ctx
+        .library
+        .items
+        .get(&id)
+        .is_some_and(|item| !item.removed);
+    drop(model);
+
+    if is_in_library {
+        remove_library_item_with_undo(runtime, ui_weak, id);
+    } else if let Some(preview) = meta_preview {
+        let label = library_title_label(&preview.name);
+        runtime.dispatch(RuntimeAction {
+            field: None,
+            action: Action::Ctx(stremio_core::runtime::msg::ActionCtx::AddToLibrary(preview)),
+        });
+        let message = if label.is_empty() {
+            "Added to Library".to_owned()
+        } else {
+            format!("{label} added to Library")
+        };
+        crate::toast::success_weak(ui_weak, message);
     }
 }
 
@@ -695,6 +807,41 @@ fn patch_episode_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stremio_core::types::library::LibraryItemState;
+
+    #[test]
+    fn library_title_label_quotes_non_empty_titles() {
+        assert_eq!(library_title_label("  Dune  "), "\"Dune\"");
+        assert_eq!(library_title_label("   "), "");
+    }
+
+    #[test]
+    fn library_item_preview_preserves_identity_and_poster() {
+        let item = LibraryItem {
+            id: "tt0133093".to_owned(),
+            r#type: "movie".to_owned(),
+            name: "The Matrix".to_owned(),
+            poster: Some(
+                url::Url::parse("https://example.com/poster.jpg").expect("valid poster url"),
+            ),
+            poster_shape: Default::default(),
+            removed: true,
+            temp: false,
+            ctime: None,
+            mtime: chrono::Utc::now(),
+            state: LibraryItemState::default(),
+            behavior_hints: Default::default(),
+        };
+
+        let preview = meta_preview_from_library_item(&item);
+        assert_eq!(preview.id, item.id);
+        assert_eq!(preview.r#type, item.r#type);
+        assert_eq!(preview.name, item.name);
+        assert_eq!(preview.poster, item.poster);
+        assert_eq!(preview.poster_shape, item.poster_shape);
+        assert!(preview.links.is_empty());
+        assert!(preview.trailer_streams.is_empty());
+    }
 
     #[test]
     fn bounded_catalog_load_range_preloads_around_visible_rows() {

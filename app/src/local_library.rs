@@ -134,11 +134,13 @@ impl LocalLibraryManager {
     }
 
     pub async fn scan(&self, root: LocalRoot) -> Result<Vec<LocalMediaItem>, LocalLibraryError> {
+        let previous = load_scan_fingerprints(&root.id).await.unwrap_or_default();
         let progress = self.progress.clone();
         let root_for_scan = root.clone();
-        let items = tokio::task::spawn_blocking(move || scan_root(&root_for_scan, &progress))
-            .await
-            .map_err(|_| LocalLibraryError::Scan)??;
+        let items =
+            tokio::task::spawn_blocking(move || scan_root(&root_for_scan, &progress, &previous))
+                .await
+                .map_err(|_| LocalLibraryError::Scan)??;
         persist_scan(&root, &items).await?;
         let _ = self.progress.send(ScanProgress {
             root_id: root.id,
@@ -183,7 +185,7 @@ impl LocalLibraryManager {
                         if event.is_none() {
                             break;
                         }
-                        tokio::time::sleep(Duration::from_millis(750)).await;
+                        tokio::time::sleep(Duration::from_millis(1500)).await;
                         while events_rx.try_recv().is_ok() {}
                         let _ = manager.scan(root.clone()).await;
                     }
@@ -529,9 +531,38 @@ pub fn setup(
     });
 }
 
+type ScanFingerprintCache = HashMap<String, (u64, i64, String)>;
+
+async fn load_scan_fingerprints(root_id: &str) -> Result<ScanFingerprintCache, LocalLibraryError> {
+    let conn = crate::db::get_conn()
+        .await
+        .map_err(|_| LocalLibraryError::Database)?;
+    let mut rows = conn
+        .query(
+            "SELECT path, size_bytes, modified_at, fingerprint
+             FROM local_media_items WHERE root_id = ?",
+            [root_id],
+        )
+        .await
+        .map_err(|_| LocalLibraryError::Database)?;
+    let mut cache = ScanFingerprintCache::new();
+    while let Some(row) = rows.next().await.map_err(|_| LocalLibraryError::Database)? {
+        let path: String = row.get(0).map_err(|_| LocalLibraryError::Database)?;
+        let size = row
+            .get::<i64>(1)
+            .map_err(|_| LocalLibraryError::Database)?
+            .max(0) as u64;
+        let modified = row.get(2).map_err(|_| LocalLibraryError::Database)?;
+        let fingerprint: String = row.get(3).map_err(|_| LocalLibraryError::Database)?;
+        cache.insert(path, (size, modified, fingerprint));
+    }
+    Ok(cache)
+}
+
 fn scan_root(
     root: &LocalRoot,
     progress: &watch::Sender<ScanProgress>,
+    previous: &ScanFingerprintCache,
 ) -> Result<Vec<LocalMediaItem>, LocalLibraryError> {
     let walker = WalkDir::new(&root.path)
         .follow_links(false)
@@ -551,7 +582,7 @@ fn scan_root(
         if !is_video(path) {
             continue;
         }
-        match inspect_media_file(root, path) {
+        match inspect_media_file(root, path, previous) {
             Ok(item) => items.push(item),
             Err(error) => {
                 tracing::debug!(?path, %error, "skipping unreadable local media file");
@@ -570,7 +601,11 @@ fn scan_root(
     Ok(items)
 }
 
-fn inspect_media_file(root: &LocalRoot, path: &Path) -> Result<LocalMediaItem, LocalLibraryError> {
+fn inspect_media_file(
+    root: &LocalRoot,
+    path: &Path,
+    previous: &ScanFingerprintCache,
+) -> Result<LocalMediaItem, LocalLibraryError> {
     let metadata = path.metadata().map_err(|_| LocalLibraryError::Scan)?;
     let size_bytes = metadata.len();
     let modified_at = metadata
@@ -579,7 +614,15 @@ fn inspect_media_file(root: &LocalRoot, path: &Path) -> Result<LocalMediaItem, L
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or_default();
-    let fingerprint = fingerprint(path, size_bytes)?;
+    let path_key = path.to_string_lossy();
+    let fingerprint = match previous.get(path_key.as_ref()) {
+        Some((cached_size, cached_modified, cached_fingerprint))
+            if *cached_size == size_bytes && *cached_modified == modified_at =>
+        {
+            cached_fingerprint.clone()
+        }
+        _ => fingerprint(path, size_bytes)?,
+    };
     let parsed = parse_filename(path);
     let nfo = read_nfo(path);
     let title = nfo
@@ -607,7 +650,9 @@ fn inspect_media_file(root: &LocalRoot, path: &Path) -> Result<LocalMediaItem, L
         title,
         season: parsed.season,
         episode: parsed.episode,
-        subtitles: discover_subtitles(path),
+        // Sidecar subtitles are attached when projecting rows; scanning
+        // does not need to re-list each media folder.
+        subtitles: Vec::new(),
         metadata: nfo,
     })
 }
@@ -616,10 +661,42 @@ async fn persist_scan(root: &LocalRoot, items: &[LocalMediaItem]) -> Result<(), 
     let mut conn = crate::db::get_conn()
         .await
         .map_err(|_| LocalLibraryError::Database)?;
+    let existing_paths = {
+        let mut rows = conn
+            .query(
+                "SELECT path FROM local_media_items WHERE root_id = ?",
+                [root.id.as_str()],
+            )
+            .await
+            .map_err(|_| LocalLibraryError::Database)?;
+        let mut paths = Vec::new();
+        while let Some(row) = rows.next().await.map_err(|_| LocalLibraryError::Database)? {
+            paths.push(
+                row.get::<String>(0)
+                    .map_err(|_| LocalLibraryError::Database)?,
+            );
+        }
+        paths
+    };
+    let current_paths: std::collections::HashSet<String> = items
+        .iter()
+        .map(|item| item.path.to_string_lossy().into_owned())
+        .collect();
     let transaction = conn
         .transaction()
         .await
         .map_err(|_| LocalLibraryError::Database)?;
+    for path in existing_paths {
+        if !current_paths.contains(&path) {
+            transaction
+                .execute(
+                    "DELETE FROM local_media_items WHERE root_id = ? AND path = ?",
+                    (root.id.as_str(), path.as_str()),
+                )
+                .await
+                .map_err(|_| LocalLibraryError::Database)?;
+        }
+    }
     for item in items {
         let moved = transaction
             .execute(
@@ -841,14 +918,6 @@ fn attach_subtitles(items: &mut [LocalMediaItem]) {
             .or_insert_with(|| subtitle_files_in_dir(parent));
         item.subtitles = subtitles_matching_stem(entries, &item.path);
     }
-}
-
-fn discover_subtitles(video_path: &Path) -> Vec<PathBuf> {
-    let Some(parent) = video_path.parent() else {
-        return Vec::new();
-    };
-    let entries = subtitle_files_in_dir(parent);
-    subtitles_matching_stem(&entries, video_path)
 }
 
 fn subtitle_matches_video_stem(subtitle_stem: &str, video_stem: &str) -> bool {

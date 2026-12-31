@@ -1264,7 +1264,21 @@ pub fn setup(
     });
     ui.on_settings_change_gamepad_support({
         let runtime = runtime.clone();
-        move |value| update_profile_settings(&runtime, |settings| settings.gamepad_support = value)
+        move |value| {
+            crate::gamepad::set_enabled(value);
+            update_profile_settings(&runtime, |settings| settings.gamepad_support = value);
+        }
+    });
+    ui.on_settings_change_esc_exit_fullscreen({
+        let ui_weak = ui.as_weak();
+        move |value| {
+            let mut config = crate::config::load_config();
+            config.esc_exit_fullscreen = value;
+            crate::config::save_config(&config);
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_settings_esc_exit_fullscreen(value);
+            }
+        }
     });
     ui.on_settings_change_play_in_background({
         let runtime = runtime.clone();
@@ -1486,10 +1500,13 @@ pub fn setup(
                     field: Some(AppModelField::Ctx),
                     action: Action::Ctx(ActionCtx::LogoutTrakt),
                 });
-            } else if let Err(error) =
-                open::that(format!("https://www.strem.io/trakt/auth/{user_id}"))
-            {
-                tracing::warn!(%error, "failed to open Trakt authentication");
+            } else if let Ok(mut url) = url::Url::parse("https://www.strem.io/trakt/auth/") {
+                if let Ok(mut segments) = url.path_segments_mut() {
+                    segments.pop_if_empty().push(&user_id);
+                }
+                if let Err(error) = crate::callbacks::open_safe_http_url(url.as_str()) {
+                    tracing::warn!(%error, "failed to open Trakt authentication");
+                }
             }
         }
     });
@@ -1737,6 +1754,7 @@ pub fn sync(
     ui.set_settings_discord_rpc_enabled(settings.discord_rpc_enabled);
     ui.set_settings_hide_spoilers(settings.hide_spoilers);
     ui.set_settings_gamepad_support(settings.gamepad_support);
+    crate::gamepad::set_enabled(settings.gamepad_support);
     ui.set_settings_play_in_background(settings.play_in_background);
     ui.set_settings_subtitles_auto_select(settings.subtitles_auto_select);
     ui.set_settings_subtitles_font(settings.subtitles_font.as_str().into());
@@ -1831,13 +1849,13 @@ pub fn sync_data_export(
         }
         Some(Loadable::Ready(url)) => {
             ui.set_settings_export_loading(false);
-            match open::that(url.as_str()) {
+            match crate::callbacks::open_safe_http_url(url.as_str()) {
                 Ok(()) => {
                     ui.set_settings_export_state(3);
                     ui.set_settings_export_detail("".into());
                 }
                 Err(error) => {
-                    tracing::error!(%error, %url, "failed to open data export");
+                    tracing::error!(%error, "failed to open data export");
                     ui.set_settings_export_state(4);
                     ui.set_settings_export_detail(url.as_str().into());
                 }

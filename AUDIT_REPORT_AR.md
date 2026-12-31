@@ -1,7 +1,7 @@
 # تقرير تدقيق أمني وهندسي شامل
 
 **المشروعان:**
-1. `m7kor/stremio-native-enhanced` — المستودع المحلي `D:\Project\Snative` (فرع `enhanced-main`، HEAD `6cc2d75`، رخصة GPL-3.0).
+1. `m7kor/RustyStremio` — المستودع المحلي `D:\Project\Snative` (فرع `enhanced-main`، HEAD `6cc2d75`، رخصة GPL-3.0).
 2. `m7kor/stream-server` — النسخة المثبتة في `Cargo.toml` عند الإصدار `42d87f4a64332374bad62b09d4da601cdf635e82` (رخصة MIT).
 
 **نطاق التدقيق:** مراجعة ساكنة (Static Review) للكود المصدري، ملفات البناء، سير عمل CI، الاعتماديات، وحدود الثقة بين العميل والخادم المدمج.
@@ -181,7 +181,7 @@ tracing::debug!("update_settings: received payload: {:?}", payload);
 
 ---
 
-## 3. تدقيق العميل `stremio-native-enhanced`
+## 3. تدقيق العميل `RustyStremio`
 
 ### 3.1 حرجة/عالية
 
@@ -336,7 +336,7 @@ tracing::debug!("update_settings: received payload: {:?}", payload);
 - **M3/M4:** في `casting.rs`: تحقق `time` (منتهٍ، غير سالب، ≤ 30 يومًا)، إضافة `-nostdin`، إدارة `ffmpeg_binary()` من `ffmpeg_setup`، وحد تزامن 4 جلسات يُحفظ عبر `ChildStdoutReader::with_permit`. في `ftp.rs`: حد تزامن مماثل لـ curl مع `-nostdin`/`--max-time`. أُزيل `unsafe set_var("PATH")` من `ffmpeg_setup` واستُبدل بمسار ثنائيات مُدار داخل مجلد التطبيق، مع تحديث `ffmpeg_tools_available`/`command_available`.
 - **إضافي:** حد حجم استجابة in-process في العميل 64MiB، إرفاق `x-stremio-token` للمسار الموثوق، معالجة فشل بناء HTTP clients بلا panic، وتهيئة router in-process بلا `expect`. التحقق من body/headers في `stream.rs`، وحدود تحميل yt-dlp/ffmpeg_setup/checksums مع تنظيف الملفات المؤقتة، واختبارات وحدة جديدة.
 
-### 8.2 العميل (`stremio-native-enhanced`)
+### 8.2 العميل (`RustyStremio`)
 
 - **C1:** `core-env/src/lib.rs`: تمرير توكن `ServerConfig` إلى router in-process عبر `ACTIVE_SECURITY`، إرفاق `x-stremio-token`، حد 64MiB لاستجابة in-process، إزالة `expect` من بناء router وعملاء HTTP، وربط `server-connector` بخطأ `ok_or_else` بدل `expect`.
 - **H1/M6/M7:** `app/src/downloads.rs`: خطأ `DownloadError::Incomplete`، تحقق كامل من البايتات/`Content-Range`/`Content-Length` قبل الـ rename، فحص الاستئناف، تنظيف الاعتماد/`.part` عند الإلغاء/الفشل النهائي، قفل خريطة المهام النشطة، تعقيم أسماء Windows المحجوزة (`CON`, `NUL`, `COM1`...)، وحجز اسم الوجهة بـ `create_new` لتجنب TOCTOU، مع اختبارات وحدة.

@@ -155,6 +155,11 @@ async fn stream_via_curl(url: &str, filename: &str) -> Response {
     };
 
     let mut cmd = tokio::process::Command::new("curl");
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd.kill_on_drop(true)
         .args([
             "-sS",

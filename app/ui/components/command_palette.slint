@@ -1,0 +1,276 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { StremioTextInput } from "text_input.slint";
+
+export struct CommandPaletteItem {
+    id: string,
+    title: string,
+    subtitle: string,
+    category: string,
+    shortcut: string,
+}
+
+// Keyboard-first command palette overlay. The host owns query filtering and
+// action execution; this component owns presentation, focus, and selection.
+export component CommandPalette inherits Rectangle {
+    in property <length> unit: Theme.root-font-size;
+    in property <bool> open: false;
+    in-out property <string> query: "";
+    in property <[CommandPaletteItem]> items: [];
+    in-out property <int> active-index: 0;
+    callback query-changed(string);
+    callback activate(string);
+    callback close();
+    private property <length> list-scroll-y: 0px;
+
+    public function focus-input() {
+        query-input.focus-input();
+    }
+
+    public function scroll-active-into-view() {
+        let visible-rows = 7;
+        let row-height = 3.2 * root.unit;
+        let max-first = Math.max(0, root.items.length - visible-rows);
+        let first = Math.max(0, Math.min(
+            root.active-index - Math.floor(visible-rows / 2),
+            max-first
+        ));
+        root.list-scroll-y = -first * row-height;
+    }
+
+    public function move-selection(delta: int) {
+        if (root.items.length == 0) {
+            root.active-index = 0;
+            return;
+        }
+        root.active-index = Math.max(0, Math.min(root.active-index + delta, root.items.length - 1));
+        root.scroll-active-into-view();
+    }
+
+    public function activate-active() {
+        if (root.items.length > 0
+            && root.active-index >= 0
+            && root.active-index < root.items.length) {
+            root.activate(root.items[root.active-index].id);
+        }
+    }
+
+    visible: root.open;
+    background: root.open ? Theme.scrim : transparent;
+
+    changed open => {
+        if (root.open) {
+            root.focus-input();
+        }
+    }
+
+    changed items => {
+        root.active-index = 0;
+        root.list-scroll-y = 0px;
+    }
+
+    close-layer := TouchArea {
+        enabled: root.open;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.close(); }
+    }
+
+    card := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(48 * root.unit, parent.width * 0.9);
+        height: min(38 * root.unit, parent.height * 0.85);
+        border-radius: Theme.border-radius;
+        background: Theme.modal-background;
+        border-width: 1px;
+        border-color: Theme.divider;
+        drop-shadow-blur: Theme.outer-glow-blur;
+        drop-shadow-color: Theme.outer-glow-color;
+        clip: true;
+
+        TouchArea { }
+
+        VerticalLayout {
+            padding: 1.25 * root.unit;
+            spacing: 0.75 * root.unit;
+
+            HorizontalLayout {
+                height: 2.1 * root.unit;
+                spacing: 0.75 * root.unit;
+                alignment: center;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("COMMAND_PALETTE_TITLE" => "Command Palette");
+                    color: Theme.text-primary;
+                    font-size: 1.1 * root.unit;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    height: 1.65 * root.unit;
+                    width: 4.4 * root.unit;
+                    border-radius: Theme.compact-radius;
+                    background: Theme.overlay;
+                    Text {
+                        text: "Ctrl + K";
+                        color: Theme.text-secondary;
+                        font-size: 0.72 * root.unit;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 3.25 * root.unit;
+                border-radius: Theme.compact-radius;
+                background: Theme.overlay;
+                border-width: 1px;
+                border-color: query-input.has-focus ? Theme.primary-accent : Theme.divider;
+
+                query-input := StremioTextInput {
+                    x: root.unit;
+                    width: parent.width - 2 * root.unit;
+                    height: parent.height;
+                    text <=> root.query;
+                    placeholder-text: @tr("COMMAND_PALETTE_SEARCH" => "Search library, pages, and actions…");
+                    font-size: 1.05 * root.unit;
+                    edited => { root.query-changed(root.query); }
+                    accepted => { root.activate-active(); }
+                }
+            }
+
+            if (root.items.length == 0) : Rectangle {
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: @tr("COMMAND_PALETTE_EMPTY" => "No matching commands");
+                        color: Theme.text-muted;
+                        font-size: root.unit;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            if (root.items.length > 0) : ScrollView {
+                vertical-stretch: 1;
+                viewport-width: self.width;
+                viewport-y <=> root.list-scroll-y;
+                horizontal-scrollbar-policy: always-off;
+
+                VerticalLayout {
+                    width: parent.width;
+                    spacing: 0.15 * root.unit;
+
+                    for item[index] in root.items : Rectangle {
+                        height: 3.05 * root.unit;
+                        border-radius: Theme.compact-radius;
+                        background: index == root.active-index ? Theme.overlay-hover : transparent;
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.activate(item.id); }
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    root.active-index = index;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 0.75 * root.unit;
+                            padding-right: 0.75 * root.unit;
+                            spacing: 0.75 * root.unit;
+                            alignment: center;
+
+                            Rectangle {
+                                width: 3.7 * root.unit;
+                                height: 1.65 * root.unit;
+                                border-radius: Theme.compact-radius;
+                                background: Theme.overlay;
+                                Text {
+                                    x: 0;
+                                    y: 0;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: item.category;
+                                    color: Theme.text-secondary;
+                                    font-size: 0.62 * root.unit;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 0;
+                                Text {
+                                    text: item.title;
+                                    color: Theme.text-primary;
+                                    font-size: root.unit;
+                                    font-weight: 500;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: item.subtitle;
+                                    color: Theme.text-muted;
+                                    font-size: 0.78 * root.unit;
+                                    overflow: elide;
+                                }
+                            }
+
+                            if (item.shortcut != "") : Rectangle {
+                                height: 1.65 * root.unit;
+                                min-width: 4.2 * root.unit;
+                                background: Theme.overlay;
+                                border-radius: Theme.compact-radius;
+                                Text {
+                                    x: 0;
+                                    y: 0;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: item.shortcut;
+                                    color: Theme.text-secondary;
+                                    font-size: 0.72 * root.unit;
+                                    font-weight: 500;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                height: 1.6 * root.unit;
+                spacing: root.unit;
+                alignment: center;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("COMMAND_PALETTE_HINT" => "↑↓ Navigate   Enter Open   Esc Close");
+                    color: Theme.text-muted;
+                    font-size: 0.76 * root.unit;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: "RustyStremio Command";
+                    color: Theme.text-muted;
+                    font-size: 0.72 * root.unit;
+                    opacity: 0.7;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

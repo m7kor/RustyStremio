@@ -1,6 +1,6 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme, IconData } from "../theme.slint";
-import { IconAction, MenuButton, PillButton } from "../components/button.slint";
+import { ButtonSurface, IconAction, MenuButton, PillButton, SoftButton } from "../components/button.slint";
 import { SelectField } from "../components/select.slint";
 import { NativeTextField } from "../components/text_input.slint";
 import { ToggleSwitch } from "../components/toggle.slint";
@@ -9,10 +9,75 @@ import { NumberInput } from "../components/number_input.slint";
 import { ColorInput, ColorPicker } from "../components/color_input.slint";
 import { ModalDialog } from "../components/overlays.slint";
 import { ProfileItem } from "../components/profile_picker.slint";
+import { AvatarGrid, AvatarRow } from "../components/avatar_picker.slint";
 import { ProfileManager } from "../components/profile_manager.slint";
 import { IntegrationsManager } from "../components/integrations_manager.slint";
 import { OperationsManager } from "../components/operations_manager.slint";
 import { HotkeyEditor, HotkeyItem } from "../components/hotkey_editor.slint";
+
+struct SettingsThemeChoice {
+    label: string,
+    name: string,
+    mode: string,
+    bg: color,
+    card: color,
+    accent: color,
+    text: color,
+}
+
+component QuickThemeTile inherits ButtonSurface {
+    in property <length> unit: 14px;
+    in property <string> label;
+    in property <bool> active: false;
+    in property <color> swatch-bg: #111111;
+    in property <color> swatch-card: #222222;
+    in property <color> swatch-accent: #ffffff;
+    in property <color> swatch-text: #ffffff;
+
+    height: 2.65 * root.unit;
+    border-radius: 0.5 * root.unit;
+    background: root.swatch-bg;
+    border-width: root.active ? 2px : 1px;
+    border-color: root.active ? Theme.primary-accent : root.swatch-accent.with-alpha(0.32);
+    accessible-name: root.label;
+
+    Rectangle {
+        x: 0px; y: 0px;
+        width: parent.width;
+        height: parent.height;
+        border-radius: parent.border-radius;
+        background: root.has-hover ? #ffffff12 : transparent;
+    }
+    Rectangle {
+        x: 0.75 * root.unit;
+        y: (parent.height - self.height) / 2;
+        width: 0.5 * root.unit;
+        height: 0.5 * root.unit;
+        border-radius: self.width / 2;
+        background: root.swatch-accent;
+    }
+    Text {
+        x: 1.65 * root.unit;
+        y: 0px;
+        width: parent.width - (root.active ? 3.0 * root.unit : 2.15 * root.unit);
+        height: parent.height;
+        text: root.label;
+        color: root.swatch-text;
+        font-size: 0.76 * root.unit;
+        font-weight: 650;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if (root.active) : Image {
+        x: parent.width - 1.75 * root.unit;
+        y: (parent.height - 1.05 * root.unit) / 2;
+        width: 1.05 * root.unit;
+        height: 1.05 * root.unit;
+        source: @image-url("../assets/images/icons/checkmark.svg");
+        colorize: root.swatch-accent;
+        image-fit: contain;
+    }
+}
 
 export struct OmniphonyAudioSettings {
     headphones: bool,
@@ -80,26 +145,38 @@ component SettingsSection inherits VerticalLayout {
     in property <length> unit: 16px;
     in property <string> title;
 
-    width: 50 * root.unit;
-    padding-top: 3 * root.unit;
-    padding-bottom: 3 * root.unit;
+    width: 54 * root.unit;
+    padding-top: 2.4 * root.unit;
+    padding-bottom: 2.8 * root.unit;
     spacing: 0px;
     alignment: start;
 
-    Text {
-        height: 5.4 * root.unit;
-        text: root.title;
-        color: Theme.text-primary;
-        font-size: 1.8 * root.unit;
-        font-weight: 400;
-        vertical-alignment: top;
+    HorizontalLayout {
+        height: 4.8 * root.unit;
+        spacing: 0.75 * root.unit;
+        alignment: center;
+
+        Rectangle {
+            width: 0.32 * root.unit;
+            height: 2.1 * root.unit;
+            border-radius: 0.16 * root.unit;
+            background: Theme.primary-accent;
+        }
+        Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: 1.55 * root.unit;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+        }
     }
 
     @children
 
     Rectangle {
         height: 1px;
-        background: Theme.overlay;
+        background: Theme.divider;
     }
 }
 
@@ -225,6 +302,8 @@ export component SettingsPage inherits Rectangle {
     in property <IconData> refresh-icon;
     in property <IconData> folder-icon;
     in-out property <bool> esc-exit-fullscreen: true;
+    in property <bool> gamepad-connected: false;
+    in property <string> gamepad-status: "";
     in property <string> user-email: "";
     in property <string> user-id: "";
     in property <image> user-avatar;
@@ -271,6 +350,7 @@ export component SettingsPage inherits Rectangle {
 
     callback open-external-url(string);
     callback open-theme-studio;
+    callback open-rustysubs;
     callback apply-cache-settings(float);
     callback change-interface-language(string);
     callback change-subtitles-language(string);
@@ -297,6 +377,7 @@ export component SettingsPage inherits Rectangle {
     callback change-tidb-show-preview(bool);
     callback change-hide-spoilers(bool);
     callback change-gamepad-support(bool);
+    callback change-esc-exit-fullscreen(bool);
     callback change-play-in-background(bool);
     callback change-subtitles-auto-select(bool);
     callback change-subtitles-font(string);
@@ -328,11 +409,36 @@ export component SettingsPage inherits Rectangle {
     callback change-streaming-https-endpoint(string);
     callback change-streaming-transcode-profile(string);
 
+    in property <string> active-theme-name: "";
+    in property <string> active-profile-name: "";
+    in property <image> active-profile-avatar;
+    in property <bool> has-active-profile-avatar: false;
+    private property <bool> quick-avatar-open: false;
+    private property <bool> quick-name-open: false;
+    private property <string> quick-name: "";
+    private property <[SettingsThemeChoice]> quick-themes-row1: [
+        { label: "Selene", name: "Selene · Selene", mode: "Dark", bg: #0a142c, card: #14223f, accent: #9ccbff, text: #ebebeb },
+        { label: "Catppuccin", name: "Selene · Catppuccin", mode: "Dark", bg: #1e1e2e, card: #2a2a3c, accent: #89b4fa, text: #cdd6f4 },
+        { label: "Tokyo Night", name: "Selene · Tokyo Night", mode: "Dark", bg: #1a1b26, card: #202333, accent: #7aa2f7, text: #a9b1d6 }
+    ];
+    private property <[SettingsThemeChoice]> quick-themes-row2: [
+        { label: "Nord", name: "Selene · Nord", mode: "Dark", bg: #2e3440, card: #363d4b, accent: #81a1c1, text: #d8dee9 },
+        { label: "Gruvbox", name: "Selene · Gruvbox", mode: "Dark", bg: #282828, card: #343231, accent: #7daea3, text: #d4be98 },
+        { label: "Frost", name: "Selene · Frost", mode: "Dark", bg: #16242d, card: #192a39, accent: #8bc9eb, text: #d6e2ee }
+    ];
+    private property <[SettingsThemeChoice]> quick-themes-row3: [
+        { label: "Rosé Pine", name: "Selene · Rosé Pine", mode: "Light", bg: #faf4ed, card: #fdfaf7, accent: #56949f, text: #575279 },
+        { label: "Matte Black", name: "Selene · Matte Black", mode: "Dark", bg: #121212, card: #191919, accent: #e68e0d, text: #bebebe },
+        { label: "White", name: "Selene · White", mode: "Light", bg: #ffffff, card: #f5f5f5, accent: #6e6e6e, text: #000000 }
+    ];
     // Profiles
     in-out property <[ProfileItem]> local-profiles: [];
+    in-out property <bool> focus-profiles: false;
+    in-out property <int> focus-edit-profile: -1;
+    in-out property <[AvatarRow]> avatar-rows: [];
+    in-out property <bool> avatars-loading: false;
     in-out property <string> active-profile-id: "";
     in-out property <string> profile-error-message: "";
-    in-out property <string> profile-owner-pin: "";
 
     // Integrations
     in-out property <[string]> configured-integrations: [];
@@ -341,7 +447,6 @@ export component SettingsPage inherits Rectangle {
     // Operations & Customization
     in-out property <string> operations-status: "";
     in-out property <bool> operations-restore-ready: false;
-    in-out property <string> operations-owner-pin: "";
     in-out property <string> operations-backup-path: "";
     in-out property <string> operations-restore-path: "";
     in-out property <string> operations-passphrase: "";
@@ -359,9 +464,15 @@ export component SettingsPage inherits Rectangle {
     in-out property <string> hotkey-conflict: "";
 
     // New Callbacks
-    callback profile-picker-selected(string, string);
-    callback profile-manager-create(string, string, string, string);
-    callback profile-manager-delete(string, string);
+    callback profile-picker-selected(string);
+    callback profile-manager-create(string, string, string);
+    callback profile-manager-update(string, string, string, string);
+    callback profile-manager-delete(string);
+    callback profile-picker-open(string);
+    callback request-avatars();
+    callback apply-quick-theme(string);
+    callback set-profile-avatar(string);
+    callback set-profile-name(string);
     callback integration-configure(string, string, string, string);
     callback integration-disconnect(string);
     callback operations-create-backup(string, bool, string);
@@ -381,7 +492,7 @@ export component SettingsPage inherits Rectangle {
 
     in property <length> unit: Theme.root-font-size;
     in-out property <int> active-category: 0;
-    background: transparent;
+    background: Theme.background;
 
     private property <length> profiles-pos: profiles-sec.y;
     private property <length> integrations-pos: integrations-sec.y;
@@ -404,25 +515,160 @@ export component SettingsPage inherits Rectangle {
             ((offset < root.shortcuts-pos - 10px) ? 6 : 7))))));
     }
 
+    changed focus-profiles => {
+        if (root.focus-profiles) {
+            scroll.viewport-y = -profiles-sec.y;
+            root.active-category = 1;
+            root.focus-profiles = false;
+        }
+    }
+
+    changed focus-edit-profile => {
+        if (root.focus-edit-profile >= 0) {
+            scroll.viewport-y = -profiles-sec.y;
+            root.active-category = 1;
+        }
+    }
+
     HorizontalLayout {
         spacing: 0px;
 
         VerticalLayout {
-            width: 20 * root.unit;
+            width: 22 * root.unit;
             padding-top: 3 * root.unit;
             padding-bottom: 3 * root.unit;
             padding-left: 1.5 * root.unit;
             padding-right: 1.5 * root.unit;
             spacing: 0.5 * root.unit;
 
-            MenuButton { unit: root.unit; label: @tr("SETTINGS_NAV_GENERAL" => "General"); selected: root.active-category == 0; clicked => { scroll.viewport-y = 0px; root.active-category = 0; } }
-            MenuButton { unit: root.unit; label: @tr("PROFILES_TITLE" => "Account & Profiles"); selected: root.active-category == 1; clicked => { scroll.viewport-y = -profiles-sec.y; root.active-category = 1; } }
-            MenuButton { unit: root.unit; label: @tr("INTEGRATIONS_TITLE" => "Integrations & Addons"); selected: root.active-category == 2; clicked => { scroll.viewport-y = -integrations-sec.y; root.active-category = 2; } }
-            MenuButton { unit: root.unit; label: @tr("INTERFACE" => "Interface"); selected: root.active-category == 3; clicked => { scroll.viewport-y = -interface-sec.y; root.active-category = 3; } }
-            MenuButton { unit: root.unit; label: @tr("SETTINGS_NAV_PLAYER" => "Player"); selected: root.active-category == 4; clicked => { scroll.viewport-y = -player-sec.y; root.active-category = 4; } }
-            MenuButton { unit: root.unit; label: @tr("SETTINGS_NAV_STREAMING" => "Streaming"); selected: root.active-category == 5; clicked => { scroll.viewport-y = -streaming-sec.y; root.active-category = 5; } }
-            MenuButton { unit: root.unit; label: @tr("OPERATIONS_TITLE" => "Backup & Diagnostics"); selected: root.active-category == 6; clicked => { scroll.viewport-y = -operations-sec.y; root.active-category = 6; } }
-            MenuButton { unit: root.unit; label: @tr("SETTINGS_NAV_SHORTCUTS" => "Shortcuts"); selected: root.active-category == 7; clicked => { scroll.viewport-y = -shortcuts-sec.y; root.active-category = 7; } }
+            VerticalLayout {
+                spacing: 0.2 * root.unit;
+                padding-bottom: 0.8 * root.unit;
+
+                HorizontalLayout {
+                    spacing: 0.65 * root.unit;
+                    alignment: center;
+
+                    Image {
+                        width: 1.55 * root.unit;
+                        height: 1.55 * root.unit;
+                        source: @image-url("../assets/images/icons/settings.svg");
+                        colorize: Theme.primary-accent;
+                        image-fit: contain;
+                    }
+                    Text {
+                        text: @tr("Settings");
+                        color: Theme.primary-foreground;
+                        font-size: 1.45 * root.unit;
+                        font-weight: 700;
+                    }
+                }
+                Text {
+                    text: @tr("Personalize, tune and control");
+                    color: Theme.text-muted;
+                    font-size: 0.78 * root.unit;
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: Theme.divider;
+            }
+            MenuButton {
+                unit: root.unit;
+                horizontal-padding: 1.3 * root.unit;
+                icon-size: 1.35 * root.unit;
+                label-font-size: 1.02 * root.unit;
+                label: @tr("SETTINGS_NAV_GENERAL" => "General");
+                show-icon: true;
+                icon-source: @image-url("../assets/images/icons/settings-outline.svg");
+                selected-color: Theme.primary-accent.with-alpha(0.2);
+                selected: root.active-category == 0;
+                clicked => { scroll.viewport-y = 0px; root.active-category = 0; }
+            }
+            MenuButton {
+                unit: root.unit;
+                horizontal-padding: 1.3 * root.unit;
+                icon-size: 1.35 * root.unit;
+                label-font-size: 1.02 * root.unit;
+                label: @tr("PROFILES_TITLE" => "Account & Profiles");
+                show-icon: true;
+                icon-source: @image-url("../assets/images/icons/person.svg");
+                selected-color: Theme.primary-accent.with-alpha(0.2);
+                selected: root.active-category == 1;
+                clicked => { scroll.viewport-y = -profiles-sec.y; root.active-category = 1; }
+            }
+            MenuButton {
+                unit: root.unit;
+                horizontal-padding: 1.3 * root.unit;
+                icon-size: 1.35 * root.unit;
+                label-font-size: 1.02 * root.unit;
+                label: @tr("INTEGRATIONS_TITLE" => "Integrations & Addons");
+                show-icon: true;
+                icon-source: @image-url("../assets/images/icons/cloud-sync.svg");
+                selected-color: Theme.primary-accent.with-alpha(0.2);
+                selected: root.active-category == 2;
+                clicked => { scroll.viewport-y = -integrations-sec.y; root.active-category = 2; }
+            }
+            MenuButton {
+                unit: root.unit;
+                horizontal-padding: 1.3 * root.unit;
+                icon-size: 1.35 * root.unit;
+                label-font-size: 1.02 * root.unit;
+                label: @tr("INTERFACE" => "Interface");
+                show-icon: true;
+                icon-source: @image-url("../assets/images/icons/grid.svg");
+                selected-color: Theme.primary-accent.with-alpha(0.2);
+                selected: root.active-category == 3;
+                clicked => { scroll.viewport-y = -interface-sec.y; root.active-category = 3; }
+            }
+            MenuButton {
+                unit: root.unit;
+                horizontal-padding: 1.3 * root.unit;
+                icon-size: 1.35 * root.unit;
+                label-font-size: 1.02 * root.unit;
+                label: @tr("SETTINGS_NAV_PLAYER" => "Player");
+                show-icon: true;
+                icon-source: @image-url("../assets/images/icons/play-circle.svg");
+                selected-color: Theme.primary-accent.with-alpha(0.2);
+                selected: root.active-category == 4;
+                clicked => { scroll.viewport-y = -player-sec.y; root.active-category = 4; }
+            }
+            MenuButton {
+                unit: root.unit;
+                horizontal-padding: 1.3 * root.unit;
+                icon-size: 1.35 * root.unit;
+                label-font-size: 1.02 * root.unit;
+                label: @tr("SETTINGS_NAV_STREAMING" => "Streaming");
+                show-icon: true;
+                icon-source: @image-url("../assets/images/icons/network.svg");
+                selected-color: Theme.primary-accent.with-alpha(0.2);
+                selected: root.active-category == 5;
+                clicked => { scroll.viewport-y = -streaming-sec.y; root.active-category = 5; }
+            }
+            MenuButton {
+                unit: root.unit;
+                horizontal-padding: 1.3 * root.unit;
+                icon-size: 1.35 * root.unit;
+                label-font-size: 1.02 * root.unit;
+                label: @tr("OPERATIONS_TITLE" => "Backup & Diagnostics");
+                show-icon: true;
+                icon-source: @image-url("../assets/images/icons/cloud-library.svg");
+                selected-color: Theme.primary-accent.with-alpha(0.2);
+                selected: root.active-category == 6;
+                clicked => { scroll.viewport-y = -operations-sec.y; root.active-category = 6; }
+            }
+            MenuButton {
+                unit: root.unit;
+                horizontal-padding: 1.3 * root.unit;
+                icon-size: 1.35 * root.unit;
+                label-font-size: 1.02 * root.unit;
+                label: @tr("SETTINGS_NAV_SHORTCUTS" => "Shortcuts");
+                show-icon: true;
+                icon-source: @image-url("../assets/images/icons/list.svg");
+                selected-color: Theme.primary-accent.with-alpha(0.2);
+                selected: root.active-category == 7;
+                clicked => { scroll.viewport-y = -shortcuts-sec.y; root.active-category = 7; }
+            }
             Rectangle { vertical-stretch: 1; }
             VerticalLayout {
                 spacing: 0.5 * root.unit;
@@ -468,26 +714,432 @@ export component SettingsPage inherits Rectangle {
             }
 
             VerticalLayout {
+                width: 100%;
                 padding-left: 3 * root.unit;
                 padding-right: 3 * root.unit;
                 spacing: 0px;
-                alignment: start;
+                alignment: center;
 
                 general-sec := SettingsSection {
                     unit: root.unit;
                     title: @tr("SETTINGS_NAV_GENERAL" => "General");
 
+                    // Personalize hub: profile + theme panels share one rhythm.
                     Rectangle {
+                        width: 100%;
+                        height: hub-layout.preferred-height;
+                        border-radius: Theme.border-radius;
+                        background: Theme.card-background;
+                        border-width: 1px;
+                        border-color: Theme.card-border;
+
+                        hub-layout := VerticalLayout {
+                            width: 100%;
+                            padding: 1 * root.unit;
+                            spacing: 0.85 * root.unit;
+
+                            VerticalLayout {
+                                width: 100%;
+                                spacing: 0.12 * root.unit;
+                                Text {
+                                    text: @tr("Personalize");
+                                    color: Theme.primary-foreground;
+                                    font-size: 1.05 * root.unit;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                }
+                                Text {
+                                    width: 100%;
+                                    text: @tr("Profile picture, name, and theme — all in one place.");
+                                    color: Theme.text-muted;
+                                    font-size: 0.76 * root.unit;
+                                    horizontal-alignment: center;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                width: 100%;
+                                height: 21.8 * root.unit;
+                                spacing: 0.85 * root.unit;
+
+                                // Profile panel
+                                Rectangle {
+                                    width: 17.5 * root.unit;
+                                    height: 100%;
+                                    border-radius: Theme.compact-radius;
+                                    background: Theme.background.with-alpha(0.45);
+                                    border-width: 1px;
+                                    border-color: Theme.card-border;
+
+                                    VerticalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding: 0.95 * root.unit;
+                                        spacing: 0.55 * root.unit;
+
+                                        VerticalLayout {
+                                            width: 100%;
+                                            spacing: 0.08 * root.unit;
+                                            Text {
+                                                text: @tr("Profile");
+                                                color: Theme.text-primary;
+                                                font-size: 0.9 * root.unit;
+                                                font-weight: 700;
+                                            }
+                                            Text {
+                                                text: @tr("Local profile");
+                                                color: Theme.text-muted;
+                                                font-size: 0.68 * root.unit;
+                                            }
+                                        }
+
+                                        Rectangle { vertical-stretch: 1; background: transparent; }
+
+                                        Rectangle {
+                                            width: 100%;
+                                            height: 6.2 * root.unit;
+                                            background: transparent;
+
+                                            Rectangle {
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                                width: 6.2 * root.unit;
+                                                height: 6.2 * root.unit;
+                                                border-radius: self.width / 2;
+                                                background: Theme.background;
+                                                border-width: 2px;
+                                                border-color: Theme.primary-accent.with-alpha(0.75);
+                                                clip: true;
+
+                                                if (root.has-active-profile-avatar) : Image {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    source: root.active-profile-avatar;
+                                                    image-fit: cover;
+                                                }
+                                                if (!root.has-active-profile-avatar) : Text {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    text: "?";
+                                                    color: Theme.text-primary;
+                                                    font-size: 2 * root.unit;
+                                                    font-weight: 700;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        if (!root.quick-name-open) : VerticalLayout {
+                                            width: 100%;
+                                            spacing: 0.04 * root.unit;
+                                            Text {
+                                                width: 100%;
+                                                text: root.active-profile-name == "" ? @tr("Your profile") : root.active-profile-name;
+                                                color: Theme.text-primary;
+                                                font-size: 0.95 * root.unit;
+                                                font-weight: 650;
+                                                horizontal-alignment: center;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                width: 100%;
+                                                text: @tr("Profile name");
+                                                color: Theme.text-muted;
+                                                font-size: 0.66 * root.unit;
+                                                horizontal-alignment: center;
+                                            }
+                                        }
+
+                                        if (root.quick-name-open) : HorizontalLayout {
+                                            width: 100%;
+                                            spacing: 0.35 * root.unit;
+                                            alignment: start;
+
+                                            NativeTextField {
+                                                horizontal-stretch: 1;
+                                                height: 2.6 * root.unit;
+                                                text <=> root.quick-name;
+                                                placeholder-text: @tr("Profile name");
+                                                accepted => {
+                                                    if (root.quick-name != "") {
+                                                        root.set-profile-name(root.quick-name);
+                                                        root.quick-name-open = false;
+                                                    }
+                                                }
+                                            }
+                                            SoftButton {
+                                                width: 4.6 * root.unit;
+                                                unit: root.unit;
+                                                height: 2.6 * root.unit;
+                                                label: @tr("Save");
+                                                primary: true;
+                                                enabled: root.quick-name != "";
+                                                clicked => {
+                                                    if (root.quick-name != "") {
+                                                        root.set-profile-name(root.quick-name);
+                                                        root.quick-name-open = false;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle { vertical-stretch: 1; background: transparent; }
+
+                                        HorizontalLayout {
+                                            width: 100%;
+                                            spacing: 0.4 * root.unit;
+                                            alignment: start;
+
+                                            SoftButton {
+                                                horizontal-stretch: 1;
+                                                unit: root.unit;
+                                                height: 2.65 * root.unit;
+                                                label: root.quick-avatar-open ? @tr("Close") : @tr("Change picture");
+                                                label-font-size: 0.71 * root.unit;
+                                                primary: true;
+                                                clicked => {
+                                                    root.quick-avatar-open = !root.quick-avatar-open;
+                                                    if (root.quick-avatar-open) {
+                                                        root.quick-name-open = false;
+                                                        root.request-avatars();
+                                                    }
+                                                }
+                                            }
+                                            SoftButton {
+                                                width: 5.4 * root.unit;
+                                                unit: root.unit;
+                                                height: 2.65 * root.unit;
+                                                label: root.quick-name-open ? @tr("Cancel") : @tr("Rename");
+                                                label-font-size: 0.71 * root.unit;
+                                                clicked => {
+                                                    if (root.quick-name-open) {
+                                                        root.quick-name-open = false;
+                                                    } else {
+                                                        root.quick-name = root.active-profile-name;
+                                                        root.quick-name-open = true;
+                                                        root.quick-avatar-open = false;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Theme panel
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 100%;
+                                    border-radius: Theme.compact-radius;
+                                    background: Theme.background.with-alpha(0.45);
+                                    border-width: 1px;
+                                    border-color: Theme.card-border;
+
+                                    VerticalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding: 0.95 * root.unit;
+                                        spacing: 0.5 * root.unit;
+
+                                        HorizontalLayout {
+                                            width: 100%;
+                                            spacing: 0.5 * root.unit;
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 0.08 * root.unit;
+                                                Text {
+                                                    text: @tr("Theme & Wallpaper");
+                                                    color: Theme.text-primary;
+                                                    font-size: 0.9 * root.unit;
+                                                    font-weight: 700;
+                                                }
+                                                Text {
+                                                    width: 100%;
+                                                    text: root.active-theme-name == "" ? @tr("Current theme") : root.active-theme-name;
+                                                    color: Theme.text-muted;
+                                                    font-size: 0.68 * root.unit;
+                                                    overflow: elide;
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 0.25 * root.unit;
+                                                alignment: center;
+                                                for swatch in [Theme.background, Theme.card-background, Theme.primary-accent, Theme.secondary-accent] : Rectangle {
+                                                    width: 0.9 * root.unit;
+                                                    height: 0.9 * root.unit;
+                                                    border-radius: self.width / 2;
+                                                    background: swatch;
+                                                    border-width: 1px;
+                                                    border-color: Theme.text-primary.with-alpha(0.2);
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            width: 100%;
+                                            height: 5.0 * root.unit;
+                                            border-radius: Theme.compact-radius;
+                                            background: Theme.background;
+                                            border-width: 1px;
+                                            border-color: Theme.card-border;
+                                            clip: true;
+
+                                            if (Theme.wallpaper.width > 0) : Image {
+                                                width: 100%;
+                                                height: 100%;
+                                                source: Theme.wallpaper;
+                                                image-fit: cover;
+                                            }
+                                            Rectangle {
+                                                width: 100%;
+                                                height: 100%;
+                                                background: @linear-gradient(180deg, #00000000 35%, #000000d9 100%);
+                                            }
+                                            VerticalLayout {
+                                                x: 0.7 * root.unit;
+                                                y: parent.height - self.height - 0.55 * root.unit;
+                                                width: parent.width - 1.4 * root.unit;
+                                                spacing: 0.04 * root.unit;
+                                                Text {
+                                                    text: @tr("Active wallpaper");
+                                                    color: #ffffffa8;
+                                                    font-size: 0.62 * root.unit;
+                                                    font-weight: 600;
+                                                }
+                                                Text {
+                                                    width: 100%;
+                                                    text: root.active-theme-name == "" ? @tr("Current theme") : root.active-theme-name;
+                                                    color: #ffffff;
+                                                    font-size: 0.9 * root.unit;
+                                                    font-weight: 700;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            width: 100%;
+                                            spacing: 0.4 * root.unit;
+                                            for choice in root.quick-themes-row1 : QuickThemeTile {
+                                                width: (parent.width - 0.8 * root.unit) / 3;
+                                                unit: root.unit;
+                                                label: choice.label;
+                                                active: root.active-theme-name == choice.name;
+                                                swatch-bg: choice.bg;
+                                                swatch-card: choice.card;
+                                                swatch-accent: choice.accent;
+                                                swatch-text: choice.text;
+                                                clicked => { root.apply-quick-theme(choice.name); }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            width: 100%;
+                                            spacing: 0.4 * root.unit;
+                                            for choice in root.quick-themes-row2 : QuickThemeTile {
+                                                width: (parent.width - 0.8 * root.unit) / 3;
+                                                unit: root.unit;
+                                                label: choice.label;
+                                                active: root.active-theme-name == choice.name;
+                                                swatch-bg: choice.bg;
+                                                swatch-card: choice.card;
+                                                swatch-accent: choice.accent;
+                                                swatch-text: choice.text;
+                                                clicked => { root.apply-quick-theme(choice.name); }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            width: 100%;
+                                            spacing: 0.4 * root.unit;
+                                            for choice in root.quick-themes-row3 : QuickThemeTile {
+                                                width: (parent.width - 0.8 * root.unit) / 3;
+                                                unit: root.unit;
+                                                label: choice.label;
+                                                active: root.active-theme-name == choice.name;
+                                                swatch-bg: choice.bg;
+                                                swatch-card: choice.card;
+                                                swatch-accent: choice.accent;
+                                                swatch-text: choice.text;
+                                                clicked => { root.apply-quick-theme(choice.name); }
+                                            }
+                                        }
+
+                                        Rectangle { vertical-stretch: 1; background: transparent; }
+
+                                        SoftButton {
+                                            width: 100%;
+                                            unit: root.unit;
+                                            height: 2.65 * root.unit;
+                                            label: @tr("Open Theme Studio");
+                                            label-font-size: 0.76 * root.unit;
+                                            show-icon: true;
+                                            icon-source: @image-url("../assets/images/icons/edit.svg");
+                                            clicked => { root.open-theme-studio(); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (root.profile-error-message != "") : Text {
+                                width: 100%;
+                                text: root.profile-error-message;
+                                color: Theme.danger;
+                                font-size: 0.78 * root.unit;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+
+                            if (root.quick-avatar-open) : Rectangle {
+                                width: 100%;
+                                height: 17.2 * root.unit;
+                                border-radius: Theme.compact-radius;
+                                background: Theme.background.with-alpha(0.7);
+                                border-width: 1px;
+                                border-color: Theme.card-border;
+                                clip: true;
+
+                                AvatarGrid {
+                                    x: (parent.width - self.width) / 2;
+                                    width: 26 * root.unit;
+                                    height: parent.height;
+                                    unit: root.unit;
+                                    rows: root.avatar-rows;
+                                    loading: root.avatars-loading;
+                                    selected-key: "";
+                                    chosen(key) => {
+                                        root.set-profile-avatar(key);
+                                        root.quick-avatar-open = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 100%;
                         height: 7 * root.unit;
-                        background: transparent;
+                        border-radius: Theme.compact-radius;
+                        background: Theme.card-background;
+                        border-width: 1px;
+                        border-color: Theme.card-border;
 
                         HorizontalLayout {
-                            spacing: 1.5 * root.unit;
+                            width: 100%;
+                            height: 100%;
+                            padding-left: 1 * root.unit;
+                            padding-right: 1 * root.unit;
+                            spacing: 1.2 * root.unit;
                             alignment: start;
 
                             Rectangle {
-                                width: 5 * root.unit;
-                                height: 5 * root.unit;
+                                width: 4.6 * root.unit;
+                                height: 4.6 * root.unit;
                                 y: (parent.height - self.height) / 2;
                                 border-radius: self.width / 2;
                                 background: Theme.overlay;
@@ -647,8 +1299,13 @@ export component SettingsPage inherits Rectangle {
                     }
                     SettingsLink {
                         unit: root.unit;
+                        label: @tr("RustySubs subtitles & SubDL");
+                        clicked => { root.open-rustysubs(); }
+                    }
+                    SettingsLink {
+                        unit: root.unit;
                         label: @tr("SETTINGS_SOURCE_CODE" => "Source code");
-                        clicked => { root.open-external-url("https://github.com/stremio/stremio-native"); }
+                        clicked => { root.open-external-url("https://github.com/m7kor/RustyStremio"); }
                     }
                     SettingsLink {
                         unit: root.unit;
@@ -674,10 +1331,15 @@ export component SettingsPage inherits Rectangle {
                         width: 100%;
                         profiles: root.local-profiles;
                         active-id: root.active-profile-id;
-                        owner-pin <=> root.profile-owner-pin;
+                        avatar-rows: root.avatar-rows;
+                        avatars-loading: root.avatars-loading;
+                        focus-edit-index <=> root.focus-edit-profile;
                         error-message: root.profile-error-message;
-                        create(name, role, pin, owner-pin) => { root.profile-manager-create(name, role, pin, owner-pin); }
-                        delete(id, owner-pin) => { root.profile-manager-delete(id, owner-pin); }
+                        create(name, role, avatar) => { root.profile-manager-create(name, role, avatar); }
+                        update(id, name, role, avatar) => { root.profile-manager-update(id, name, role, avatar); }
+                        delete(id) => { root.profile-manager-delete(id); }
+                        switch-profile(id) => { root.profile-picker-open(id); }
+                        request-avatars => { root.request-avatars(); }
                     }
                 }
 
@@ -719,6 +1381,9 @@ export component SettingsPage inherits Rectangle {
                     SettingsOption {
                         unit: root.unit;
                         label: @tr("SETTINGS_GAMEPAD" => "Enable gamepad support");
+                        description: root.gamepad-support
+                            ? (root.gamepad-connected ? root.gamepad-status : @tr("No controller detected. Connect an Xbox-compatible controller."))
+                            : @tr("Use an Xbox-compatible controller to navigate and control playback.");
                         ToggleSwitch { unit: root.unit; checked: root.gamepad-support; toggled => { root.change-gamepad-support(self.checked); } }
                     }
                     SettingsOption {
@@ -733,12 +1398,14 @@ export component SettingsPage inherits Rectangle {
                     }
                     SettingsOption {
                         unit: root.unit;
-                        label: @tr("Theme Customization & Colors");
-                        description: @tr("Customize UI colors, theme presets, and component styles.");
+                        label: @tr("Theme Studio");
+                        description: @tr("Fine-tune every color, typography, corner radius, and preview all 37 themes.");
                         PillButton {
                             width: 16 * root.unit;
                             unit: root.unit;
                             label: @tr("Open Theme Studio");
+                            show-icon: true;
+                            icon-source: @image-url("../assets/images/icons/edit.svg");
                             outlined: true;
                             clicked => { root.open-theme-studio(); }
                         }
@@ -746,7 +1413,7 @@ export component SettingsPage inherits Rectangle {
                     SettingsOption {
                         unit: root.unit;
                         label: @tr("SETTINGS_FULLSCREEN_EXIT" => "Escape key exit full screen");
-                        ToggleSwitch { unit: root.unit; checked: root.esc-exit-fullscreen; toggled => { root.esc-exit-fullscreen = self.checked; } }
+                        ToggleSwitch { unit: root.unit; checked: root.esc-exit-fullscreen; toggled => { root.esc-exit-fullscreen = self.checked; root.change-esc-exit-fullscreen(self.checked); } }
                     }
                 }
 
@@ -1557,7 +2224,6 @@ export component SettingsPage inherits Rectangle {
                     OperationsManager {
                         width: 100%;
                         height: 640px;
-                        owner-pin <=> root.operations-owner-pin;
                         backup-path <=> root.operations-backup-path;
                         diagnostic-path <=> root.operations-diagnostic-path;
                         region <=> root.operations-region;
@@ -1605,7 +2271,8 @@ export component SettingsPage inherits Rectangle {
                             { label: @tr("SETTINGS_SHORTCUT_NAVIGATE_MENUS" => "Navigate Between Menus"), value: "1 – 6" },
                             { label: @tr("SETTINGS_SHORTCUT_GO_TO_SEARCH" => "Go to Search"), value: "0" },
                             { label: @tr("SETTINGS_SHORTCUT_NAVIGATE_HISTORY" => "Navigate History"), value: "Backspace" },
-                            { label: @tr("SETTINGS_SHORTCUT_FULLSCREEN" => "Toggle Fullscreen"), value: "F" },
+                            { label: @tr("SETTINGS_SHORTCUT_FULLSCREEN" => "Toggle Fullscreen"), value: "F / F11" },
+                            { label: @tr("Command Palette"), value: "Ctrl + K" },
                             { label: @tr("SETTINGS_SHORTCUT_SHORTCUTS" => "Show Shortcuts"), value: "Ctrl + /" },
                             { label: @tr("GAMEPAD_ACTION_GUIDE" => "Gamepad Guide"), value: "Ctrl + G" },
                         ] : Rectangle {

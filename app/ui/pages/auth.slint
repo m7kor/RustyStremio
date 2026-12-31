@@ -15,7 +15,7 @@ component BrandHeader inherits Rectangle {
         y: 0px;
         width: 17.18 * root.unit;
         height: 5 * root.unit;
-        source: @image-url("../assets/images/logo.png");
+        source: @image-url("../assets/images/rustystremio_wordmark.png");
         image-fit: contain;
         opacity: 0.9;
     }
@@ -622,6 +622,9 @@ export component AuthPage inherits Rectangle {
         } else {
             root.submit-login(root.email-text, root.password-text);
         }
+        // Never retain the typed password in UI state after a submission.
+        root.password-text = "";
+        root.confirm-password-text = "";
     }
 
     function send-password-reset() {
@@ -630,5 +633,6 @@ export component AuthPage inherits Rectangle {
             return;
         }
         root.request-password-reset(root.reset-email);
+        root.reset-email = "";
     }
 }

@@ -1,6 +1,6 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { IconAction, PillButton } from "../components/button.slint";
+import { ButtonSurface, IconAction, PillButton } from "../components/button.slint";
 import { EmptyState, SkeletonBlock } from "../components/feedback.slint";
 import { AddonCardPlaceholder } from "../components/loading_placeholders.slint";
 import { SelectField } from "../components/select.slint";
@@ -249,6 +249,126 @@ component AddonCard inherits Rectangle {
     }
 }
 
+// Theme-aware community catalog entry, aligned with the rest of the shell.
+component AddonsDirectoryBanner inherits Rectangle {
+    in property <length> unit: 16px;
+    callback clicked();
+
+    height: 4.6 * root.unit;
+    background: transparent;
+
+    ButtonSurface {
+        x: 1.5 * root.unit;
+        y: 0.2 * root.unit;
+        width: parent.width - 3 * root.unit;
+        height: 4.2 * root.unit;
+        border-radius: Theme.compact-radius;
+        background: Theme.card-background;
+        border-width: 1px;
+        border-color: self.has-hover
+            ? Theme.primary-accent.with-alpha(0.55)
+            : Theme.card-border;
+        drop-shadow-blur: self.has-hover ? 18px : 0px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000055;
+        accessible-name: @tr("Open Stremio Addons website");
+        clicked => { root.clicked(); }
+
+        // Subtle accent wash on the leading edge.
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 42%;
+            height: parent.height;
+            border-radius: parent.border-radius;
+            background: @linear-gradient(90deg, Theme.primary-accent.with-alpha(0.13) 0%, #00000000 100%);
+        }
+
+        HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            padding-left: 1 * root.unit;
+            padding-right: 0.8 * root.unit;
+            spacing: 0.85 * root.unit;
+
+            Rectangle {
+                width: 2.6 * root.unit;
+                height: 2.6 * root.unit;
+                border-radius: 0.65 * root.unit;
+                background: Theme.primary-accent.with-alpha(0.14);
+                border-width: 1px;
+                border-color: Theme.primary-accent.with-alpha(0.35);
+
+                Image {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 1.65 * root.unit;
+                    height: 1.65 * root.unit;
+                    source: @image-url("../assets/images/rustystremio_symbol.png");
+                    image-fit: contain;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 0.08 * root.unit;
+
+                Text {
+                    width: 100%;
+                    text: @tr("Discover more add-ons");
+                    color: Theme.text-primary;
+                    font-size: 0.92 * root.unit;
+                    font-weight: 650;
+                    overflow: elide;
+                }
+                Text {
+                    width: 100%;
+                    text: @tr("Browse the community catalog at stremio-addons.net");
+                    color: Theme.text-muted;
+                    font-size: 0.72 * root.unit;
+                    overflow: elide;
+                }
+            }
+
+            Rectangle {
+                width: 5.2 * root.unit;
+                height: 2.25 * root.unit;
+                border-radius: 0.55 * root.unit;
+                background: Theme.primary-accent;
+                border-width: 1px;
+                border-color: Theme.primary-accent;
+
+                HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    padding-left: 0.65 * root.unit;
+                    padding-right: 0.65 * root.unit;
+                    spacing: 0.35 * root.unit;
+                    alignment: center;
+
+                    Text {
+                        text: @tr("Open");
+                        color: Theme.primary-foreground;
+                        font-size: 0.74 * root.unit;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Image {
+                        width: 0.85 * root.unit;
+                        height: 0.85 * root.unit;
+                        source: @image-url("../assets/images/icons/open-in-browser.svg");
+                        colorize: Theme.primary-foreground;
+                        image-fit: contain;
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component AddonsPage inherits Rectangle {
     width: 1280px;
     height: 720px;
@@ -262,7 +382,6 @@ export component AddonsPage inherits Rectangle {
     in-out property <bool> community-sort-open: false;
     in-out property <bool> community-category-open: false;
     in-out property <bool> community-adult-unlocked: false;
-    in-out property <string> community-owner-pin: "";
     in-out property <int> community-page: 1;
     in property <bool> loading: false;
     in property <bool> has-next-page: false;
@@ -278,8 +397,9 @@ export component AddonsPage inherits Rectangle {
     callback load-next-page;
     callback community-filters-changed(string, string, string, string);
     callback community-load-next(string, string, string, string, int);
-    callback community-unlock-adult(string, string, string, string, string);
+    callback community-unlock-adult(string, string, string, string);
     callback community-open-directory;
+    callback open-addons-website;
 
     in-out property <bool> details-open: false;
     in property <AddonItem> details-addon;
@@ -489,6 +609,12 @@ export component AddonsPage inherits Rectangle {
         }
 
 
+
+        AddonsDirectoryBanner {
+            width: parent.width;
+            unit: root.unit;
+            clicked => { root.open-addons-website(); }
+        }
 
         if (root.loading || (root.active-filter == "Stremio Addons" && root.community-loading)) : ScrollView {
             vertical-stretch: 1;

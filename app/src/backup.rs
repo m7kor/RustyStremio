@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     fs::File,
     io::{Read, Write},
-    path::Path,
+    path::{Component, Path},
 };
 
 use argon2::Argon2;
@@ -17,6 +17,7 @@ use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const BACKUP_VERSION: u32 = 1;
 const MAX_BACKUP_DATABASE_BYTES: usize = 128 * 1024 * 1024;
+const AUTH_VAULT_SENTINEL: &str = "__STREMIO_NATIVE_OS_VAULT__";
 const EXPORT_TABLES: [&str; 8] = [
     "local_profiles",
     "app_state",
@@ -99,8 +100,11 @@ pub async fn create_backup(
     secrets: Option<SecretExport>,
 ) -> Result<BackupManifestV1, BackupError> {
     let mut payload = export_database().await?;
-    // Never write Argon2 PIN hashes into plaintext `database.json` inside the ZIP.
+    // Never write Argon2 PIN hashes or Stremio session tokens into plaintext
+    // `database.json` inside the ZIP. Session tokens stay in the OS vault (or
+    // the separately encrypted `secrets.enc` block when explicitly requested).
     redact_pin_hashes(&mut payload);
+    redact_core_auth_keys(&mut payload);
     let payload_json = serde_json::to_vec(&payload).map_err(|_| BackupError::InvalidArchive)?;
     if payload_json.len() > MAX_BACKUP_DATABASE_BYTES {
         return Err(BackupError::TooLarge);
@@ -196,6 +200,8 @@ pub async fn restore(path: &Path, expected_checksum: &str) -> Result<RestorePrev
     .await
     .map_err(|_| BackupError::WorkerStopped)??;
     let result_preview = preview(manifest, &payload);
+    redact_core_auth_keys(&mut payload);
+    sanitize_restored_download_jobs(&mut payload)?;
     let mut conn = crate::db::get_conn()
         .await
         .map_err(|_| BackupError::Database)?;
@@ -203,10 +209,6 @@ pub async fn restore(path: &Path, expected_checksum: &str) -> Result<RestorePrev
         .transaction()
         .await
         .map_err(|_| BackupError::Database)?;
-    // Backups redact `pin_hash` from plaintext `database.json` for safety.
-    // Preserve live PIN hashes across restore inside the same atomic
-    // transaction so restoring a backup never disables owner/profile locks.
-    let preserved_pin_hashes = load_existing_pin_hashes(&transaction).await?;
     for table in EXPORT_TABLES.iter().rev() {
         transaction
             .execute(&format!("DELETE FROM {table}"), ())
@@ -217,7 +219,6 @@ pub async fn restore(path: &Path, expected_checksum: &str) -> Result<RestorePrev
         let rows = payload.tables.remove(table).unwrap_or_default();
         restore_table(&transaction, table, rows).await?;
     }
-    restore_preserved_pin_hashes(&transaction, &preserved_pin_hashes).await?;
     transaction
         .commit()
         .await
@@ -346,65 +347,92 @@ fn redact_pin_hashes(payload: &mut DatabasePayload) {
     }
 }
 
-async fn load_existing_pin_hashes(
-    transaction: &turso::transaction::Transaction<'_>,
-) -> Result<BTreeMap<String, String>, BackupError> {
-    let mut cursor = transaction
-        .query(
-            "SELECT id, pin_hash FROM local_profiles WHERE pin_hash IS NOT NULL",
-            (),
-        )
-        .await
-        .map_err(|_| BackupError::Database)?;
-    let mut map = BTreeMap::new();
-    while let Some(row) = cursor.next().await.map_err(|_| BackupError::Database)? {
-        if let (Ok(id), Ok(pin_hash)) = (row.get::<String>(0), row.get::<String>(1)) {
-            map.insert(id, pin_hash);
+/// Replaces any legacy plaintext Stremio session key inside exported
+/// `profile_core_storage.profile` rows with the OS-vault sentinel. The actual
+/// token is never placed in the backup database payload.
+fn redact_core_auth_keys(payload: &mut DatabasePayload) {
+    let columns = table_columns("profile_core_storage");
+    let Some(key_idx) = columns.iter().position(|col| *col == "key") else {
+        return;
+    };
+    let Some(value_idx) = columns.iter().position(|col| *col == "value") else {
+        return;
+    };
+    let Some(rows) = payload.tables.get_mut("profile_core_storage") else {
+        return;
+    };
+    for row in rows {
+        if row.get(key_idx).and_then(|cell| cell.as_str()) != Some("profile") {
+            continue;
+        }
+        let Some(serde_json::Value::String(raw)) = row.get(value_idx) else {
+            continue;
+        };
+        let Ok(mut profile) = serde_json::from_str::<serde_json::Value>(raw) else {
+            continue;
+        };
+        let Some(auth) = profile.get_mut("auth") else {
+            continue;
+        };
+        let Some(auth_object) = auth.as_object_mut() else {
+            continue;
+        };
+        let Some(key) = auth_object.get_mut("key") else {
+            continue;
+        };
+        if key.is_null() || key.as_str() == Some(AUTH_VAULT_SENTINEL) {
+            continue;
+        }
+        *key = serde_json::Value::String(AUTH_VAULT_SENTINEL.to_owned());
+        if let Ok(serialized) = serde_json::to_string(&profile)
+            && let Some(cell) = row.get_mut(value_idx)
+        {
+            *cell = serde_json::Value::String(serialized);
         }
     }
-    Ok(map)
 }
 
-async fn restore_preserved_pin_hashes(
-    transaction: &turso::transaction::Transaction<'_>,
-    preserved: &BTreeMap<String, String>,
-) -> Result<(), BackupError> {
-    for (id, pin_hash) in preserved {
-        transaction
-            .execute(
-                "UPDATE local_profiles SET pin_hash = ? WHERE id = ? AND pin_hash IS NULL",
-                vec![
-                    turso::Value::Text(pin_hash.clone()),
-                    turso::Value::Text(id.clone()),
-                ],
-            )
-            .await
-            .map_err(|_| BackupError::Database)?;
+fn download_destination_is_contained(destination: &Path) -> bool {
+    if !destination.is_absolute()
+        || destination
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return false;
+    }
+    let downloads_root = crate::paths::get().downloads();
+    destination.starts_with(downloads_root) && destination != downloads_root
+}
+
+/// Restored download jobs are untrusted input: keep every file inside the
+/// managed downloads directory and never auto-resume them. Users can review
+/// and resume paused jobs explicitly after restoring.
+fn sanitize_restored_download_jobs(payload: &mut DatabasePayload) -> Result<(), BackupError> {
+    let columns = table_columns("download_jobs");
+    let destination_idx = columns
+        .iter()
+        .position(|column| *column == "destination")
+        .ok_or(BackupError::InvalidArchive)?;
+    let state_idx = columns
+        .iter()
+        .position(|column| *column == "state")
+        .ok_or(BackupError::InvalidArchive)?;
+    let Some(rows) = payload.tables.get_mut("download_jobs") else {
+        return Ok(());
+    };
+    for row in rows {
+        let destination = row
+            .get(destination_idx)
+            .and_then(|cell| cell.as_str())
+            .ok_or(BackupError::InvalidArchive)?;
+        if !download_destination_is_contained(Path::new(destination)) {
+            return Err(BackupError::InvalidArchive);
+        }
+        if let Some(state) = row.get_mut(state_idx) {
+            *state = serde_json::Value::String("paused".to_owned());
+        }
     }
     Ok(())
-}
-
-#[cfg(test)]
-fn apply_preserved_pin_hashes(payload: &mut DatabasePayload, preserved: &BTreeMap<String, String>) {
-    let columns = table_columns("local_profiles");
-    let Some(id_idx) = columns.iter().position(|col| *col == "id") else {
-        return;
-    };
-    let Some(pin_idx) = columns.iter().position(|col| *col == "pin_hash") else {
-        return;
-    };
-    if let Some(rows) = payload.tables.get_mut("local_profiles") {
-        for row in rows {
-            let Some(id) = row.get(id_idx).and_then(|v| v.as_str()) else {
-                continue;
-            };
-            if let (Some(existing_hash), Some(cell)) = (preserved.get(id), row.get_mut(pin_idx))
-                && cell.is_null()
-            {
-                *cell = serde_json::Value::String(existing_hash.clone());
-            }
-        }
-    }
 }
 
 async fn restore_table(
@@ -733,6 +761,46 @@ mod tests {
     }
 
     #[test]
+    fn backup_redacts_plaintext_stremio_auth_keys() {
+        let mut payload = DatabasePayload {
+            tables: BTreeMap::from([(
+                "profile_core_storage".to_owned(),
+                vec![
+                    vec![
+                        serde_json::Value::String("profile-1".to_owned()),
+                        serde_json::Value::String("profile".to_owned()),
+                        serde_json::Value::String(
+                            serde_json::json!({
+                                "auth": {
+                                    "key": "super-secret-token",
+                                    "user": {"email": "viewer@example.com"}
+                                },
+                                "settings": {}
+                            })
+                            .to_string(),
+                        ),
+                    ],
+                    vec![
+                        serde_json::Value::String("profile-1".to_owned()),
+                        serde_json::Value::String("library".to_owned()),
+                        serde_json::Value::String("{\"items\":[]}".to_owned()),
+                    ],
+                ],
+            )]),
+        };
+        redact_core_auth_keys(&mut payload);
+        let profile_row = &payload.tables["profile_core_storage"][0];
+        let raw = profile_row[2].as_str().expect("row value");
+        assert!(!raw.contains("super-secret-token"));
+        let parsed: serde_json::Value = serde_json::from_str(raw).expect("json");
+        assert_eq!(parsed["auth"]["key"], AUTH_VAULT_SENTINEL);
+        assert_eq!(
+            payload.tables["profile_core_storage"][1][2],
+            serde_json::Value::String("{\"items\":[]}".to_owned())
+        );
+    }
+
+    #[test]
     fn backup_redacts_pin_hashes_from_plaintext_payload() {
         let mut tables = BTreeMap::new();
         tables.insert(
@@ -759,16 +827,29 @@ mod tests {
             payload.tables["local_profiles"][0][1],
             serde_json::json!("Owner")
         );
+    }
 
-        let mut preserved = BTreeMap::new();
-        preserved.insert(
-            "profile-1".to_owned(),
-            "$argon2id$v=19$m=19456,t=2,p=1$fakehash".to_owned(),
-        );
-        apply_preserved_pin_hashes(&mut payload, &preserved);
+    #[test]
+    fn restored_download_jobs_must_stay_in_managed_directory_and_start_paused() {
+        let downloads = crate::paths::get().downloads().to_path_buf();
+        let inside = downloads.join("episode.mkv");
+        let outside = downloads.join("..").join("outside.mkv");
+        assert!(download_destination_is_contained(&inside));
+        assert!(!download_destination_is_contained(&outside));
+        let columns = table_columns("download_jobs").len();
+        let mut row = vec![serde_json::Value::Null; columns];
+        row[4] = serde_json::json!(inside.to_string_lossy());
+        row[5] = serde_json::json!("downloading");
+        let mut payload = DatabasePayload {
+            tables: BTreeMap::from([("download_jobs".to_owned(), vec![row])]),
+        };
+        sanitize_restored_download_jobs(&mut payload).expect("valid destination");
+        assert_eq!(payload.tables["download_jobs"][0][5], "paused");
+        payload.tables.get_mut("download_jobs").unwrap()[0][4] =
+            serde_json::json!(outside.to_string_lossy());
         assert_eq!(
-            payload.tables["local_profiles"][0][4],
-            serde_json::json!("$argon2id$v=19$m=19456,t=2,p=1$fakehash")
+            sanitize_restored_download_jobs(&mut payload),
+            Err(BackupError::InvalidArchive)
         );
     }
 }

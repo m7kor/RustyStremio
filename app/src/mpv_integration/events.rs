@@ -109,6 +109,7 @@ pub(super) fn handle_event(
             );
         }
         PlaybackEvent::FileLoaded => {
+            let controller_slot = controller.clone();
             let (load_elapsed_ms, thumbnail_source, pause_restore, pending_subtitles) = {
                 let mut session = lock_session(session);
                 (
@@ -145,6 +146,13 @@ pub(super) fn handle_event(
                     preferred_lang.as_deref(),
                     proxy_external,
                 );
+                runtime_handle.spawn(crate::rustysubs::maybe_provision_for_playback(
+                    session.clone(),
+                    state_slot.clone(),
+                    controller_slot.clone(),
+                    core.clone(),
+                    ui.clone(),
+                ));
                 // Discover sidecar `.srt`/`.ass`/`.ssa`/`.vtt` subtitles inside
                 // the same torrent pack (read-only, zero piece-priority impact).
                 let (sidecar_gen, sidecar_url) = {

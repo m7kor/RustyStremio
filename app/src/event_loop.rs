@@ -232,6 +232,7 @@ pub fn install_hover_preview_callbacks(
             };
             preview.dismiss();
             crate::models::details::open_details_route(&ui, &runtime, &navigation, &meta_id);
+            crate::models::details::load_meta_details_for_video(&runtime, meta_id, None, None);
         }
     });
 
@@ -300,6 +301,7 @@ pub fn start_event_loop(
         let mut last_details_projection_fingerprint = None;
         let last_stream_fingerprint = Arc::new(std::sync::Mutex::new(None));
         let last_details_id = Arc::new(std::sync::Mutex::new(None));
+        let mut last_details_profile_generation = crate::models::details::profile_generation();
         while let Some(event) = rx.next().await {
             match event {
                 RuntimeEvent::NewState(mut fields, ..) => {
@@ -336,6 +338,17 @@ pub fn start_event_loop(
                         tracing::warn!("failed to read runtime model on state update");
                         continue;
                     };
+                    let details_profile_generation = crate::models::details::profile_generation();
+                    if details_profile_generation != last_details_profile_generation {
+                        last_details_profile_generation = details_profile_generation;
+                        last_details_projection_fingerprint = None;
+                        if let Ok(mut fingerprint) = last_stream_fingerprint.lock() {
+                            *fingerprint = None;
+                        }
+                        if let Ok(mut last_id) = last_details_id.lock() {
+                            *last_id = None;
+                        }
+                    }
                     let discord_enabled = model.ctx.profile.settings.discord_rpc_enabled;
                     if last_discord_enabled != Some(discord_enabled) {
                         last_discord_enabled = Some(discord_enabled);
@@ -766,6 +779,11 @@ pub fn start_event_loop(
                                     ui.set_username("".into());
                                     ui.set_has_avatar_image(false);
                                 }
+                                // Resolve routing only after the first auth projection so
+                                // signed-in users land straight on Board without an AuthPage flash.
+                                if !ui.get_auth_route_ready() {
+                                    ui.set_auth_route_ready(true);
+                                }
                             }
 
                             if let Some(event) = event_modal {
@@ -1073,22 +1091,91 @@ pub fn start_event_loop(
     });
 }
 
+fn user_facing_core_error(raw: &str) -> Option<String> {
+    let lower = raw.to_ascii_lowercase();
+    // Logged-out or expired profiles routinely produce these API errors while
+    // the Stremio account transitions to the login screen. Keep the login page
+    // clean instead of exposing internal debug payloads.
+    if lower.contains("session does not exist") || lower.contains("usernotloggedin") {
+        return None;
+    }
+    if lower.contains("fetch(")
+        || lower.contains("error sending request")
+        || lower.contains("timed out")
+        || lower.contains("dns error")
+    {
+        return Some("Couldn't reach Stremio. Check your connection and try again.".to_owned());
+    }
+    // Extract the server-provided human message from APIError debug payloads
+    // (`API(APIError { message: "...", code: N })`) instead of showing the
+    // full internal enum/stack. Keep it short and control-character free.
+    if let Some(start) = raw.find("message: \"") {
+        let rest = &raw[start + "message: \"".len()..];
+        if let Some(end) = rest.find('"') {
+            let text = rest[..end].trim();
+            if !text.is_empty() {
+                let clean: String = text
+                    .chars()
+                    .filter(|character| !character.is_control())
+                    .take(180)
+                    .collect();
+                return Some(clean);
+            }
+        }
+    }
+    if lower.contains("api(") || lower.contains("env(") || lower.contains("error") {
+        return Some("Something went wrong. Please try again.".to_owned());
+    }
+    Some("Something went wrong. Please try again.".to_owned())
+}
+
 fn handle_core_event(event: Event, ui_weak: &slint::Weak<MainWindow>) {
     if let Event::Error { error, .. } = &event {
         let message = format!("{error:?}");
         tracing::warn!(error = %message, "core error event received");
-        let ui_weak = ui_weak.clone();
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                ui.set_error_message(message.into());
-                ui.set_loading(false);
-                ui.set_details_loading(false);
-            }
-        });
+        let user_visible = user_facing_core_error(&message);
+        if let Some(message) = user_visible {
+            let ui_weak = ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_error_message(message.into());
+                    ui.set_loading(false);
+                }
+            });
+        }
     } else {
         // Core event payloads can contain credentials, profile identifiers,
         // and very large library ID lists. The state projections below provide
         // actionable diagnostics without serializing those payloads to disk.
         tracing::debug!("core event received");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::user_facing_core_error;
+
+    #[test]
+    fn core_errors_are_converted_to_clean_user_messages() {
+        assert_eq!(
+            user_facing_core_error(
+                "API(APIError { message: \"Invalid email or password\", code: 2 })"
+            ),
+            Some("Invalid email or password".to_owned())
+        );
+        assert_eq!(
+            user_facing_core_error(
+                "API(APIError { message: \"Session does not exist\", code: 1 })"
+            ),
+            None
+        );
+        assert_eq!(user_facing_core_error("Other(UserNotLoggedIn)"), None);
+        assert_eq!(
+            user_facing_core_error("Fetch(\"error sending request for url\")"),
+            Some("Couldn't reach Stremio. Check your connection and try again.".to_owned())
+        );
+        let generic =
+            user_facing_core_error("Env(StorageWriteError(\"detail\"))").expect("generic fallback");
+        assert!(!generic.contains("StorageWriteError"));
     }
 }

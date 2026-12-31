@@ -3,6 +3,7 @@ use futures::{FutureExt, future};
 use http::Request;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
+use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::sync::{
     Arc, LazyLock, OnceLock, RwLock,
@@ -10,7 +11,7 @@ use std::sync::{
     mpsc::{Receiver, SyncSender, TrySendError},
 };
 use tokio::runtime::Handle;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use stremio_core::{
     constants::PROFILE_STORAGE_KEY,
@@ -343,9 +344,30 @@ impl DesktopEnv {
 }
 
 static DB: OnceLock<RwLock<Option<turso::Database>>> = OnceLock::new();
-static DB_CONNECTION: LazyLock<RwLock<Option<turso::Connection>>> =
-    LazyLock::new(|| RwLock::new(None));
-static DB_CONNECTION_INIT: AsyncMutex<()> = AsyncMutex::const_new(());
+static CORE_DB_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+const CORE_DB_SLOTS: usize = 6;
+static CORE_DB_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+pub(crate) struct CoreDbConnection {
+    // `conn` is declared before `_permit` so the SQLite connection is dropped
+    // before the concurrency slot is returned to the semaphore.
+    conn: turso::Connection,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl Deref for CoreDbConnection {
+    type Target = turso::Connection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.conn
+    }
+}
+
+impl DerefMut for CoreDbConnection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.conn
+    }
+}
 static CREDENTIAL_STORE: OnceLock<Arc<dyn credential_store::CredentialStore>> = OnceLock::new();
 static ACTIVE_PROFILE_ID: LazyLock<RwLock<String>> =
     LazyLock::new(|| RwLock::new("default".to_owned()));
@@ -435,6 +457,63 @@ pub async fn delete_profile_credential(profile_id: &str) -> Result<(), EnvError>
     }
 }
 
+/// Migrates legacy plaintext Stremio auth keys stored in `profile_core_storage`
+/// into the OS credential vault for every local profile, replacing the stored
+/// key with the vault sentinel. Safe to call on every startup; already
+/// migrated or signed-out profiles are left untouched.
+pub async fn migrate_stored_profile_credentials() -> Result<usize, EnvError> {
+    let mut conn = get_db_conn().await?;
+    let mut rows = conn
+        .query(
+            "SELECT profile_id, value FROM profile_core_storage WHERE key = ?",
+            [PROFILE_STORAGE_KEY],
+        )
+        .await
+        .map_err(|error| EnvError::StorageReadError(error.to_string()))?;
+    let mut pending = Vec::new();
+    while let Some(row) = rows
+        .next()
+        .await
+        .map_err(|error| EnvError::StorageReadError(error.to_string()))?
+    {
+        let profile_id: String = row
+            .get(0)
+            .map_err(|error| EnvError::StorageReadError(error.to_string()))?;
+        let raw: String = row
+            .get(1)
+            .map_err(|error| EnvError::StorageReadError(error.to_string()))?;
+        let Ok(mut profile) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let Some(key) = profile_auth_key(&mut profile) else {
+            continue;
+        };
+        if key.is_null() || key.as_str() == Some(AUTH_VAULT_SENTINEL) {
+            continue;
+        }
+        let secret = serde_json::to_vec(key).map_err(|error| EnvError::Serde(error.to_string()))?;
+        pending.push((profile_id, profile, secret));
+    }
+    drop(rows);
+    let migrated = pending.len();
+    for (profile_id, mut profile, secret) in pending {
+        let reference = vault_reference(&profile_id)?;
+        credential_store()
+            .put(
+                &reference,
+                credential_store::SecretKind::StremioAuth,
+                credential_store::SecretValue::new(secret),
+            )
+            .await
+            .map_err(|error| credential_error("migrate profile credential", error))?;
+        if let Some(key) = profile_auth_key(&mut profile) {
+            *key = serde_json::Value::String(AUTH_VAULT_SENTINEL.to_owned());
+        }
+        persist_profile_row(&mut conn, &profile_id, &profile).await?;
+    }
+    Ok(migrated)
+}
+
 async fn prepare_profile_for_storage(
     profile_id: &str,
     value: &mut serde_json::Value,
@@ -456,46 +535,18 @@ async fn prepare_profile_for_storage(
             *key = serde_json::Value::String(AUTH_VAULT_SENTINEL.to_owned());
             Ok(())
         }
-        None => credential_store()
-            .delete(&reference)
-            .await
-            .map_err(|error| credential_error("delete profile credential", error)),
+        None => match credential_store().delete(&reference).await {
+            Ok(()) | Err(credential_store::CredentialError::Missing) => Ok(()),
+            Err(error) => Err(credential_error("delete profile credential", error)),
+        },
     }
 }
 
-async fn rehydrate_profile_from_vault(
-    conn: &mut turso::Connection,
+async fn persist_profile_row(
+    conn: &mut CoreDbConnection,
     profile_id: &str,
-    raw: &mut serde_json::Value,
+    raw: &serde_json::Value,
 ) -> Result<(), EnvError> {
-    let Some(key) = profile_auth_key(raw) else {
-        return Ok(());
-    };
-    let reference = vault_reference(profile_id)?;
-    if key.as_str() == Some(AUTH_VAULT_SENTINEL) {
-        let secret = credential_store()
-            .get(&reference)
-            .await
-            .map_err(|error| credential_error("read profile credential", error))?;
-        *key = serde_json::from_slice(secret.expose())
-            .map_err(|error| EnvError::Serde(error.to_string()))?;
-        return Ok(());
-    }
-
-    // One-time plaintext migration: write the native vault first, then replace
-    // the SQLite value within a transaction before returning hydrated data.
-    let plaintext = key.clone();
-    let secret =
-        serde_json::to_vec(&plaintext).map_err(|error| EnvError::Serde(error.to_string()))?;
-    credential_store()
-        .put(
-            &reference,
-            credential_store::SecretKind::StremioAuth,
-            credential_store::SecretValue::new(secret),
-        )
-        .await
-        .map_err(|error| credential_error("migrate profile credential", error))?;
-    *key = serde_json::Value::String(AUTH_VAULT_SENTINEL.to_owned());
     let redacted =
         serde_json::to_string(raw).map_err(|error| EnvError::Serde(error.to_string()))?;
     let transaction = conn
@@ -520,6 +571,70 @@ async fn rehydrate_profile_from_vault(
         .commit()
         .await
         .map_err(|error| EnvError::StorageWriteError(error.to_string()))?;
+    Ok(())
+}
+
+async fn rehydrate_profile_from_vault(
+    conn: &mut CoreDbConnection,
+    profile_id: &str,
+    raw: &mut serde_json::Value,
+) -> Result<(), EnvError> {
+    let is_sentinel = profile_auth_key(raw)
+        .and_then(|key| key.as_str())
+        .is_some_and(|value| value == AUTH_VAULT_SENTINEL);
+    if profile_auth_key(raw).is_none() {
+        return Ok(());
+    }
+    let reference = vault_reference(profile_id)?;
+    if is_sentinel {
+        let secret = match credential_store().get(&reference).await {
+            Ok(secret) => secret,
+            Err(credential_store::CredentialError::Missing) => {
+                // The vault entry was removed outside the app (or on another
+                // machine). Do not fail the whole profile load; normalize the
+                // stored profile to a signed-out state and clear the stale
+                // sentinel reference.
+                tracing::warn!(
+                    profile = %profile_id,
+                    "Stored Stremio session is missing from the OS credential vault; continuing signed out"
+                );
+                if let Some(object) = raw.as_object_mut() {
+                    object.insert("auth".to_owned(), serde_json::Value::Null);
+                }
+                persist_profile_row(conn, profile_id, raw).await?;
+                return Ok(());
+            }
+            Err(error) => {
+                return Err(credential_error("read profile credential", error));
+            }
+        };
+        if let Some(key) = profile_auth_key(raw) {
+            *key = serde_json::from_slice(secret.expose())
+                .map_err(|error| EnvError::Serde(error.to_string()))?;
+        }
+        return Ok(());
+    }
+
+    // One-time plaintext migration: write the native vault first, then replace
+    // the SQLite value within a transaction before returning hydrated data.
+    let plaintext = match profile_auth_key(raw) {
+        Some(key) => key.clone(),
+        None => return Ok(()),
+    };
+    let secret =
+        serde_json::to_vec(&plaintext).map_err(|error| EnvError::Serde(error.to_string()))?;
+    credential_store()
+        .put(
+            &reference,
+            credential_store::SecretKind::StremioAuth,
+            credential_store::SecretValue::new(secret),
+        )
+        .await
+        .map_err(|error| credential_error("migrate profile credential", error))?;
+    if let Some(key) = profile_auth_key(raw) {
+        *key = serde_json::Value::String(AUTH_VAULT_SENTINEL.to_owned());
+    }
+    persist_profile_row(conn, profile_id, raw).await?;
     if let Some(key) = profile_auth_key(raw) {
         *key = plaintext;
     }
@@ -592,16 +707,47 @@ pub fn install_database(database: turso::Database) -> Result<(), DatabaseAlready
         .map_err(|_| DatabaseAlreadyInstalled)
 }
 
-pub(crate) async fn get_db_conn() -> Result<turso::Connection, EnvError> {
-    if let Some(conn) = read_database_slot(&DB_CONNECTION) {
-        return Ok(conn);
+pub(crate) async fn get_db_conn() -> Result<CoreDbConnection, EnvError> {
+    if CORE_DB_SHUTTING_DOWN.load(Ordering::Acquire) {
+        return Err(EnvError::Other(
+            "application database is shutting down".to_owned(),
+        ));
     }
-
-    let _initializing = DB_CONNECTION_INIT.lock().await;
-    if let Some(conn) = read_database_slot(&DB_CONNECTION) {
-        return Ok(conn);
+    // Bound concurrent core connections: each connection carries its own page
+    // cache, and catalog/meta bursts can otherwise open an unbounded number of
+    // short-lived connections. Sharing one Turso connection is not an option
+    // because concurrent use of the same connection is forbidden; a small
+    // semaphore keeps connections independent while bounding memory/WAL
+    // contention, and shutdown drains the slots before checkpointing.
+    let semaphore = CORE_DB_SEMAPHORE
+        .get_or_init(|| Arc::new(Semaphore::new(CORE_DB_SLOTS)))
+        .clone();
+    let permit = loop {
+        if CORE_DB_SHUTTING_DOWN.load(Ordering::Acquire) {
+            return Err(EnvError::Other(
+                "application database is shutting down".to_owned(),
+            ));
+        }
+        match tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            semaphore.clone().acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => break permit,
+            Ok(Err(_)) => {
+                return Err(EnvError::Other(
+                    "application database is shutting down".to_owned(),
+                ));
+            }
+            Err(_) => continue,
+        }
+    };
+    if CORE_DB_SHUTTING_DOWN.load(Ordering::Acquire) {
+        return Err(EnvError::Other(
+            "application database is shutting down".to_owned(),
+        ));
     }
-
     let db = DB.get().and_then(read_database_slot).ok_or_else(|| {
         EnvError::Other(
             "application database must be installed before core storage is used".to_owned(),
@@ -612,16 +758,15 @@ pub(crate) async fn get_db_conn() -> Result<turso::Connection, EnvError> {
         "PRAGMA foreign_keys = ON;
          PRAGMA synchronous = NORMAL;
          PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -10000;
-         PRAGMA busy_timeout = 1000;",
+         PRAGMA cache_size = -2000;
+         PRAGMA busy_timeout = 5000;",
     )
     .await
     .map_err(|e| EnvError::Other(e.to_string()))?;
-    *DB_CONNECTION
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(conn.clone());
-
-    Ok(conn)
+    Ok(CoreDbConnection {
+        conn,
+        _permit: permit,
+    })
 }
 
 fn read_database_slot<T: Clone>(slot: &RwLock<Option<T>>) -> Option<T> {
@@ -630,19 +775,36 @@ fn read_database_slot<T: Clone>(slot: &RwLock<Option<T>>) -> Option<T> {
         .clone()
 }
 
-/// Prevents new core-storage database work and releases its retained handles.
+/// Prevents new core-storage database work, drains in-flight connections, and
+/// releases the retained database handle before the app checkpoints WAL.
 pub async fn shutdown_database() {
-    let _initializing = DB_CONNECTION_INIT.lock().await;
-    DB_CONNECTION
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
-    if let Some(database) = DB.get() {
-        database
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-    }
+    CORE_DB_SHUTTING_DOWN.store(true, Ordering::Release);
+    // Wait briefly for all bounded connection slots to return. New callers
+    // are already rejected by the atomic flag above, and waiting callers poll
+    // the flag every 50ms, so this drain converges quickly.
+    let drained = if let Some(semaphore) = CORE_DB_SEMAPHORE.get() {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            semaphore.clone().acquire_many_owned(CORE_DB_SLOTS as u32),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+    } else {
+        None
+    };
+    let Some(database) = DB.get() else {
+        drop(drained);
+        return;
+    };
+    let taken = match database.try_write() {
+        Ok(mut slot) => slot.take(),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner().take(),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    };
+    // Drop the handle outside the write guard, then release drained slots.
+    drop(taken);
+    drop(drained);
 }
 
 /// Runs bounded age/LRU maintenance for the shared HTTP response cache.
@@ -670,9 +832,12 @@ impl Env for DesktopEnv {
         key: &str,
     ) -> TryEnvFuture<Option<T>> {
         let key = key.to_owned();
+        // Bind the profile scope at call creation time, not when the future is
+        // first polled: an in-flight operation from the previous profile must
+        // never read the newly selected profile's storage after a switch.
+        let profile_id = active_profile_scope();
         async move {
             let mut conn = get_db_conn().await?;
-            let profile_id = active_profile_scope();
             let mut rows = conn
                 .query(
                     "SELECT value FROM profile_core_storage WHERE profile_id = ? AND key = ?",
@@ -718,9 +883,11 @@ impl Env for DesktopEnv {
             },
             None => None,
         };
+        // Capture the profile scope now so an operation queued by the old
+        // profile can never write into the newly selected profile's storage.
+        let profile_id = active_profile_scope();
         async move {
             let conn = get_db_conn().await?;
-            let profile_id = active_profile_scope();
             if key == PROFILE_STORAGE_KEY && value_json.is_none() {
                 let reference = vault_reference(&profile_id)?;
                 credential_store()

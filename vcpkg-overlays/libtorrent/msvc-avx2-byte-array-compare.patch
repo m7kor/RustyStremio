@@ -1,0 +1,91 @@
+diff --git a/src/ip_filter.cpp b/src/ip_filter.cpp
+--- a/src/ip_filter.cpp
++++ b/src/ip_filter.cpp
+@@ -72,6 +72,18 @@
+ 	}
+ 
+ namespace aux {
++
++	template <typename Addr>
++	bool addr_equal_safe(Addr const& lhs, Addr const& rhs)
++	{
++		auto const* a = reinterpret_cast<unsigned char const volatile*>(&lhs);
++		auto const* b = reinterpret_cast<unsigned char const*>(&rhs);
++		for (std::size_t i = 0; i < sizeof(Addr); ++i)
++		{
++			if (a[i] != b[i]) return false;
++		}
++		return true;
++	}
+ 
+ 	template <typename Addr>
+ 	Addr zero()
+@@ -149,15 +161,17 @@
+ 	template <typename Addr>
+ 	bool filter_impl<Addr>::empty() const
+ 	{
+-		return m_access_list.empty()
+-			|| (m_access_list.size() == 1 && *m_access_list.begin() == range(zero<Addr>(), 0));
++		if (m_access_list.empty()) return true;
++		if (m_access_list.size() != 1) return false;
++		range const& only = *m_access_list.begin();
++		return only.access == 0 && addr_equal_safe(only.start, zero<Addr>());
+ 	}
+ 
+ 	template <typename Addr>
+ 	void filter_impl<Addr>::add_rule(Addr first, Addr last, std::uint32_t const flags)
+ 	{
+ 		TORRENT_ASSERT(!m_access_list.empty());
+-		TORRENT_ASSERT(first < last || first == last);
++		TORRENT_ASSERT(first < last || addr_equal_safe(first, last));
+ 
+ 		auto i = m_access_list.upper_bound(first);
+ 		auto j = m_access_list.upper_bound(last);
+@@ -170,7 +184,7 @@
+ 		std::uint32_t first_access = i->access;
+ 		std::uint32_t last_access = std::prev(j)->access;
+ 
+-		if (i->start != first && first_access != flags)
++		if (!addr_equal_safe(i->start, first) && first_access != flags)
+ 		{
+ 			i = m_access_list.insert(i, range(first, flags));
+ 		}
+@@ -183,7 +197,7 @@
+ 		TORRENT_ASSERT(i != m_access_list.end());
+ 
+ 		if (i != j) m_access_list.erase(std::next(i), j);
+-		if (i->start == first)
++		if (addr_equal_safe(i->start, first))
+ 		{
+ 			// This is an optimization over erasing and inserting a new element
+ 			// here.
+@@ -198,9 +212,9 @@
+ 		}
+ 
+ 		if ((j != m_access_list.end()
+-				&& minus_one(j->start) != last)
++				&& !addr_equal_safe(minus_one(j->start), last))
+ 			|| (j == m_access_list.end()
+-				&& last != max_addr<Addr>()))
++				&& !addr_equal_safe(last, max_addr<Addr>())))
+ 		{
+ 			TORRENT_ASSERT(j == m_access_list.end() || last < minus_one(j->start));
+ 			if (last_access != flags)
+diff --git a/src/enum_net.cpp b/src/enum_net.cpp
+--- a/src/enum_net.cpp
++++ b/src/enum_net.cpp
+@@ -597,7 +597,13 @@
+ 				b1[i] &= m[i];
+ 				b2[i] &= m[i];
+ 			}
+-			return b1 == b2;
++			for (std::size_t i = 0; i < b1.size(); ++i)
++			{
++				unsigned char const volatile* a = &b1[i];
++				unsigned char const* b = &b2[i];
++				if (*a != *b) return false;
++			}
++			return true;
+ 		}
+ 		return (a1.to_v4().to_uint() & mask.to_v4().to_uint())
+ 			== (a2.to_v4().to_uint() & mask.to_v4().to_uint());

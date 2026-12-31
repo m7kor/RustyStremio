@@ -285,7 +285,7 @@ pub fn setup(ui: &MainWindow, runtime: &Arc<Runtime<DesktopEnv, AppModel>>) {
     ui.on_request_password_reset({
         move |email| {
             if !is_valid_email(email.as_str()) {
-                tracing::warn!(%email, "ignored password reset for an invalid email address");
+                tracing::warn!("ignored password reset for an invalid email address");
                 return;
             }
             let mut reset_url = match url::Url::parse(&format!("{STREMIO_URL}/reset-password/")) {
@@ -312,13 +312,31 @@ pub fn setup(ui: &MainWindow, runtime: &Arc<Runtime<DesktopEnv, AppModel>>) {
             let rt = runtime.clone();
             let ui_weak = ui_weak.clone();
             tokio::spawn(async move {
+                let active_profile = crate::profiles::active_profile_id().await.ok();
                 rt.dispatch(RuntimeAction {
                     field: None,
                     action: Action::Ctx(ActionCtx::Logout),
                 });
+                // Logout must not leave credentials or cached secrets behind:
+                // clear the cached provider key and remove the Stremio auth
+                // token from the OS vault immediately. The subsequent core
+                // profile save is normalized to auth = null.
+                crate::secure_settings::clear_session_secrets();
+                if let Some(profile_id) = active_profile
+                    && let Err(error) =
+                        core_env::delete_profile_credential(profile_id.as_str()).await
+                {
+                    tracing::warn!(
+                        %error,
+                        "failed to remove Stremio credential from the OS vault during logout"
+                    );
+                }
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_weak.upgrade() {
                         ui.set_username("".into());
+                        ui.set_avatar_image(slint::Image::default());
+                        ui.set_has_avatar_image(false);
+                        ui.set_error_message("".into());
                     }
                 });
             });

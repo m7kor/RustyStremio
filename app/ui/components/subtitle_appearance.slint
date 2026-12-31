@@ -1,0 +1,578 @@
+import { Theme } from "../theme.slint";
+import { ButtonSurface, SoftButton } from "button.slint";
+import { Checkbox } from "checkbox.slint";
+
+component AppearanceColorRow inherits Rectangle {
+    in property <length> unit: Theme.root-font-size;
+    in property <string> label;
+    in property <[color]> palette: [];
+    in-out property <int> selected-index: 0;
+    callback selected(int);
+
+    height: 2.15 * root.unit;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 0.5 * root.unit;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: Theme.text-secondary;
+            font-size: 0.78 * root.unit;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        HorizontalLayout {
+            spacing: 0.3 * root.unit;
+            alignment: end;
+
+            for palette-color[index] in root.palette : ButtonSurface {
+                width: 1.45 * root.unit;
+                height: 1.45 * root.unit;
+                y: (parent.height - self.height) / 2;
+                border-radius: self.width / 2;
+                background: index == root.selected-index ? Theme.secondary-accent : transparent;
+                clicked => {
+                    root.selected-index = index;
+                    root.selected(index);
+                }
+
+                Rectangle {
+                    x: 0.18 * root.unit;
+                    y: 0.18 * root.unit;
+                    width: parent.width - 0.36 * root.unit;
+                    height: parent.height - 0.36 * root.unit;
+                    border-radius: self.width / 2;
+                    background: palette-color;
+                    border-width: 1px;
+                    border-color: #FFFFFF40;
+                }
+            }
+        }
+    }
+}
+
+component AppearanceStepper inherits Rectangle {
+    in property <length> unit: Theme.root-font-size;
+    in property <string> label;
+    in property <string> value-suffix: "";
+    in-out property <float> value: 0.0;
+    in property <float> step: 1.0;
+    in property <float> minimum: 0.0;
+    in property <float> maximum: 100.0;
+    callback changed(float);
+
+    height: 2.2 * root.unit;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 0.5 * root.unit;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: Theme.text-secondary;
+            font-size: 0.78 * root.unit;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Rectangle {
+            width: 10.2 * root.unit;
+            height: 2 * root.unit;
+            y: (parent.height - self.height) / 2;
+            border-radius: 1 * root.unit;
+            background: Theme.overlay;
+            clip: true;
+
+            HorizontalLayout {
+                ButtonSurface {
+                    width: 2.1 * root.unit;
+                    height: 2 * root.unit;
+                    border-radius: 1 * root.unit;
+                    background: self.has-hover ? Theme.overlay-pressed : Theme.overlay-hover;
+                    Text {
+                        text: "-";
+                        color: Theme.text-primary;
+                        font-size: 1 * root.unit;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    clicked => {
+                        root.value = max(root.minimum, round((root.value - root.step) * 100.0) / 100.0);
+                        root.changed(root.value);
+                    }
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: (round(root.value * 10.0) / 10.0) + root.value-suffix;
+                    color: Theme.text-primary;
+                    font-size: 0.76 * root.unit;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                ButtonSurface {
+                    width: 2.1 * root.unit;
+                    height: 2 * root.unit;
+                    border-radius: 1 * root.unit;
+                    background: self.has-hover ? Theme.overlay-pressed : Theme.overlay-hover;
+                    Text {
+                        text: "+";
+                        color: Theme.text-primary;
+                        font-size: 1 * root.unit;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    clicked => {
+                        root.value = min(root.maximum, round((root.value + root.step) * 100.0) / 100.0);
+                        root.changed(root.value);
+                    }
+                }
+            }
+        }
+    }
+}
+
+component PreviewSubtitleText inherits Text {
+    in property <length> unit: Theme.root-font-size;
+    in property <string> family: "";
+    in property <float> scale-percent: 100.0;
+    in property <color> fill-color: #FFFFFF;
+    in property <float> layer-opacity: 1.0;
+
+    font-family: root.family;
+    font-size: root.unit * (0.95 * root.scale-percent / 100.0);
+    color: root.fill-color;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+    wrap: word-wrap;
+    opacity: root.layer-opacity;
+}
+
+export component SubtitleAppearanceCard inherits Rectangle {
+    in property <length> unit: Theme.root-font-size;
+    in property <image> poster;
+    in property <string> live-text: "";
+    in property <string> live-source: "";
+    in-out property <int> font-idx: 0;
+    in property <[string]> font-labels: ["Default", "Arial", "Segoe UI", "Tahoma", "Noto Sans Arabic", "Noto Sans", "Roboto", "Cairo", "Tajawal", "Amiri", "Dubai", "Times New Roman", "Verdana"];
+    in-out property <int> text-color-idx: 0;
+    in-out property <int> border-color-idx: 0;
+    in-out property <float> border-size: 2.0;
+    in-out property <float> shadow-offset: 1.0;
+    in-out property <int> back-color-idx: 0;
+    in-out property <float> back-opacity: 0.0;
+    in-out property <float> size-percent: 100.0;
+    in-out property <float> offset-percent: 5.0;
+    in-out property <bool> override-ass: false;
+
+    callback change-font(int);
+    callback change-text-color(int);
+    callback change-border-color(int);
+    callback change-border-size(float);
+    callback change-shadow-offset(float);
+    callback change-back-color(int);
+    callback change-back-opacity(float);
+    callback change-size(float);
+    callback change-offset(float);
+    callback change-override-ass(bool);
+    callback reset;
+
+    private property <[color]> text-palette: [#FFFFFF, #FFE066, #7FE3FF, #98F5B1, #FFB86C, #FF9ECD];
+    private property <[color]> outline-palette: [#000000, #1F2937, #0B3D91, #3B0764];
+    private property <[color]> background-palette: [#000000, #0F172A, #1E1E2E, #374151];
+
+    height: 32.5 * root.unit;
+    background: Theme.card-background;
+    border-radius: Theme.border-radius;
+    border-width: 1px;
+    border-color: Theme.card-border;
+    clip: false;
+
+    pure function preview-text-color() -> color {
+        return root.text-color-idx >= 0 && root.text-color-idx < root.text-palette.length
+            ? root.text-palette[root.text-color-idx]
+            : #FFFFFF;
+    }
+
+    pure function preview-outline-color() -> color {
+        return root.border-color-idx >= 0 && root.border-color-idx < root.outline-palette.length
+            ? root.outline-palette[root.border-color-idx]
+            : #000000;
+    }
+
+    pure function preview-background-color() -> color {
+        return root.back-color-idx >= 0 && root.back-color-idx < root.background-palette.length
+            ? root.background-palette[root.back-color-idx]
+            : #000000;
+    }
+
+    pure function preview-font-family() -> string {
+        return root.font-idx > 0 && root.font-idx < root.font-labels.length
+            ? root.font-labels[root.font-idx]
+            : "";
+    }
+
+    pure function preview-top(box-height: length) -> length {
+        let offset = min(100.0, max(0.0, root.offset-percent));
+        let free = max(0px, box-height - 7.2 * root.unit - 1.4 * root.unit);
+        return 0.7 * root.unit + free * ((100.0 - offset) / 100.0);
+    }
+
+    content := VerticalLayout {
+        x: root.unit;
+        y: root.unit;
+        width: parent.width - 2 * root.unit;
+        height: parent.height - 2 * root.unit;
+        alignment: start;
+        spacing: 0.55 * root.unit;
+
+        Text {
+            text: @tr("Subtitle appearance");
+            color: Theme.primary-foreground;
+            font-size: 0.98 * root.unit;
+            font-weight: 700;
+        }
+
+        Text {
+            text: @tr("Customize the Arabic subtitle font, colors, background, shadow, size and position. Changes apply instantly and are saved to this profile.");
+            color: Theme.text-muted;
+            font-size: 0.76 * root.unit;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: 1.1 * root.unit;
+
+            // Live preview column
+            VerticalLayout {
+                width: 21.5 * root.unit;
+                spacing: 0.45 * root.unit;
+
+                Text {
+                    text: @tr("Live preview");
+                    color: Theme.text-muted;
+                    font-size: 0.74 * root.unit;
+                    font-weight: 600;
+                }
+
+                Rectangle {
+                    width: parent.width;
+                    height: 13.5 * root.unit;
+                    border-radius: Theme.compact-radius;
+                    border-width: 1px;
+                    border-color: Theme.card-border;
+                    background: @linear-gradient(135deg, #1B172B 0%, #0B0912 100%);
+                    clip: true;
+
+                    if (root.poster.width > 0) : Image {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.poster;
+                        image-fit: cover;
+                        opacity: 0.65;
+                    }
+
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        background: #08070F66;
+                    }
+
+                    Rectangle {
+                        x: 0.7 * root.unit;
+                        y: 0.7 * root.unit;
+                        width: parent.width - 1.4 * root.unit;
+                        height: 0.25 * root.unit;
+                        border-radius: 0.12 * root.unit;
+                        background: Theme.overlay;
+                    }
+
+                    Rectangle {
+                        x: 0.5 * root.unit;
+                        y: root.preview-top(parent.height);
+                        width: parent.width - 1.0 * root.unit;
+                        height: 7.2 * root.unit;
+                        border-radius: 0.55 * root.unit;
+                        background: root.preview-background-color();
+                        opacity: root.back-opacity / 100.0;
+                    }
+
+                    PreviewSubtitleText {
+                        x: 0.8 * root.unit - (root.border-size * 0.08 + 0.01) * root.unit;
+                        y: root.preview-top(parent.height) - (root.border-size * 0.08 + 0.01) * root.unit;
+                        width: parent.width - 1.6 * root.unit;
+                        height: 7.2 * root.unit;
+                        unit: root.unit;
+                        family: root.preview-font-family();
+                        scale-percent: root.size-percent;
+                        fill-color: root.preview-outline-color();
+                        layer-opacity: 0.9;
+                        text: root.live-text != "" ? root.live-text : "مرحباً بك في RustySubs";
+                    }
+                    PreviewSubtitleText {
+                        x: 0.8 * root.unit + (root.border-size * 0.08 + 0.01) * root.unit;
+                        y: root.preview-top(parent.height) + (root.border-size * 0.08 + 0.01) * root.unit;
+                        width: parent.width - 1.6 * root.unit;
+                        height: 7.2 * root.unit;
+                        unit: root.unit;
+                        family: root.preview-font-family();
+                        scale-percent: root.size-percent;
+                        fill-color: root.preview-outline-color();
+                        layer-opacity: 0.9;
+                        text: root.live-text != "" ? root.live-text : "مرحباً بك في RustySubs";
+                    }
+                    PreviewSubtitleText {
+                        x: 0.8 * root.unit;
+                        y: root.preview-top(parent.height) + root.shadow-offset * 0.06 * root.unit;
+                        width: parent.width - 1.6 * root.unit;
+                        height: 7.2 * root.unit;
+                        unit: root.unit;
+                        family: root.preview-font-family();
+                        scale-percent: root.size-percent;
+                        fill-color: root.preview-outline-color();
+                        layer-opacity: 0.55;
+                        text: root.live-text != "" ? root.live-text : "مرحباً بك في RustySubs";
+                    }
+                    PreviewSubtitleText {
+                        x: 0.8 * root.unit;
+                        y: root.preview-top(parent.height);
+                        width: parent.width - 1.6 * root.unit;
+                        height: 7.2 * root.unit;
+                        unit: root.unit;
+                        family: root.preview-font-family();
+                        scale-percent: root.size-percent;
+                        fill-color: root.preview-text-color();
+                        text: root.live-text != "" ? root.live-text : "مرحباً بك في RustySubs";
+                    }
+                }
+
+                Text {
+                    text: root.live-source != "" ? root.live-source : @tr("Preview sample");
+                    color: Theme.primary-accent;
+                    font-size: 0.68 * root.unit;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: @tr("Changes apply live and are saved to this profile.");
+                    color: Theme.text-muted;
+                    font-size: 0.68 * root.unit;
+                    wrap: word-wrap;
+                }
+            }
+
+            // Controls column
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 0.35 * root.unit;
+
+                HorizontalLayout {
+                    height: 2.35 * root.unit;
+                    spacing: 0.6 * root.unit;
+                    alignment: center;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: @tr("Font");
+                        color: Theme.text-secondary;
+                        font-size: 0.78 * root.unit;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+
+                    ButtonSurface {
+                        width: 16 * root.unit;
+                        height: 2.1 * root.unit;
+                        border-radius: 1.05 * root.unit;
+                        background: self.has-hover ? Theme.overlay-pressed : Theme.overlay;
+                        clicked => {
+                            let next = Math.mod(root.font-idx + 1, root.font-labels.length);
+                            root.font-idx = next;
+                            root.override-ass = true;
+                            root.change-font(next);
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 0.8 * root.unit;
+                            padding-right: 0.6 * root.unit;
+                            spacing: 0.4 * root.unit;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.font-idx >= 0 && root.font-idx < root.font-labels.length
+                                    ? root.font-labels[root.font-idx]
+                                    : "Default";
+                                color: Theme.text-primary;
+                                font-size: 0.76 * root.unit;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: "›";
+                                color: Theme.text-muted;
+                                font-size: 0.9 * root.unit;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                AppearanceColorRow {
+                    unit: root.unit;
+                    label: @tr("Text color");
+                    palette: root.text-palette;
+                    selected-index: root.text-color-idx;
+                    selected(idx) => {
+                        root.text-color-idx = idx;
+                        root.override-ass = true;
+                        root.change-text-color(idx);
+                    }
+                }
+
+                AppearanceColorRow {
+                    unit: root.unit;
+                    label: @tr("Outline color");
+                    palette: root.outline-palette;
+                    selected-index: root.border-color-idx;
+                    selected(idx) => {
+                        root.border-color-idx = idx;
+                        root.override-ass = true;
+                        root.change-border-color(idx);
+                    }
+                }
+
+                AppearanceColorRow {
+                    unit: root.unit;
+                    label: @tr("Background color");
+                    palette: root.background-palette;
+                    selected-index: root.back-color-idx;
+                    selected(idx) => {
+                        root.back-color-idx = idx;
+                        root.override-ass = true;
+                        root.change-back-color(idx);
+                    }
+                }
+
+                AppearanceStepper {
+                    unit: root.unit;
+                    label: @tr("Size");
+                    value-suffix: "%";
+                    value: root.size-percent;
+                    step: 5.0;
+                    minimum: 50.0;
+                    maximum: 200.0;
+                    changed(val) => {
+                        root.size-percent = val;
+                        root.change-size(val);
+                    }
+                }
+
+                AppearanceStepper {
+                    unit: root.unit;
+                    label: @tr("Vertical position");
+                    value-suffix: "%";
+                    value: root.offset-percent;
+                    step: 5.0;
+                    minimum: 0.0;
+                    maximum: 100.0;
+                    changed(val) => {
+                        root.offset-percent = val;
+                        root.change-offset(val);
+                    }
+                }
+
+                AppearanceStepper {
+                    unit: root.unit;
+                    label: @tr("Outline width");
+                    value: root.border-size;
+                    step: 0.5;
+                    minimum: 0.0;
+                    maximum: 6.0;
+                    changed(val) => {
+                        root.border-size = val;
+                        root.override-ass = true;
+                        root.change-border-size(val);
+                    }
+                }
+
+                AppearanceStepper {
+                    unit: root.unit;
+                    label: @tr("Shadow");
+                    value: root.shadow-offset;
+                    step: 0.5;
+                    minimum: 0.0;
+                    maximum: 6.0;
+                    changed(val) => {
+                        root.shadow-offset = val;
+                        root.override-ass = true;
+                        root.change-shadow-offset(val);
+                    }
+                }
+
+                AppearanceStepper {
+                    unit: root.unit;
+                    label: @tr("Background opacity");
+                    value-suffix: "%";
+                    value: root.back-opacity;
+                    step: 10.0;
+                    minimum: 0.0;
+                    maximum: 100.0;
+                    changed(val) => {
+                        root.back-opacity = val;
+                        root.override-ass = true;
+                        root.change-back-opacity(val);
+                    }
+                }
+
+                HorizontalLayout {
+                    height: 2.35 * root.unit;
+                    spacing: 0.6 * root.unit;
+                    alignment: center;
+
+                    Checkbox {
+                        unit: root.unit;
+                        width: 1.8 * root.unit;
+                        height: 1.8 * root.unit;
+                        checked: root.override-ass;
+                        label: "";
+                        toggled(value) => {
+                            root.override-ass = value;
+                            root.change-override-ass(value);
+                        }
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: @tr("Apply to styled (ASS) subtitles");
+                        color: Theme.text-secondary;
+                        font-size: 0.78 * root.unit;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    SoftButton {
+                        unit: root.unit;
+                        label: @tr("Restore original");
+                        quiet: true;
+                        clicked => { root.reset(); }
+                    }
+                }
+            }
+        }
+    }
+}

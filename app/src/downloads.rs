@@ -478,14 +478,13 @@ fn enqueue_player_source(
             Ok::<(), DownloadError>(())
         }
         .await;
-        if let Err(error) = result {
-            let message = error.to_string();
-            let weak = ui_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak.upgrade() {
-                    ui.set_error_message(message.into());
-                }
-            });
+        match result {
+            Ok(()) => {
+                crate::toast::success_weak(ui_weak.clone(), "Download queued");
+            }
+            Err(error) => {
+                crate::toast::error_weak(ui_weak.clone(), error.to_string());
+            }
         }
         project_active_profile(ui_weak).await;
     });

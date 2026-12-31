@@ -180,7 +180,9 @@ pub fn handle_external(
         Ok(deep_link) => deep_link,
         Err(error) => {
             tracing::warn!(%error, "unsupported or malformed deep link");
-            ui.set_error_message(format!("Could not open link: {error}").into());
+            ui.set_error_message(
+                "Could not open this link. It may be unsupported or malformed.".into(),
+            );
             show_window(ui);
             return;
         }
@@ -212,7 +214,9 @@ pub fn handle(
         Ok(deep_link) => deep_link,
         Err(error) => {
             tracing::warn!(%error, "unsupported or malformed deep link");
-            ui.set_error_message(format!("Could not open link: {error}").into());
+            ui.set_error_message(
+                "Could not open this link. It may be unsupported or malformed.".into(),
+            );
             show_window(ui);
             return;
         }

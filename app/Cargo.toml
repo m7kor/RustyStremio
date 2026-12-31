@@ -1,6 +1,6 @@
 [package]
-name = "stremio-native"
-version = "1.2.0"
+name = "rusty-stremio"
+version = "1.2.1"
 authors = ["perpetus <perpetus.github@gmail.com>"]
 edition = "2024"
 license = "GPL-3.0-only"
@@ -39,6 +39,8 @@ url.workspace = true
 zeroize.workspace = true
 unic-langid.workspace = true
 walkdir.workspace = true
+regex.workspace = true
+encoding_rs.workspace = true
 http.workspace = true
 reqwest = { workspace = true, features = ["rustls", "charset", "http2"] }
 rand.workspace = true
@@ -68,15 +70,16 @@ media-integrations = { path = "../media-integrations" }
 stream-ranking = { path = "../stream-ranking" }
 souvlaki = { workspace = true }
 keepawake = { workspace = true }
-rodio.workspace = true
 mlua = { workspace = true, optional = true }
 hotpath = { version = "0.23.2", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_Shell", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security", "Win32_Security_Authorization", "Win32_UI_Shell", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
 # Ergonomic COM for the taskbar thumbnail toolbar (ITaskbarList3) and the
 # notification-area tray host, plus D3D11 for the background GPU-driver pre-warm.
 windows = { version = "0.62", features = [
+    "Foundation_Collections",
+    "Gaming_Input",
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
@@ -95,6 +98,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
+    "Win32_System_WinRT",
 ] }
 windows-core = "0.62"
 
@@ -118,10 +122,10 @@ profiling = ["hotpath/hotpath", "hotpath/hotpath-alloc", "hotpath/tokio", "hotpa
 [package.metadata.deb]
 maintainer = "perpetus <perpetus.github@gmail.com>"
 copyright = "2026 perpetus <perpetus.github@gmail.com>"
-extended-description = "High-performance native Stremio client built with Rust and Slint"
+extended-description = "RustyStremio: high-performance native Stremio desktop client built with Rust and Slint"
 depends = "$auto, libmpv2 | libmpv1, libssl3 | libssl1.1, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libgtk-3-0, libayatana-appindicator3-1"
 section = "video"
 priority = "optional"
 assets = [
-    ["target/release/stremio-native", "usr/bin/stremio-native", "755"],
+    ["target/release/rusty-stremio", "usr/bin/rusty-stremio", "755"],
 ]

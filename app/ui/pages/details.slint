@@ -107,6 +107,7 @@ export component DetailsPage inherits Rectangle {
     in property <image> default-avatar-icon;
     in property <image> anonymous-icon;
     callback toggle-fullscreen;
+    callback in-stream-view-changed(bool);
     callback season-changed(int);
     callback season-step(int);
     callback notifications-changed(bool);
@@ -140,6 +141,8 @@ export component DetailsPage inherits Rectangle {
     in property <IconData> icon-clapperboard;
     callback play-stream(string);
     callback close;
+
+    changed in-stream-view => { root.in-stream-view-changed(root.in-stream-view); }
 
     in property <length> unit: Theme.root-font-size;
     property <length> drawer-width: 33.5 * root.unit;

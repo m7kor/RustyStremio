@@ -59,7 +59,7 @@ use tokio::task::JoinHandle;
 use crate::{MainWindow, tray};
 
 const REPOSITORY_OWNER: &str = "m7kor";
-const REPOSITORY_NAME: &str = "stremio-native-enhanced";
+const REPOSITORY_NAME: &str = "RustyStremio";
 /// Optional build-time Ed25519 public key (64 hex chars) used to verify
 /// `SHA256SUMS.txt.sig` detached signatures over `SHA256SUMS.txt`.
 /// When set in release builds, missing or invalid signatures abort updates.
@@ -239,8 +239,23 @@ pub(crate) fn setup(
     let scheduled_updater = updater;
     let scheduled_views = views;
     let scheduled_check = tokio::spawn(async move {
+        if crate::paths::is_portable() {
+            return;
+        }
         // Avoid adding network work to first paint and stream-server startup.
         tokio::time::sleep(Duration::from_secs(20)).await;
+        const AUTO_CHECK_INTERVAL_SECS: i64 = 24 * 60 * 60;
+        let now = chrono::Utc::now().timestamp();
+        let last_check = crate::db::get_setting("last_auto_update_check")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(0);
+        if now.saturating_sub(last_check) < AUTO_CHECK_INTERVAL_SECS {
+            return;
+        }
+        let _ = crate::db::set_setting("last_auto_update_check", &now.to_string()).await;
         scheduled_updater
             .check(scheduled_views, CheckKind::Automatic)
             .await;
@@ -477,7 +492,7 @@ async fn fetch_latest_stable() -> Result<Option<AvailableUpdate>> {
     let release = latest_stable_release(releases, env!("CARGO_PKG_VERSION"));
 
     Ok(release.map(|release| AvailableUpdate {
-        can_install: has_native_installer(&release),
+        can_install: !crate::paths::is_portable() && has_native_installer(&release),
         release,
     }))
 }
@@ -488,12 +503,20 @@ fn native_installer_asset(release: &Release) -> Option<(String, String)> {
     if !is_safe_release_component(&tag) {
         return None;
     }
-    let expected = format!("StremioSetup-{tag}-x64.exe");
-    release
-        .assets
-        .iter()
-        .find(|asset| asset.name == expected && is_safe_asset_file_name(&asset.name))
-        .map(|asset| (asset.name.clone(), asset.download_url.clone()))
+    for name_format in [
+        "RustyStremioSetup-{tag}-x64.exe",
+        "StremioSetup-{tag}-x64.exe",
+    ] {
+        let expected = name_format.replace("{tag}", &tag);
+        if let Some(asset) = release
+            .assets
+            .iter()
+            .find(|asset| asset.name == expected && is_safe_asset_file_name(&asset.name))
+        {
+            return Some((asset.name.clone(), asset.download_url.clone()));
+        }
+    }
+    None
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -578,7 +601,7 @@ fn github_download_client(timeout: Duration) -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout)
-        .user_agent("Stremio-Native/1")
+        .user_agent("RustyStremio/1")
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 10 {
                 attempt.error("too many redirects while downloading from GitHub")
@@ -618,8 +641,8 @@ async fn stage_installer(version: &str, asset_name: &str, download_url: &str) ->
     let update_dir = crate::paths::get().updates().join(dir_component);
     std::fs::create_dir_all(&update_dir)
         .with_context(|| format!("failed to create {}", update_dir.display()))?;
-    let installer = update_dir.join("stremio-installer.exe");
-    let partial = update_dir.join("stremio-installer.exe.part");
+    let installer = update_dir.join("rusty-stremio-installer.exe");
+    let partial = update_dir.join("rusty-stremio-installer.exe.part");
     for stale in [&installer, &partial] {
         if stale.exists() {
             std::fs::remove_file(stale)
@@ -837,7 +860,11 @@ async fn verify_staged_installer_checksum(
 
 #[cfg(target_os = "windows")]
 fn launch_installer(installer: &std::path::Path) -> Result<()> {
-    std::process::Command::new(installer)
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = std::process::Command::new(installer);
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
         .args([
             "/SP-",
             "/SILENT",
@@ -1036,13 +1063,13 @@ mod tests {
 
     #[test]
     fn parses_and_verifies_release_sha256sums() {
-        let payload = b"stremio-installer-bytes";
+        let payload = b"rusty-stremio-installer-bytes";
         let digest = hex::encode(sha2::Sha256::digest(payload));
         let manifest = format!(
-            "{digest}  StremioSetup-v1.0.6-x64.exe\n0000000000000000000000000000000000000000000000000000000000000000 *other.zip\n"
+            "{digest}  RustyStremioSetup-v1.0.6-x64.exe\n0000000000000000000000000000000000000000000000000000000000000000 *other.zip\n"
         );
         assert_eq!(
-            parse_sha256sums(&manifest, "StremioSetup-v1.0.6-x64.exe").as_deref(),
+            parse_sha256sums(&manifest, "RustyStremioSetup-v1.0.6-x64.exe").as_deref(),
             Some(digest.as_str())
         );
         assert_eq!(parse_sha256sums(&manifest, "missing.exe"), None);
@@ -1053,7 +1080,7 @@ mod tests {
 
     #[test]
     fn installer_asset_names_reject_traversal() {
-        assert!(is_safe_asset_file_name("StremioSetup-v1.0.0-x64.exe"));
+        assert!(is_safe_asset_file_name("RustyStremioSetup-v1.0.0-x64.exe"));
         assert!(!is_safe_asset_file_name("../evil.exe"));
         assert!(!is_safe_asset_file_name("dir\\evil.exe"));
         assert!(!is_safe_asset_file_name(""));
@@ -1064,7 +1091,7 @@ mod tests {
     fn github_download_urls_reject_untrusted_hosts_and_schemes() {
         let parse = |value: &str| url::Url::parse(value).expect("valid test URL");
         assert!(is_trusted_github_download_url(&parse(
-            "https://github.com/m7kor/stremio-native-enhanced/releases/download/v1.2.3/file.exe"
+            "https://github.com/m7kor/RustyStremio/releases/download/v1.2.3/file.exe"
         )));
         assert!(is_trusted_github_download_url(&parse(
             "https://release-assets.githubusercontent.com/github-production-release-asset/file"
@@ -1073,7 +1100,7 @@ mod tests {
             "https://objects.githubusercontent.com/file"
         )));
         assert!(!is_trusted_github_download_url(&parse(
-            "http://github.com/m7kor/stremio-native-enhanced/file"
+            "http://github.com/m7kor/RustyStremio/file"
         )));
         assert!(!is_trusted_github_download_url(&parse(
             "https://github.com.evil.example/file"
@@ -1085,7 +1112,7 @@ mod tests {
             "https://evil.githubusercontent.com.evil.example/file"
         )));
         assert!(!is_trusted_github_download_url(&parse(
-            "https://github.com:8443/m7kor/stremio-native-enhanced/file"
+            "https://github.com:8443/m7kor/RustyStremio/file"
         )));
     }
 
@@ -1096,20 +1123,20 @@ mod tests {
             version: "1.3.0".to_owned(),
             assets: vec![
                 ReleaseAsset {
-                    name: "stremio-native-v1.3.0-x86_64-pc-windows-msvc.zip".to_owned(),
+                    name: "rusty-stremio-v1.3.0-x86_64-pc-windows-msvc.zip".to_owned(),
                     download_url: "https://github.com/example/update.zip".to_owned(),
                 },
                 ReleaseAsset {
-                    name: "StremioSetup-v1.3.0-x64.exe".to_owned(),
-                    download_url: "https://github.com/example/StremioSetup-v1.3.0-x64.exe"
+                    name: "RustyStremioSetup-v1.3.0-x64.exe".to_owned(),
+                    download_url: "https://github.com/example/RustyStremioSetup-v1.3.0-x64.exe"
                         .to_owned(),
                 },
             ],
             ..Release::default()
         };
         let (name, url) = native_installer_asset(&release).expect("setup executable");
-        assert_eq!(name, "StremioSetup-v1.3.0-x64.exe");
-        assert!(url.ends_with("/StremioSetup-v1.3.0-x64.exe"));
+        assert_eq!(name, "RustyStremioSetup-v1.3.0-x64.exe");
+        assert!(url.ends_with("/RustyStremioSetup-v1.3.0-x64.exe"));
         assert!(has_native_installer(&release));
     }
 
@@ -1142,7 +1169,7 @@ mod tests {
     #[test]
     fn updater_targets_the_published_repository() {
         assert_eq!(REPOSITORY_OWNER, "m7kor");
-        assert_eq!(REPOSITORY_NAME, "stremio-native-enhanced");
+        assert_eq!(REPOSITORY_NAME, "RustyStremio");
     }
 
     #[test]
@@ -1166,7 +1193,7 @@ mod tests {
         let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("load keypair");
         let public_key_hex = hex::encode(key_pair.public_key().as_ref());
 
-        let message = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  StremioSetup-v1.3.0-x64.exe\n";
+        let message = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  RustyStremioSetup-v1.3.0-x64.exe\n";
         let sig_hex = format!("{}\n", hex::encode(key_pair.sign(message).as_ref()));
 
         verify_ed25519_signature(message, &sig_hex, &public_key_hex)
@@ -1185,12 +1212,12 @@ mod tests {
     fn installer_handoff_preserves_the_staged_path() {
         let (request, launcher) = installer_handoff();
         request
-            .queue(PathBuf::from("stremio-installer.exe"))
+            .queue(PathBuf::from("rusty-stremio-installer.exe"))
             .unwrap();
 
         assert_eq!(
             launcher.take_pending(),
-            Some(PathBuf::from("stremio-installer.exe"))
+            Some(PathBuf::from("rusty-stremio-installer.exe"))
         );
     }
 }

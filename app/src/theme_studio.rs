@@ -18,29 +18,98 @@ pub fn install(ui: &MainWindow) {
         config::save_config(&current);
     });
 
+    ui.on_update_theme_gradient(|key, start, end| {
+        if key.as_str() != "background" && key.as_str() != "secondary_background" {
+            return;
+        }
+        let mut current = config::load_config();
+        current.theme.background = hex(start);
+        current.theme.secondary_background = hex(end);
+        config::save_config(&current);
+    });
+
+    ui.on_persist_theme_font(|value| {
+        let mut current = config::load_config();
+        if value.is_empty() {
+            return;
+        }
+        current.theme.font_family = value.to_string();
+        config::save_config(&current);
+    });
+
+    ui.on_persist_theme_ui_scale(|value| {
+        let mut current = config::load_config();
+        current.theme.ui_scale = value.clamp(12, 20) as f32;
+        config::save_config(&current);
+    });
+
+    ui.on_persist_theme_radius(|value| {
+        let mut current = config::load_config();
+        current.theme.border_radius = value.clamp(0, 24) as f32;
+        config::save_config(&current);
+    });
+
+    ui.on_persist_theme_glow(|value| {
+        let mut current = config::load_config();
+        current.theme.outer_glow_blur = value.clamp(0, 40) as f32;
+        config::save_config(&current);
+    });
+
     let handle_preset = ui.as_weak();
-    ui.on_apply_theme_preset(move |accent, background, secondary, card, border, text| {
-        let Some(ui) = handle_preset.upgrade() else {
+    ui.on_apply_theme_preset(
+        move |accent,
+              background,
+              secondary,
+              card,
+              border,
+              text,
+              success,
+              warning,
+              danger,
+              info,
+              wallpaper| {
+            let Some(ui) = handle_preset.upgrade() else {
+                return;
+            };
+            let mut current = config::load_config();
+            let theme_global = ui.global::<Theme>();
+            let active_idx = theme_global.get_active_preset_idx();
+            current.theme.active_preset_idx = active_idx;
+            if let Ok(index) = usize::try_from(active_idx)
+                && let Some(preset) = crate::theme_presets::PRESETS.get(index)
+            {
+                let slug = if wallpaper.is_empty() {
+                    preset.wallpaper
+                } else {
+                    wallpaper.as_str()
+                };
+                theme_global.set_wallpaper_id(slug.into());
+                theme_global.set_wallpaper(crate::wallpapers::image(slug).unwrap_or_default());
+                ui.set_active_theme_name(preset.name.into());
+            }
+            apply_preset_tokens(
+                &mut current.theme,
+                accent,
+                background,
+                secondary,
+                card,
+                border,
+                text,
+                success,
+                warning,
+                danger,
+                info,
+            );
+            config::save_config(&current);
+        },
+    );
+
+    let handle_quick = ui.as_weak();
+    ui.on_apply_quick_theme(move |name| {
+        let Some(ui) = handle_quick.upgrade() else {
             return;
         };
-        let mut current = config::load_config();
-        current.theme.active_preset_idx = ui.global::<Theme>().get_active_preset_idx();
-        let theme = &mut current.theme;
-        theme.accent = hex(accent);
-        theme.background = hex(background);
-        theme.secondary_background = hex(secondary);
-        theme.card_background = hex(card);
-        theme.card_border = hex(border);
-        theme.text_primary = hex(text);
-        theme.text_secondary = hex(text.with_alpha(0.7));
-        theme.text_muted = hex(text.with_alpha(0.5));
-        theme.modal_background = hex(card);
-        theme.sidebar_background = hex(card.with_alpha(0.85));
-        theme.control_background = hex(text.with_alpha(0.08));
-        theme.overlay = hex(text.with_alpha(0.08));
-        theme.overlay_hover = hex(text.with_alpha(0.14));
-        theme.divider = hex(text.with_alpha(0.12));
-        config::save_config(&current);
+        apply_quick_theme(&ui, name.as_str());
     });
 
     let handle = ui.as_weak();
@@ -60,10 +129,90 @@ pub fn install(ui: &MainWindow) {
     });
 }
 
+/// Applies a named catalog preset (palette + its default wallpaper) and
+/// persists every derived token. Shared by Settings quick cards and the
+/// command palette's `Theme:` commands. Returns false for unknown names.
+pub fn apply_quick_theme(ui: &MainWindow, name: &str) -> bool {
+    let Some(preset) = crate::theme_presets::find_by_name(name) else {
+        return false;
+    };
+    let Some(index) = crate::theme_presets::PRESETS
+        .iter()
+        .position(|candidate| candidate.name == preset.name)
+        .and_then(|index| i32::try_from(index).ok())
+    else {
+        return false;
+    };
+    let mut current = config::load_config();
+    current.theme.active_preset_idx = index;
+    let color = |value| config::parse_color(value).unwrap_or_default();
+    apply_preset_tokens(
+        &mut current.theme,
+        color(preset.accent),
+        color(preset.background),
+        color(preset.secondary),
+        color(preset.card),
+        color(preset.border),
+        color(preset.text),
+        color(preset.success),
+        color(preset.warning),
+        color(preset.danger),
+        color(preset.info),
+    );
+    config::save_config(&current);
+    crate::apply_theme(ui, &current);
+    true
+}
+
+/// Applies a catalog palette to the persisted theme contract. This mirrors the
+/// token derivation in `ThemePage.apply-theme` so the live UI and the value
+/// restored on next launch are byte-for-byte identical.
+#[allow(clippy::too_many_arguments)]
+fn apply_preset_tokens(
+    theme: &mut config::ThemeConfig,
+    accent: Color,
+    background: Color,
+    secondary: Color,
+    card: Color,
+    border: Color,
+    text: Color,
+    success: Color,
+    warning: Color,
+    danger: Color,
+    info: Color,
+) {
+    theme.accent = hex(accent);
+    theme.accent_hover = hex(accent);
+    theme.background = hex(background);
+    theme.secondary_background = hex(secondary);
+    theme.modal_background = hex(card);
+    theme.sidebar_background = hex(with_alpha_rounded(card, 0.85));
+    theme.control_background = hex(with_alpha_rounded(text, 0.08));
+    theme.overlay = hex(with_alpha_rounded(text, 0.08));
+    theme.overlay_hover = hex(with_alpha_rounded(text, 0.14));
+    theme.overlay_pressed = hex(with_alpha_rounded(text, 0.20));
+    theme.divider = hex(with_alpha_rounded(text, 0.12));
+    theme.card_background = hex(card);
+    theme.card_border = hex(border);
+    theme.title_bar = hex(card);
+    theme.text_primary = hex(text);
+    theme.text_secondary = hex(with_alpha_rounded(text, 0.7));
+    theme.text_muted = hex(with_alpha_rounded(text, 0.5));
+    theme.skeleton_base = hex(secondary);
+    theme.skeleton_shimmer = hex(card);
+    theme.success = hex(success);
+    theme.warning = hex(warning);
+    theme.danger = hex(danger);
+    theme.info = hex(info);
+}
+
 fn assign(theme: &mut config::ThemeConfig, key: &str, value: Color) -> bool {
     let encoded = hex(value);
     match key {
-        "accent" => theme.accent = encoded,
+        "accent" => {
+            theme.accent = encoded.clone();
+            theme.accent_hover = encoded;
+        }
         "accent_hover" => theme.accent_hover = encoded,
         "secondary_accent" => theme.success = encoded,
         "tertiary_accent" => theme.warning = encoded,
@@ -72,6 +221,7 @@ fn assign(theme: &mut config::ThemeConfig, key: &str, value: Color) -> bool {
         "secondary_background" => theme.secondary_background = encoded,
         "card_background" => {
             theme.modal_background = encoded.clone();
+            theme.title_bar = encoded.clone();
             theme.card_background = encoded;
         }
         "card_border" => theme.card_border = encoded,
@@ -122,6 +272,7 @@ mod tests {
         let mut theme = config::ThemeConfig::default();
         assert!(assign(&mut theme, "accent", Color::from_rgb_u8(1, 2, 3)));
         assert_eq!(theme.accent, "#010203FF");
+        assert_eq!(theme.accent_hover, "#010203FF");
         assert!(!assign(
             &mut theme,
             "not_a_token",
@@ -140,5 +291,78 @@ mod tests {
         assert_eq!(theme.text_primary, "#FFFFFFFF");
         assert_eq!(theme.text_secondary, "#FFFFFFB3");
         assert_eq!(theme.text_muted, "#FFFFFF80");
+    }
+
+    #[test]
+    fn preset_application_derives_every_persisted_token() {
+        let mut theme = config::ThemeConfig::default();
+        let accent = Color::from_rgb_u8(0x9c, 0xcb, 0xff);
+        let background = Color::from_rgb_u8(0x0a, 0x14, 0x2c);
+        let secondary = Color::from_rgb_u8(0x1a, 0x2a, 0x4a);
+        let card = Color::from_rgb_u8(0x14, 0x22, 0x3f);
+        let border = Color::from_rgb_u8(0x3b, 0x46, 0x5e);
+        let text = Color::from_rgb_u8(0xeb, 0xeb, 0xeb);
+        apply_preset_tokens(
+            &mut theme,
+            accent,
+            background,
+            secondary,
+            card,
+            border,
+            text,
+            Color::from_rgb_u8(0x3d, 0xdc, 0x84),
+            Color::from_rgb_u8(0xf6, 0xc7, 0x00),
+            Color::from_rgb_u8(0xff, 0x6b, 0x6b),
+            accent,
+        );
+        assert_eq!(theme.background, "#0A142CFF");
+        assert_eq!(theme.secondary_background, "#1A2A4AFF");
+        assert_eq!(theme.card_background, "#14223FFF");
+        assert_eq!(theme.modal_background, "#14223FFF");
+        assert_eq!(theme.title_bar, "#14223FFF");
+        assert_eq!(theme.card_border, "#3B465EFF");
+        assert_eq!(theme.text_primary, "#EBEBEBFF");
+        assert_eq!(theme.text_secondary, "#EBEBEBB3");
+        assert_eq!(theme.text_muted, "#EBEBEB80");
+        assert_eq!(theme.sidebar_background, "#14223FD9");
+        assert_eq!(theme.overlay, "#EBEBEB14");
+        assert_eq!(theme.overlay_hover, "#EBEBEB24");
+        assert_eq!(theme.overlay_pressed, "#EBEBEB33");
+        assert_eq!(theme.divider, "#EBEBEB1F");
+        assert_eq!(theme.success, "#3DDC84FF");
+        assert_eq!(theme.warning, "#F6C700FF");
+        assert_eq!(theme.danger, "#FF6B6BFF");
+        assert_eq!(theme.info, "#9CCBFFFF");
+    }
+
+    #[test]
+    fn catalog_has_unique_ids_and_complete_selene_coverage() {
+        let presets = crate::theme_presets::PRESETS;
+        let mut ids = std::collections::HashSet::new();
+        for preset in presets {
+            assert!(ids.insert(preset.id), "duplicate preset id {}", preset.id);
+            for color in [
+                preset.accent,
+                preset.background,
+                preset.secondary,
+                preset.card,
+                preset.border,
+                preset.text,
+            ] {
+                assert!(
+                    config::parse_color(color).is_some(),
+                    "invalid color {color} in {}",
+                    preset.id
+                );
+            }
+        }
+        let selene = presets
+            .iter()
+            .filter(|preset| preset.family == "Selene")
+            .count();
+        assert_eq!(selene, 23);
+        assert!(ids.contains("selene-selene"));
+        assert!(ids.contains("selene-lumon"));
+        assert!(ids.contains("selene-white"));
     }
 }

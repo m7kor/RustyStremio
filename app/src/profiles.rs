@@ -1,9 +1,5 @@
-use std::{collections::HashMap, str::FromStr, sync::Mutex, time::Duration};
+use std::str::FromStr;
 
-use argon2::{
-    Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
-    password_hash::{SaltString, rand_core::OsRng},
-};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -37,7 +33,6 @@ impl Default for ProfileId {
 pub enum ProfileRole {
     Owner,
     Standard,
-    Kids,
 }
 
 impl ProfileRole {
@@ -45,7 +40,6 @@ impl ProfileRole {
         match self {
             Self::Owner => "owner",
             Self::Standard => "standard",
-            Self::Kids => "kids",
         }
     }
 }
@@ -56,8 +50,10 @@ impl FromStr for ProfileRole {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "owner" => Ok(Self::Owner),
-            "standard" => Ok(Self::Standard),
-            "kids" => Ok(Self::Kids),
+            // Legacy "kids" rows are normalized to Standard at startup; treat
+            // any late legacy read the same way instead of exposing a PIN-era
+            // restricted role.
+            "standard" | "kids" => Ok(Self::Standard),
             _ => Err(ProfileError::InvalidRole),
         }
     }
@@ -69,15 +65,8 @@ pub struct LocalProfile {
     pub name: String,
     pub avatar: Option<String>,
     pub role: ProfileRole,
-    pub has_pin: bool,
     pub created_at: i64,
     pub updated_at: i64,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ParentalDecision {
-    Allow,
-    RequireOwnerPin,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -88,14 +77,6 @@ pub enum ProfileError {
     InvalidRole,
     #[error("profile name must contain between 1 and 48 characters")]
     InvalidName,
-    #[error("PIN must contain between 4 and 12 digits")]
-    InvalidPin,
-    #[error("PIN is incorrect")]
-    IncorrectPin,
-    #[error("owner PIN is not set; configure an Owner PIN before this action")]
-    OwnerPinNotSet,
-    #[error("PIN verification is temporarily rate limited")]
-    PinRateLimited(Duration),
     #[error("at least one Owner profile must remain")]
     LastOwner,
     #[error("profile was not found")]
@@ -112,70 +93,13 @@ impl From<turso::Error> for ProfileError {
     }
 }
 
-#[derive(Default)]
-pub struct PinAttemptLimiter {
-    attempts: Mutex<HashMap<ProfileId, FailedAttempts>>,
-}
-
-#[derive(Clone, Debug)]
-struct FailedAttempts {
-    count: u32,
-    retry_at: std::time::Instant,
-}
-
-impl PinAttemptLimiter {
-    fn preflight(&self, profile_id: &ProfileId) -> Result<(), ProfileError> {
-        let mut attempts = self
-            .attempts
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let now = std::time::Instant::now();
-        attempts.retain(|_, failed| failed.retry_at > now);
-        if let Some(failed) = attempts.get(profile_id)
-            && failed.retry_at > now
-        {
-            return Err(ProfileError::PinRateLimited(failed.retry_at - now));
-        }
-        Ok(())
-    }
-
-    fn failed(&self, profile_id: &ProfileId) {
-        let mut attempts = self
-            .attempts
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let failed = attempts
-            .entry(profile_id.clone())
-            .or_insert(FailedAttempts {
-                count: 0,
-                retry_at: std::time::Instant::now(),
-            });
-        failed.count = failed.count.saturating_add(1);
-        let delay = match failed.count {
-            0..=2 => Duration::ZERO,
-            3 => Duration::from_secs(1),
-            4 => Duration::from_secs(5),
-            5 => Duration::from_secs(30),
-            _ => Duration::from_secs(300),
-        };
-        failed.retry_at = std::time::Instant::now() + delay;
-    }
-
-    fn succeeded(&self, profile_id: &ProfileId) {
-        self.attempts
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(profile_id);
-    }
-}
-
 pub async fn list_profiles() -> Result<Vec<LocalProfile>, ProfileError> {
     let conn = crate::db::get_conn()
         .await
         .map_err(|error| ProfileError::Database(error.to_string()))?;
     let mut rows = conn
         .query(
-            "SELECT id, name, avatar, role, pin_hash IS NOT NULL, created_at, updated_at
+            "SELECT id, name, avatar, role, created_at, updated_at
              FROM local_profiles ORDER BY created_at, id",
             (),
         )
@@ -187,9 +111,8 @@ pub async fn list_profiles() -> Result<Vec<LocalProfile>, ProfileError> {
             name: row.get(1)?,
             avatar: row.get(2)?,
             role: row.get::<String>(3)?.parse()?,
-            has_pin: row.get::<i64>(4)? != 0,
-            created_at: row.get(5)?,
-            updated_at: row.get(6)?,
+            created_at: row.get(4)?,
+            updated_at: row.get(5)?,
         });
     }
     Ok(profiles)
@@ -299,10 +222,65 @@ pub async fn create_profile(
         name,
         avatar: avatar.map(ToOwned::to_owned),
         role,
-        has_pin: false,
         created_at: now,
         updated_at: now,
     })
+}
+
+pub async fn update_profile(
+    profile_id: &ProfileId,
+    name: &str,
+    role: ProfileRole,
+    avatar: Option<&str>,
+) -> Result<(), ProfileError> {
+    let name = validated_name(name)?;
+    let conn = crate::db::get_conn()
+        .await
+        .map_err(|error| ProfileError::Database(error.to_string()))?;
+    let mut rows = conn
+        .query(
+            "SELECT role FROM local_profiles WHERE id = ?",
+            [profile_id.as_str()],
+        )
+        .await?;
+    let current_role = rows
+        .next()
+        .await?
+        .map(|row| row.get::<String>(0))
+        .transpose()?
+        .ok_or(ProfileError::NotFound)?;
+    drop(rows);
+    let current_role: ProfileRole = current_role.parse()?;
+    if current_role == ProfileRole::Owner && role != ProfileRole::Owner {
+        let mut owner_rows = conn
+            .query(
+                "SELECT COUNT(*) FROM local_profiles WHERE role = 'owner'",
+                (),
+            )
+            .await?;
+        let owner_count = owner_rows
+            .next()
+            .await?
+            .map(|row| row.get::<i64>(0))
+            .transpose()?
+            .unwrap_or_default();
+        drop(owner_rows);
+        if owner_count <= 1 {
+            return Err(ProfileError::LastOwner);
+        }
+    }
+    conn.execute(
+        "UPDATE local_profiles SET name = ?, role = ?, avatar = ?, updated_at = ? WHERE id = ?",
+        (
+            name.as_str(),
+            role.as_db(),
+            avatar,
+            chrono::Utc::now().timestamp(),
+            profile_id.as_str(),
+        ),
+    )
+    .await?;
+    Ok(())
 }
 
 pub async fn delete_profile(profile_id: &ProfileId) -> Result<(), ProfileError> {
@@ -363,230 +341,8 @@ pub async fn delete_profile(profile_id: &ProfileId) -> Result<(), ProfileError> 
             [profile_id.as_str()],
         )
         .await?;
-    let lockout_key = lockout_state_key(profile_id);
-    transaction
-        .execute("DELETE FROM app_state WHERE key = ?", [lockout_key])
-        .await?;
     transaction.commit().await?;
     Ok(())
-}
-
-static ACTIVE_ROLE: std::sync::RwLock<ProfileRole> = std::sync::RwLock::new(ProfileRole::Owner);
-
-pub fn set_cached_active_role(role: ProfileRole) {
-    *ACTIVE_ROLE
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = role;
-}
-
-pub fn cached_active_role() -> ProfileRole {
-    *ACTIVE_ROLE
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-pub async fn has_any_owner_pin() -> Result<bool, ProfileError> {
-    let has_pin = list_profiles()
-        .await?
-        .into_iter()
-        .any(|profile| profile.role == ProfileRole::Owner && profile.has_pin);
-    Ok(has_pin)
-}
-
-pub async fn authorize_owner_pin(
-    pin: &str,
-    limiter: &PinAttemptLimiter,
-) -> Result<ProfileId, ProfileError> {
-    validate_pin(pin)?;
-    let owners = list_profiles()
-        .await?
-        .into_iter()
-        .filter(|profile| profile.role == ProfileRole::Owner)
-        .collect::<Vec<_>>();
-    let protected = owners
-        .iter()
-        .filter(|profile| profile.has_pin)
-        .collect::<Vec<_>>();
-    if protected.is_empty() {
-        return Err(ProfileError::OwnerPinNotSet);
-    }
-    let mut rate_limit = None;
-    for owner in protected {
-        match verify_pin(&owner.id, pin, limiter).await {
-            Ok(()) => return Ok(owner.id.clone()),
-            Err(error @ ProfileError::PinRateLimited(_)) => rate_limit = Some(error),
-            Err(ProfileError::IncorrectPin) | Err(ProfileError::InvalidPin) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Err(rate_limit.unwrap_or(ProfileError::IncorrectPin))
-}
-
-pub async fn set_pin(profile_id: &ProfileId, pin: &str) -> Result<(), ProfileError> {
-    validate_pin(pin)?;
-    let pin_bytes = pin.as_bytes().to_vec();
-    let hash = tokio::task::spawn_blocking(move || {
-        let salt = SaltString::generate(&mut OsRng);
-        Argon2::default()
-            .hash_password(&pin_bytes, &salt)
-            .map(|h| h.to_string())
-            .map_err(|_| ProfileError::InvalidPin)
-    })
-    .await
-    .map_err(|_| ProfileError::InvalidPin)??;
-    let conn = crate::db::get_conn()
-        .await
-        .map_err(|error| ProfileError::Database(error.to_string()))?;
-    let changed = conn
-        .execute(
-            "UPDATE local_profiles SET pin_hash = ?, updated_at = ? WHERE id = ?",
-            (hash, chrono::Utc::now().timestamp(), profile_id.as_str()),
-        )
-        .await?;
-    if changed == 0 {
-        return Err(ProfileError::NotFound);
-    }
-    clear_persisted_lockout(profile_id).await;
-    Ok(())
-}
-
-fn lockout_state_key(profile_id: &ProfileId) -> String {
-    format!("pin_lockout:{}", profile_id.as_str())
-}
-
-fn lockout_delay_secs(count: u32) -> i64 {
-    match count {
-        0..=2 => 0,
-        3 => 1,
-        4 => 5,
-        5 => 30,
-        _ => 300,
-    }
-}
-
-async fn load_persisted_lockout(profile_id: &ProfileId) -> (u32, i64) {
-    let Ok(conn) = crate::db::get_conn().await else {
-        return (0, 0);
-    };
-    let key = lockout_state_key(profile_id);
-    let Ok(mut rows) = conn
-        .query("SELECT value FROM app_state WHERE key = ?", [key])
-        .await
-    else {
-        return (0, 0);
-    };
-    let Ok(Some(row)) = rows.next().await else {
-        return (0, 0);
-    };
-    let Ok(raw) = row.get::<String>(0) else {
-        return (0, 0);
-    };
-    let Some((count_str, retry_str)) = raw.split_once(':') else {
-        return (0, 0);
-    };
-    let count = count_str.parse::<u32>().unwrap_or(0);
-    let retry_at = retry_str.parse::<i64>().unwrap_or(0);
-    (count, retry_at)
-}
-
-async fn save_persisted_lockout(profile_id: &ProfileId, count: u32, retry_at_unix: i64) {
-    if let Ok(conn) = crate::db::get_conn().await {
-        let key = lockout_state_key(profile_id);
-        let value = format!("{count}:{retry_at_unix}");
-        if let Err(error) = conn
-            .execute(
-                "INSERT INTO app_state(key, value) VALUES (?, ?)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (key, value),
-            )
-            .await
-        {
-            tracing::warn!(%error, "failed to persist PIN lockout state");
-        }
-    }
-}
-
-async fn clear_persisted_lockout(profile_id: &ProfileId) {
-    if let Ok(conn) = crate::db::get_conn().await {
-        let key = lockout_state_key(profile_id);
-        let _ = conn
-            .execute("DELETE FROM app_state WHERE key = ?", [key])
-            .await;
-    }
-}
-
-pub async fn verify_pin(
-    profile_id: &ProfileId,
-    pin: &str,
-    limiter: &PinAttemptLimiter,
-) -> Result<(), ProfileError> {
-    limiter.preflight(profile_id)?;
-    let (persisted_count, persisted_retry_at) = load_persisted_lockout(profile_id).await;
-    let now_unix = chrono::Utc::now().timestamp();
-    if persisted_retry_at > now_unix {
-        return Err(ProfileError::PinRateLimited(Duration::from_secs(
-            (persisted_retry_at - now_unix) as u64,
-        )));
-    }
-    validate_pin(pin)?;
-    let conn = crate::db::get_conn()
-        .await
-        .map_err(|error| ProfileError::Database(error.to_string()))?;
-    let mut rows = conn
-        .query(
-            "SELECT pin_hash FROM local_profiles WHERE id = ?",
-            [profile_id.as_str()],
-        )
-        .await?;
-    let hash = rows
-        .next()
-        .await?
-        .map(|row| row.get::<Option<String>>(0))
-        .transpose()?
-        .flatten()
-        .ok_or(ProfileError::IncorrectPin)?;
-    drop(rows);
-    drop(conn);
-    let pin_bytes = pin.as_bytes().to_vec();
-    let hash_owned = hash.clone();
-    let verified = tokio::task::spawn_blocking(move || {
-        let Ok(parsed) = PasswordHash::new(&hash_owned) else {
-            return false;
-        };
-        Argon2::default()
-            .verify_password(&pin_bytes, &parsed)
-            .is_ok()
-    })
-    .await
-    .unwrap_or(false);
-    if verified {
-        limiter.succeeded(profile_id);
-        clear_persisted_lockout(profile_id).await;
-        Ok(())
-    } else {
-        limiter.failed(profile_id);
-        let next_count = persisted_count.saturating_add(1);
-        let next_retry = chrono::Utc::now().timestamp() + lockout_delay_secs(next_count);
-        save_persisted_lockout(profile_id, next_count, next_retry).await;
-        Err(ProfileError::IncorrectPin)
-    }
-}
-
-pub fn parental_decision(role: ProfileRole, rating: Option<&str>) -> ParentalDecision {
-    if role != ProfileRole::Kids {
-        return ParentalDecision::Allow;
-    }
-    let known_family_rating = rating.is_some_and(|rating| {
-        matches!(
-            rating.trim().to_ascii_uppercase().as_str(),
-            "G" | "TV-G" | "TV-Y" | "TV-Y7" | "U" | "PG" | "TV-PG" | "7" | "12"
-        )
-    });
-    if known_family_rating {
-        ParentalDecision::Allow
-    } else {
-        ParentalDecision::RequireOwnerPin
-    }
 }
 
 fn validated_name(name: &str) -> Result<String, ProfileError> {
@@ -596,40 +352,4 @@ fn validated_name(name: &str) -> Result<String, ProfileError> {
         return Err(ProfileError::InvalidName);
     }
     Ok(name.to_owned())
-}
-
-fn validate_pin(pin: &str) -> Result<(), ProfileError> {
-    if (4..=12).contains(&pin.len()) && pin.bytes().all(|byte| byte.is_ascii_digit()) {
-        Ok(())
-    } else {
-        Err(ProfileError::InvalidPin)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kids_require_override_for_unknown_or_adult_ratings() {
-        assert_eq!(
-            parental_decision(ProfileRole::Kids, Some("TV-Y7")),
-            ParentalDecision::Allow
-        );
-        assert_eq!(
-            parental_decision(ProfileRole::Kids, None),
-            ParentalDecision::RequireOwnerPin
-        );
-        assert_eq!(
-            parental_decision(ProfileRole::Kids, Some("R")),
-            ParentalDecision::RequireOwnerPin
-        );
-    }
-
-    #[test]
-    fn pin_validation_rejects_non_digits_and_weak_lengths() {
-        assert_eq!(validate_pin("123"), Err(ProfileError::InvalidPin));
-        assert_eq!(validate_pin("12a4"), Err(ProfileError::InvalidPin));
-        assert_eq!(validate_pin("1234"), Ok(()));
-    }
 }

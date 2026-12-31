@@ -742,6 +742,11 @@ pub async fn probe_hwaccel() -> Vec<String> {
 async fn probe_hwaccel_uncached() -> Vec<String> {
     let mut profiles = Vec::new();
     let mut cmd = tokio::process::Command::new(crate::ffmpeg_setup::ffmpeg_binary());
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd.kill_on_drop(true).args(["-hide_banner", "-encoders"]);
     let output = match tokio::time::timeout(std::time::Duration::from_secs(5), cmd.output()).await {
         Ok(Ok(o)) => String::from_utf8_lossy(&o.stdout).to_string(),
@@ -793,6 +798,11 @@ async fn probe_hwaccel_uncached() -> Vec<String> {
 
 async fn verify_h264_encoder(encoder: &str) -> bool {
     let mut cmd = tokio::process::Command::new(crate::ffmpeg_setup::ffmpeg_binary());
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd.kill_on_drop(true);
     cmd.args([
         "-hide_banner",

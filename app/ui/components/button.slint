@@ -109,6 +109,77 @@ export component ButtonSurface inherits Rectangle {
     }
 }
 
+// Compact, theme-aware secondary action button. Uses subtle bordered fills
+// (instead of the heavier white outline) so cards and forms stay harmonious
+// across both dark and light Selene palettes.
+export component SoftButton inherits ButtonSurface {
+    in property <length> unit: Theme.root-font-size;
+    in property <string> label;
+    in property <image> icon-source;
+    in property <bool> show-icon: false;
+    in property <bool> primary: false;
+    in property <bool> dangerous: false;
+    in property <bool> quiet: false;
+    in property <length> icon-size: 1.15 * root.unit;
+    in property <length> label-font-size: 0.8 * root.unit;
+    in property <int> label-font-weight: 650;
+    in property <length> horizontal-padding: 0.85 * root.unit;
+
+    height: 2.6 * root.unit;
+    border-radius: 0.55 * root.unit;
+    border-width: 1px;
+    border-color: root.primary
+        ? (root.has-hover ? root.accent-bright : Theme.primary-accent.with-alpha(0.8))
+        : (root.dangerous
+            ? (root.has-hover ? Theme.danger : Theme.danger.with-alpha(0.4))
+            : (root.has-hover
+                ? Theme.primary-accent.with-alpha(0.65)
+                : (root.quiet ? transparent : Theme.card-border)));
+    background: root.primary
+        ? (root.has-hover ? root.accent-bright : Theme.primary-accent)
+        : (root.dangerous
+            ? (root.has-hover ? Theme.danger.with-alpha(0.18) : Theme.danger.with-alpha(0.08))
+            : (root.quiet
+                ? (root.has-hover ? Theme.overlay-hover : transparent)
+                : (root.has-hover ? Theme.overlay-hover : Theme.overlay)));
+    opacity: root.enabled ? 1 : 0.36;
+    accessible-name: root.label;
+
+    private property <brush> accent-bright: Theme.primary-accent.brighter(10%);
+    private property <brush> label-color: root.primary
+        ? Theme.primary-foreground
+        : (root.dangerous ? Theme.danger : Theme.text-primary);
+
+    animate background, border-color { duration: Theme.motion-fast; }
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        alignment: center;
+        spacing: 0.4 * root.unit;
+        padding-left: root.horizontal-padding;
+        padding-right: root.horizontal-padding;
+
+        if (root.show-icon) : Image {
+            width: root.icon-size;
+            height: root.icon-size;
+            source: root.icon-source;
+            colorize: root.label-color;
+            image-fit: contain;
+        }
+
+        Text {
+            text: root.label;
+            color: root.label-color;
+            font-size: root.label-font-size;
+            font-weight: root.label-font-weight;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
 // Configurable visual button used throughout the native pages. This is an
 // owned primitive, not a page-specific style.
 export component PillButton inherits ButtonSurface {

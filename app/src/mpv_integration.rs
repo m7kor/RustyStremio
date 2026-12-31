@@ -86,7 +86,7 @@ fn select_subtitle_sync_pair(
     Some((target, reference))
 }
 
-fn schedule_subtitle_auto_sync(
+pub(crate) fn schedule_subtitle_auto_sync(
     session: Arc<Mutex<SessionState>>,
     state_slot: SharedPlaybackState,
     controller: PlaybackController,
@@ -95,6 +95,7 @@ fn schedule_subtitle_auto_sync(
     force_once: bool,
 ) {
     let state_snapshot = read_state(&state_slot).clone();
+    let current_time = read_state(&state_slot).time;
     let (generation, recheck, media_url, embedded_ordinal, target_and_ref) = {
         let mut guard = lock_session(&session);
         if let Some(task) = guard.subtitle_sync_task.take() {
@@ -128,7 +129,7 @@ fn schedule_subtitle_auto_sync(
         });
         return;
     };
-    if reference_url.is_none() && embedded_ordinal.is_none() {
+    if reference_url.is_none() && embedded_ordinal.is_none() && media_url.is_none() {
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.set_player_subtitle_sync_status("No reference track available".into());
@@ -136,12 +137,18 @@ fn schedule_subtitle_auto_sync(
         });
         return;
     }
+    let voice_start = if current_time > 35.0 {
+        ((current_time / 30.0).floor() * 30.0 - 30.0).max(0.0)
+    } else {
+        0.0
+    };
 
     let task_session = session.clone();
+    let task_state = state_slot.clone();
     let handle = tokio::spawn(async move {
         let mut is_first_pass = true;
         loop {
-            {
+            let allow_forced = {
                 let guard = lock_session(&task_session);
                 if guard.playback_generation != generation {
                     return;
@@ -152,17 +159,29 @@ fn schedule_subtitle_auto_sync(
                 {
                     return;
                 }
-            }
+                allow_forced
+            };
             is_first_pass = false;
+            // A paused video does not need periodic sync analysis. Resume checks
+            // on the next interval without waking ffmpeg while idle.
+            let paused = read_state(&task_state).paused;
+            if paused && !allow_forced {
+                if !recheck || !lock_session(&task_session).subtitle_sync.auto_sync {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(180)).await;
+                continue;
+            }
             let weak_status = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak_status.upgrade() {
-                    ui.set_player_subtitle_sync_status("Syncing…".into());
+                    ui.set_player_subtitle_sync_status("Syncing.".into());
                 }
             });
-            let result = if let (Some(media_path), Some(ordinal)) =
-                (media_url.as_deref(), embedded_ordinal)
-            {
+            let voice_enabled = crate::rustysubs::voice_sync_preferred().await;
+            let mut used_voice = false;
+            let mut result: Option<Result<crate::subtitle_sync::SyncEstimate, String>> = None;
+            if let (Some(media_path), Some(ordinal)) = (media_url.as_deref(), embedded_ordinal) {
                 match crate::subtitle_sync::compute_offset_against_embedded(
                     media_path,
                     ordinal,
@@ -170,22 +189,80 @@ fn schedule_subtitle_auto_sync(
                 )
                 .await
                 {
-                    Ok(est) => Ok(est),
+                    Ok(estimate) => result = Some(Ok(estimate)),
                     Err(embedded_err) => {
-                        if let Some(ref ref_url) = reference_url {
-                            tracing::debug!(error = %embedded_err, "embedded subtitle reference unavailable; falling back to external reference");
-                            crate::subtitle_sync::compute_offset_from_sources(ref_url, &target_url)
-                                .await
-                        } else {
-                            Err(embedded_err)
+                        let mut last_error = embedded_err;
+                        if let Some(ref_url) = reference_url.as_deref() {
+                            match crate::subtitle_sync::compute_offset_from_sources(
+                                ref_url,
+                                &target_url,
+                            )
+                            .await
+                            {
+                                Ok(estimate) => result = Some(Ok(estimate)),
+                                Err(error) => last_error = error,
+                            }
+                        }
+                        if result.is_none()
+                            && voice_enabled
+                            && let Some(media_source) = media_url.as_deref()
+                        {
+                            match crate::rustysubs::voice_sync_offset(
+                                media_source,
+                                &target_url,
+                                voice_start,
+                            )
+                            .await
+                            {
+                                Ok(estimate) => {
+                                    used_voice = true;
+                                    result = Some(Ok(estimate));
+                                }
+                                Err(error) => last_error = error,
+                            }
+                        }
+                        if result.is_none() {
+                            result = Some(Err(last_error));
                         }
                     }
                 }
-            } else if let Some(ref ref_url) = reference_url {
-                crate::subtitle_sync::compute_offset_from_sources(ref_url, &target_url).await
-            } else {
-                Err("No reference track available".to_owned())
-            };
+            } else if let Some(ref_url) = reference_url.as_deref() {
+                match crate::subtitle_sync::compute_offset_from_sources(ref_url, &target_url).await
+                {
+                    Ok(estimate) => result = Some(Ok(estimate)),
+                    Err(mut last_error) => {
+                        if voice_enabled && let Some(media_source) = media_url.as_deref() {
+                            match crate::rustysubs::voice_sync_offset(
+                                media_source,
+                                &target_url,
+                                voice_start,
+                            )
+                            .await
+                            {
+                                Ok(estimate) => {
+                                    used_voice = true;
+                                    result = Some(Ok(estimate));
+                                }
+                                Err(error) => last_error = error,
+                            }
+                        }
+                        if result.is_none() {
+                            result = Some(Err(last_error));
+                        }
+                    }
+                }
+            } else if voice_enabled && let Some(media_source) = media_url.as_deref() {
+                match crate::rustysubs::voice_sync_offset(media_source, &target_url, voice_start)
+                    .await
+                {
+                    Ok(estimate) => {
+                        used_voice = true;
+                        result = Some(Ok(estimate));
+                    }
+                    Err(error) => result = Some(Err(error)),
+                }
+            }
+            let result = result.unwrap_or_else(|| Err("No reference track available".to_owned()));
             match result {
                 Ok(est) => {
                     let still_valid = {
@@ -201,24 +278,38 @@ fn schedule_subtitle_auto_sync(
                         stream_state.subtitle_delay = Some(est.offset_ms);
                     });
                     let secs = est.offset_ms as f32 / 1_000.0;
-                    let status = format!(
-                        "Synced: {} ({} cues)",
-                        crate::subtitle_sync::format_offset_seconds(est.offset_ms),
-                        est.matched_cues
-                    );
+                    let status = if used_voice {
+                        format!(
+                            "Synced via voice: {} ({} cues)",
+                            crate::subtitle_sync::format_offset_seconds(est.offset_ms),
+                            est.matched_cues
+                        )
+                    } else {
+                        format!(
+                            "Synced: {} ({} cues)",
+                            crate::subtitle_sync::format_offset_seconds(est.offset_ms),
+                            est.matched_cues
+                        )
+                    };
+                    crate::rustysubs::record_sync_result(&status);
+                    let diagnostics = crate::rustysubs::diagnostics_text();
                     let weak_ui = weak.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = weak_ui.upgrade() {
                             ui.set_player_subtitle_delay_seconds(secs);
                             ui.set_player_subtitle_sync_status(status.into());
+                            ui.set_rustysubs_diagnostics(diagnostics.into());
                         }
                     });
                 }
                 Err(reason) => {
+                    crate::rustysubs::record_sync_result(&format!("Failed: {reason}"));
+                    let diagnostics = crate::rustysubs::diagnostics_text();
                     let weak_ui = weak.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = weak_ui.upgrade() {
                             ui.set_player_subtitle_sync_status(reason.into());
+                            ui.set_rustysubs_diagnostics(diagnostics.into());
                         }
                     });
                 }
@@ -630,6 +721,7 @@ impl NativePlayback {
     ) -> anyhow::Result<Self> {
         let state = Arc::new(RwLock::new(Arc::new(PlaybackState::default())));
         let session = Arc::new(Mutex::new(SessionState::default()));
+        crate::rustysubs::install_playback_state(state.clone());
         let statistics_poll = Arc::new(Mutex::new(None));
         let controller_slot = Arc::new(OnceLock::<PlaybackController>::new());
         let ui_state_scheduler = Arc::new(UiStateScheduler::default());
@@ -764,6 +856,7 @@ impl NativePlayback {
                         project_subtitle_style_to_ui(&ui, &style);
                         ui.set_player_subtitle_auto_sync(sync.auto_sync);
                         ui.set_player_subtitle_sync_recheck(sync.recheck_every_3m);
+                        ui.set_player_subtitle_voice_sync(sync.voice_sync);
                         ui.set_player_subtitle_sync_status(
                             if sync.auto_sync {
                                 "Auto-sync ready"
@@ -1322,29 +1415,6 @@ impl NativePlaybackBridge {
         self.select_episode_season(player, streams, season, ui);
     }
 
-    fn parental_block_message(player: &Player) -> Option<&'static str> {
-        let active_role = crate::profiles::cached_active_role();
-        if active_role != crate::profiles::ProfileRole::Kids {
-            return None;
-        }
-        let content_rating = player
-            .meta_item
-            .as_ref()
-            .and_then(|resource| resource.content.as_ref().and_then(Loadable::ready))
-            .and_then(|meta| {
-                meta.preview.links.iter().find_map(|link| {
-                    let cat = link.category.to_ascii_lowercase();
-                    (cat == "certification" || cat == "rating" || cat == "content_rating")
-                        .then_some(link.name.as_str())
-                })
-            });
-        (crate::profiles::parental_decision(active_role, content_rating)
-            == crate::profiles::ParentalDecision::RequireOwnerPin)
-            .then_some(
-                "Parental control: this title requires an Owner profile or verified family rating.",
-            )
-    }
-
     #[tracing::instrument(skip_all)]
     #[cfg_attr(feature = "profiling", hotpath::measure)]
     pub fn sync_player(
@@ -1394,10 +1464,6 @@ impl NativePlaybackBridge {
                 ui,
                 "Refused stream URL with an unsupported scheme.".to_owned(),
             );
-            return;
-        }
-        if let Some(reason) = Self::parental_block_message(player) {
-            show_player_error(ui, reason.to_owned());
             return;
         }
 
@@ -1744,7 +1810,36 @@ mod player_title_tests {
         };
         let player = mock_player_with_meta("Breaking Bad", false, vec![video], "tt12345:1:1");
         let title = format_player_title(&player, None);
-        assert_eq!(title, Some("Breaking Bad - Pilot (1x1)".to_string()));
+        assert_eq!(title, Some("Breaking Bad · S1E1 · Pilot".to_string()));
+    }
+
+    #[test]
+    fn series_episode_title_is_kept_when_default_video_id_is_present() {
+        let video = Video {
+            id: "tt12345:1:1".to_string(),
+            title: "The Old Grist Mill".to_string(),
+            released: None,
+            overview: None,
+            thumbnail: None,
+            streams: vec![],
+            series_info: Some(SeriesInfo {
+                season: 1,
+                episode: 1,
+            }),
+            trailer_streams: vec![],
+        };
+        let mut player =
+            mock_player_with_meta("Over the Garden Wall", false, vec![video], "tt12345:1:1");
+        if let Some(Loadable::Ready(meta_item)) =
+            player.meta_item.as_mut().and_then(|m| m.content.as_mut())
+        {
+            meta_item.preview.behavior_hints.default_video_id = Some("tt12345:1:1".to_string());
+        }
+        let title = format_player_title(&player, None);
+        assert_eq!(
+            title,
+            Some("Over the Garden Wall · S1E1 · The Old Grist Mill".to_string())
+        );
     }
 
     #[test]
@@ -1764,7 +1859,7 @@ mod player_title_tests {
         };
         let player = mock_player_with_meta("Breaking Bad", false, vec![video], "tt12345:1:2");
         let title = format_player_title(&player, None);
-        assert_eq!(title, Some("Breaking Bad (1x2)".to_string()));
+        assert_eq!(title, Some("Breaking Bad · S1E2".to_string()));
     }
 
     #[test]
@@ -1799,6 +1894,6 @@ mod player_title_tests {
         );
 
         let title = format_player_title(&player, Some(&library));
-        assert_eq!(title, Some("The Mandalorian".to_string()));
+        assert_eq!(title, Some("The Mandalorian · S1E1".to_string()));
     }
 }

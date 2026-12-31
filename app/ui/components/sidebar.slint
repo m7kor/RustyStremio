@@ -111,7 +111,8 @@ export component Sidebar inherits Rectangle {
             label: @tr("Discover" => "Discover");
             icon-source: @image-url("../assets/images/icons/discover-outline.svg");
             active-icon-source: @image-url("../assets/images/icons/discover.svg");
-            selected: root.active-tab == 1;
+            selected: root.active-tab == 1 || root.active-tab == 8
+                || root.active-tab == 9 || root.active-tab == 10 || root.active-tab == 11;
             clicked => { root.change-tab(1); }
             double-clicked => { root.tab-double-clicked(1); }
         }
@@ -161,7 +162,7 @@ export component Sidebar inherits Rectangle {
             label: @tr("SETTINGS" => "Settings");
             icon-source: @image-url("../assets/images/icons/settings-outline.svg");
             active-icon-source: @image-url("../assets/images/icons/settings.svg");
-            selected: root.active-tab == 4 || root.active-tab == 10;
+            selected: root.active-tab == 4 || root.active-tab == 12;
             clicked => { root.change-tab(4); }
             double-clicked => { root.tab-double-clicked(4); }
         }

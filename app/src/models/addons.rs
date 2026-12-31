@@ -30,7 +30,8 @@ use url::Url;
 static LAST_SYNC_STATE: OnceLock<Mutex<Option<SyncFingerprint>>> = OnceLock::new();
 static PENDING_ADDON_ORDER: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 static ADDON_REORDER_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-const ADDON_ORDER_STORAGE_KEY: &str = "stremio-native-addon-order";
+const ADDON_ORDER_STORAGE_KEY: &str = "rusty-stremio-addon-order";
+const LEGACY_ADDON_ORDER_STORAGE_KEY: &str = "stremio-native-addon-order";
 
 fn move_item<T>(items: &mut Vec<T>, from: i32, to: i32) -> bool {
     let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
@@ -200,9 +201,15 @@ pub fn setup(
         let runtime = runtime.clone();
         let ui_weak = ui_weak.clone();
         tokio::spawn(async move {
-            let Ok(Some(order)) =
-                DesktopEnv::get_storage::<Vec<String>>(ADDON_ORDER_STORAGE_KEY).await
-            else {
+            let order = match DesktopEnv::get_storage::<Vec<String>>(ADDON_ORDER_STORAGE_KEY).await
+            {
+                Ok(Some(order)) => Some(order),
+                _ => DesktopEnv::get_storage::<Vec<String>>(LEGACY_ADDON_ORDER_STORAGE_KEY)
+                    .await
+                    .ok()
+                    .flatten(),
+            };
+            let Some(order) = order else {
                 return;
             };
             *PENDING_ADDON_ORDER
@@ -289,10 +296,17 @@ pub fn setup(
                                     transport_url: url,
                                     flags: Default::default(),
                                 };
+                                let name = descriptor.manifest.name.clone();
                                 rt.dispatch(RuntimeAction {
                                     field: None,
                                     action: Action::Ctx(ActionCtx::InstallAddon(descriptor)),
                                 });
+                                let message = if name.trim().is_empty() {
+                                    "Addon installed".to_owned()
+                                } else {
+                                    format!("{} installed", name.trim())
+                                };
+                                crate::toast::success_weak(ui_weak.clone(), message);
                             }
                             Err(e) => {
                                 tracing::error!("Failed to fetch manifest: {:?}", e);
@@ -352,11 +366,24 @@ pub fn setup(
                         .iter()
                         .find(|a| a.transport_url == url)
                 {
+                    let name = descriptor.manifest.name.clone();
                     let descriptor = descriptor.clone();
                     drop(model);
                     rt.dispatch(RuntimeAction {
                         field: None,
-                        action: Action::Ctx(ActionCtx::UninstallAddon(descriptor)),
+                        action: Action::Ctx(ActionCtx::UninstallAddon(descriptor.clone())),
+                    });
+                    let message = if name.trim().is_empty() {
+                        "Addon removed".to_owned()
+                    } else {
+                        format!("{} removed", name.trim())
+                    };
+                    let rt_undo = rt.clone();
+                    crate::toast::undo_weak(ui_weak.clone(), message, move || {
+                        rt_undo.dispatch(RuntimeAction {
+                            field: None,
+                            action: Action::Ctx(ActionCtx::InstallAddon(descriptor)),
+                        });
                     });
                 }
             });
@@ -539,12 +566,19 @@ pub fn setup(
         }
     });
 
-    ui.on_share_addon(|transport_url| {
-        match arboard::Clipboard::new()
+    ui.on_share_addon({
+        let ui_weak = ui_weak.clone();
+        move |transport_url| match arboard::Clipboard::new()
             .and_then(|mut clipboard| clipboard.set_text(transport_url.to_string()))
         {
-            Ok(()) => tracing::info!(%transport_url, "addon link copied to clipboard"),
-            Err(error) => tracing::error!(%error, "failed to copy addon link"),
+            Ok(()) => {
+                tracing::info!("addon link copied to clipboard");
+                crate::toast::success_weak(ui_weak.clone(), "Addon link copied");
+            }
+            Err(error) => {
+                tracing::error!(%error, "failed to copy addon link");
+                crate::toast::error_weak(ui_weak.clone(), "Could not copy the addon link.");
+            }
         }
     });
 
@@ -569,10 +603,11 @@ pub fn setup(
     ui.on_addons_search_changed({
         let runtime = runtime.clone();
         let ui_weak = ui_weak.clone();
-        move |_| {
+        move |query| {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
+            ui.set_addons_search_query(query);
             let Ok(model) = runtime.model() else {
                 return;
             };
