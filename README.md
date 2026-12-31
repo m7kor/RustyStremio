@@ -179,7 +179,9 @@ Key behavior:
 - **Permissions:** Unix data roots use owner-only permissions (`0700` directories, `0600` sensitive files); Windows applies a protected current-user/SYSTEM DACL, including portable and redirected roots.
 - **Backups:** backups exclude secrets by default. Including secrets requires a passphrase of at least 12 characters and encrypts the secrets block with XChaCha20-Poly1305 using an Argon2id-derived key. Restore validates checksums and rejects unmanaged download destinations.
 - **Diagnostics:** credential-bearing headers, query parameters and key/value tokens are redacted before diagnostics are archived.
-- **No telemetry:** catalog/image/update network requests go only to the endpoints required by configured add-ons, metadata providers, image hosts and GitHub release checks.
+- **No telemetry or analytics pipeline:** the Stremio Core `analytics` Cargo feature is disabled at build time, so its collection/upload module is not compiled in; the desktop environment's analytics hooks are no-ops. Catalog/image/update network requests go only to the endpoints required by configured add-ons, metadata providers, image hosts, GitHub release checks and the optional services you explicitly enable.
+- **Streaming-server auth is fail-closed:** the desktop app uses a fresh 256-bit loopback token per run, while standalone server invocations generate and persist a 256-bit `auth-token` (owner-only on Unix) and require `X-Stremio-Token` for protected routes.
+- **Signed updates:** tagged release builds fail early in CI if the Ed25519 signing secret/public key are missing or mismatched; release binaries refuse unsigned update manifests.
 
 See [SECURITY.md](SECURITY.md) for the full security model and private vulnerability reporting process.
 

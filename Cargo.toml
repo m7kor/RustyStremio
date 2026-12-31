@@ -46,7 +46,9 @@ serde_json = "1.0.151"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 slint = { version = "1.17.1", default-features = false }
 slint-build = "1.17.1"
-stremio-core = { git = "https://github.com/perpetus/stremio-core.git", rev = "4562b37be8ea788801e12c608a6aa3e43c646123", features = ["derive", "analytics", "env-future-send"] }
+# Do not enable the `analytics` feature: RustyStremio is local-only and must
+# not compile or initialize Stremio Core's telemetry/event pipeline.
+stremio-core = { git = "https://github.com/perpetus/stremio-core.git", rev = "4562b37be8ea788801e12c608a6aa3e43c646123", features = ["derive", "env-future-send"] }
 # Local hardened fork of m7kor/stream-server (based on 42d87f4) so server-side
 # security fixes ship with the desktop app instead of living in a cargo cache.
 stream-server = { path = "vendor/stream-server/server", package = "server" }

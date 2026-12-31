@@ -105,26 +105,13 @@ pub async fn create_backup(
     // the separately encrypted `secrets.enc` block when explicitly requested).
     redact_pin_hashes(&mut payload);
     redact_core_auth_keys(&mut payload);
-    let payload_json = serde_json::to_vec(&payload).map_err(|_| BackupError::InvalidArchive)?;
-    if payload_json.len() > MAX_BACKUP_DATABASE_BYTES {
-        return Err(BackupError::TooLarge);
-    }
+    let table_rows = payload
+        .tables
+        .iter()
+        .map(|(table, rows)| (table.clone(), rows.len()))
+        .collect();
     let includes_secrets = secrets.is_some();
-    let manifest = BackupManifestV1 {
-        version: BACKUP_VERSION,
-        application_version: env!("CARGO_PKG_VERSION").to_owned(),
-        created_at: chrono::Utc::now().timestamp(),
-        includes_secrets,
-        payload_checksum: blake3::hash(&payload_json).to_hex().to_string(),
-        table_rows: payload
-            .tables
-            .iter()
-            .map(|(table, rows)| (table.clone(), rows.len()))
-            .collect(),
-    };
     let encrypted_secrets = secrets.map(encrypt_secrets).transpose()?;
-    let manifest_json =
-        serde_json::to_vec_pretty(&manifest).map_err(|_| BackupError::InvalidArchive)?;
     let destination = destination.to_path_buf();
     tokio::task::spawn_blocking(move || {
         if let Some(parent) = destination.parent() {
@@ -155,28 +142,55 @@ pub async fn create_backup(
         let options = SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .unix_permissions(0o600);
-        let write_result = (|| -> Result<(), BackupError> {
+        let write_result = (|| -> Result<BackupManifestV1, BackupError> {
+            // Stream database.json through the deflater and hasher instead of
+            // materializing a second full JSON copy in memory.
+            archive
+                .start_file("database.json", options)
+                .map_err(|_| BackupError::Filesystem)?;
+            let mut writer = HashingWriter::new(&mut archive, MAX_BACKUP_DATABASE_BYTES as u64);
+            let serialized = serde_json::to_writer(&mut writer, &payload);
+            let exceeded = writer.exceeded;
+            let checksum = writer.checksum();
+            drop(writer);
+            if exceeded {
+                return Err(BackupError::TooLarge);
+            }
+            serialized.map_err(|_| BackupError::Filesystem)?;
+            drop(payload);
+
+            let manifest = BackupManifestV1 {
+                version: BACKUP_VERSION,
+                application_version: env!("CARGO_PKG_VERSION").to_owned(),
+                created_at: chrono::Utc::now().timestamp(),
+                includes_secrets,
+                payload_checksum: checksum,
+                table_rows,
+            };
+            let manifest_json =
+                serde_json::to_vec_pretty(&manifest).map_err(|_| BackupError::InvalidArchive)?;
             write_archive_file(&mut archive, "manifest.json", &manifest_json, options)?;
-            write_archive_file(&mut archive, "database.json", &payload_json, options)?;
             if let Some(encrypted_secrets) = encrypted_secrets {
                 write_archive_file(&mut archive, "secrets.enc", &encrypted_secrets, options)?;
             }
             archive.finish().map_err(|_| BackupError::Filesystem)?;
-            Ok(())
+            Ok(manifest)
         })();
-        if let Err(error) = write_result {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(error);
-        }
+        let manifest = match write_result {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                let _ = std::fs::remove_file(&temporary);
+                return Err(error);
+            }
+        };
         if std::fs::rename(&temporary, &destination).is_err() {
             let _ = std::fs::remove_file(&temporary);
             return Err(BackupError::Filesystem);
         }
-        Ok(())
+        Ok(manifest)
     })
     .await
-    .map_err(|_| BackupError::Filesystem)??;
-    Ok(manifest)
+    .map_err(|_| BackupError::Filesystem)?
 }
 
 pub async fn preview_restore(path: &Path) -> Result<RestorePreview, BackupError> {
@@ -620,6 +634,47 @@ fn derive_key(passphrase: &str, salt: &[u8]) -> Result<[u8; 32], BackupError> {
         .hash_password_into(passphrase.as_bytes(), salt, &mut key)
         .map_err(|_| BackupError::Encryption)?;
     Ok(key)
+}
+
+struct HashingWriter<W> {
+    inner: W,
+    hasher: blake3::Hasher,
+    written: u64,
+    limit: u64,
+    exceeded: bool,
+}
+
+impl<W> HashingWriter<W> {
+    fn new(inner: W, limit: u64) -> Self {
+        Self {
+            inner,
+            hasher: blake3::Hasher::new(),
+            written: 0,
+            limit,
+            exceeded: false,
+        }
+    }
+
+    fn checksum(&self) -> String {
+        self.hasher.clone().finalize().to_hex().to_string()
+    }
+}
+
+impl<W: Write> Write for HashingWriter<W> {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        if self.written.saturating_add(buffer.len() as u64) > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::other("backup database exceeds size limit"));
+        }
+        let written = self.inner.write(buffer)?;
+        self.hasher.update(&buffer[..written]);
+        self.written = self.written.saturating_add(written as u64);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 fn write_archive_file(

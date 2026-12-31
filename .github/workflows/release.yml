@@ -12,8 +12,39 @@ env:
   CARGO_HTTP_MULTIPLEXING: false
 
 jobs:
+  preflight:
+    name: Validate release signing configuration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require matching Ed25519 signing keys for tagged releases
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          STREMIO_UPDATE_PRIVATE_KEY: ${{ secrets.STREMIO_UPDATE_PRIVATE_KEY }}
+          STREMIO_UPDATE_PUBLIC_KEY: ${{ vars.STREMIO_UPDATE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${STREMIO_UPDATE_PRIVATE_KEY:-}" || -z "${STREMIO_UPDATE_PUBLIC_KEY:-}" ]]; then
+            echo "ERROR: STREMIO_UPDATE_PRIVATE_KEY secret and STREMIO_UPDATE_PUBLIC_KEY variable are required for signed releases" >&2
+            exit 1
+          fi
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          python3 - "$tmp_dir/priv.der" "$tmp_dir/pub.der" <<'PY'
+          import os, pathlib, sys
+          seed = bytes.fromhex(os.environ["STREMIO_UPDATE_PRIVATE_KEY"].strip())
+          pub = bytes.fromhex(os.environ["STREMIO_UPDATE_PUBLIC_KEY"].strip())
+          if len(seed) != 32 or len(pub) != 32:
+              sys.exit("Ed25519 keys must be 32 bytes (64 hex chars)")
+          pathlib.Path(sys.argv[1]).write_bytes(bytes.fromhex("302e020100300506032b657004220420") + seed)
+          pathlib.Path(sys.argv[2]).write_bytes(bytes.fromhex("302a300506032b6570032100") + pub)
+          PY
+          printf 'rustystremio-release-signing-check' > "$tmp_dir/msg"
+          openssl pkeyutl -sign -inkey "$tmp_dir/priv.der" -keyform DER -rawin -in "$tmp_dir/msg" -out "$tmp_dir/sig"
+          openssl pkeyutl -verify -pubin -inkey "$tmp_dir/pub.der" -keyform DER -rawin -in "$tmp_dir/msg" -sigfile "$tmp_dir/sig"
+
   windows:
     name: Windows x64
+    needs: preflight
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -184,6 +215,7 @@ jobs:
 
   linux:
     name: Linux x64
+    needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:

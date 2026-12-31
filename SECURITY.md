@@ -40,6 +40,21 @@ private library data.
   supported).
 - **External URLs** opened in the system browser are restricted to `http` and
   `https` schemes.
+- **No analytics pipeline:** the Stremio Core `analytics` Cargo feature is disabled
+  at build time, so its event collection/upload module is not compiled into the
+  desktop binary. The desktop environment's analytics flush and context hooks are
+  no-ops and return no data. RustyStremio does not operate a telemetry endpoint.
+- **Streaming-server authentication:** the desktop app generates a fresh 256-bit
+  per-run token, binds the embedded server to loopback, and sends the token only to
+  protected loopback routes. Standalone server runs generate and persist a 256-bit
+  token in the config directory (`auth-token`, owner-only permissions on Unix) and
+  require `X-Stremio-Token` on protected routes; LAN exposure requires a configured
+  token, and token initialization failure aborts startup.
+- **Signed updates:** release artifacts are listed in `SHA256SUMS.txt` and signed
+  with Ed25519 (`SHA256SUMS.txt.sig`). The release workflow fails early on tagged
+  builds when the signing secret/public key are missing or do not match, and release
+  builds refuse auto-updates when no public key was compiled in or signature
+  verification fails.
 
 The local SQLite database itself is not application-encrypted; it relies on the
 operating system user account boundary and file permissions. Use full-disk
