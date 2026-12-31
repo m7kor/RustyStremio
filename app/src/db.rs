@@ -124,6 +124,73 @@ pub async fn init_db(database_path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Creates the application schema in a fresh restore target database and
+/// clears migration-seeded rows so the backup payload can be imported without
+/// touching the live database.
+pub(crate) async fn initialize_schema_for_restore(
+    conn: &mut Connection,
+    clear_tables: &[&str],
+) -> anyhow::Result<()> {
+    conn.execute_batch(&format!(
+        "PRAGMA busy_timeout = {DB_BUSY_TIMEOUT_MS};
+         PRAGMA foreign_keys = ON;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -8000;
+
+         CREATE TABLE IF NOT EXISTS settings (
+             key TEXT PRIMARY KEY,
+             value TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS logs (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             timestamp INTEGER NOT NULL,
+             level TEXT NOT NULL,
+             message TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS core_storage (
+             key TEXT PRIMARY KEY,
+             value TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS http_cache (
+             cache_key TEXT PRIMARY KEY,
+             resource_kind TEXT NOT NULL,
+             status INTEGER NOT NULL,
+             body BLOB NOT NULL,
+             etag TEXT,
+             last_modified TEXT,
+             stored_at INTEGER NOT NULL,
+             validated_at INTEGER NOT NULL,
+             accessed_at INTEGER NOT NULL,
+             size_bytes INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS http_cache_accessed_idx
+             ON http_cache(accessed_at);
+         CREATE INDEX IF NOT EXISTS http_cache_validated_idx
+             ON http_cache(validated_at);"
+    ))
+    .await?;
+    run_migrations(conn).await?;
+    for table in clear_tables {
+        if !EXPORTABLE_RESTORE_TABLES.contains(table) {
+            return Err(anyhow::anyhow!("unknown restore table `{table}`"));
+        }
+        conn.execute(&format!("DELETE FROM {table}"), ()).await?;
+    }
+    Ok(())
+}
+
+const EXPORTABLE_RESTORE_TABLES: &[&str] = &[
+    "local_profiles",
+    "app_state",
+    "profile_settings",
+    "profile_core_storage",
+    "profile_integrations",
+    "download_jobs",
+    "local_roots",
+    "local_media_items",
+];
+
 fn mark_profile_migration_initialized(database_path: &Path) -> anyhow::Result<()> {
     let Some(parent) = database_path.parent() else {
         return Ok(());

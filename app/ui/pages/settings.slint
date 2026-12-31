@@ -292,7 +292,6 @@ export component SettingsPage inherits Rectangle {
     in property <string> update-version: "";
     in property <int> update-action-kind: 0;
     in property <bool> update-action-enabled: true;
-    in-out property <bool> streaming-seeding: false;
     in-out property <bool> streaming-dht: true;
     in-out property <bool> streaming-pex: true;
     in-out property <bool> streaming-lsd: true;
@@ -359,7 +358,6 @@ export component SettingsPage inherits Rectangle {
     callback change-thumbnail-previews(bool);
     callback clear-search-history;
     callback shutdown-server;
-    callback change-seeding-enabled(bool);
     callback change-dht-enabled(bool);
     callback change-pex-enabled(bool);
     callback change-lsd-enabled(bool);
@@ -2198,12 +2196,6 @@ export component SettingsPage inherits Rectangle {
                     SettingsOption { unit: root.unit; label: @tr("Enable DHT"); ToggleSwitch { unit: root.unit; checked: root.streaming-dht; toggled => { root.change-dht-enabled(self.checked); } } }
                     SettingsOption { unit: root.unit; label: @tr("Enable peer exchange"); ToggleSwitch { unit: root.unit; checked: root.streaming-pex; toggled => { root.change-pex-enabled(self.checked); } } }
                     SettingsOption { unit: root.unit; label: @tr("Enable local peer discovery"); ToggleSwitch { unit: root.unit; checked: root.streaming-lsd; toggled => { root.change-lsd-enabled(self.checked); } } }
-                    SettingsOption {
-                        unit: root.unit;
-                        label: @tr("Enable torrent seeding");
-                        description: @tr("Upload downloaded pieces while streaming.");
-                        ToggleSwitch { unit: root.unit; checked: root.streaming-seeding; toggled => { root.change-seeding-enabled(self.checked); } }
-                    }
                     SettingsOption {
                         unit: root.unit;
                         label: @tr("Private proxy allowlist (LAN / Tailscale)");

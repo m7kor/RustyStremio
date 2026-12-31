@@ -31,7 +31,6 @@ export component OnboardingModal inherits Rectangle {
     in-out property <bool> auto-subtitles-enabled: true;
     in-out property <bool> discord-rpc-enabled: true;
     in-out property <bool> background-playback-enabled: true;
-    in-out property <bool> seeding-enabled: false;
     in-out property <bool> pause-on-minimize-enabled: false;
     in-out property <styled-text> changelog-text;
 
@@ -45,7 +44,6 @@ export component OnboardingModal inherits Rectangle {
     callback toggle-auto-subtitles(bool);
     callback toggle-discord-rpc(bool);
     callback toggle-background-playback(bool);
-    callback toggle-seeding(bool);
     callback toggle-pause-on-minimize(bool);
 
     visible: root.open;
@@ -619,34 +617,7 @@ export component OnboardingModal inherits Rectangle {
                     spacing: 12px;
 
                     Rectangle {
-                        width: (parent.width - 12px) / 2;
-                        height: 68px;
-                        border-radius: 10px;
-                        background: Theme.card-background;
-                        border-width: 1px;
-                        border-color: Theme.card-border;
-
-                        HorizontalLayout {
-                            padding: 12px;
-                            alignment: space-between;
-
-                            VerticalLayout {
-                                alignment: center;
-                                spacing: 2px;
-
-                                Text { text: @tr("Torrent Seeding"); color: Theme.primary-foreground; font-size: 13px; font-weight: 600; }
-                                Text { text: @tr("Seed active streams in background."); color: Theme.text-muted; font-size: 11px; }
-                            }
-
-                            ToggleSwitch {
-                                checked <=> root.seeding-enabled;
-                                toggled => { root.toggle-seeding(root.seeding-enabled); }
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        width: (parent.width - 12px) / 2;
+                        width: parent.width;
                         height: 68px;
                         border-radius: 10px;
                         background: Theme.card-background;

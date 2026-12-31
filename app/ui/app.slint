@@ -906,7 +906,6 @@ export component MainWindow inherits Window {
     in-out property <bool> update-dialog-can-install: false;
     in-out property <int> update-dialog-status-state: 0;
     in-out property <bool> update-installing: false;
-    in-out property <bool> settings-streaming-seeding: false;
     in-out property <bool> settings-streaming-dht: true;
     in-out property <bool> settings-streaming-pex: true;
     in-out property <bool> settings-streaming-lsd: true;
@@ -916,7 +915,6 @@ export component MainWindow inherits Window {
     in property <IconData> refresh-icon;
     in property <IconData> folder-icon;
 
-    callback settings-change-seeding-enabled(bool);
     callback settings-change-dht-enabled(bool);
     callback settings-change-pex-enabled(bool);
     callback settings-change-lsd-enabled(bool);
@@ -2294,7 +2292,6 @@ export component MainWindow inherits Window {
                         update-action-kind: settings-update-action-kind;
                         update-action-enabled: settings-update-action-enabled;
 
-                        streaming-seeding: settings-streaming-seeding;
                         streaming-dht: settings-streaming-dht;
                         streaming-pex: settings-streaming-pex;
                         streaming-lsd: settings-streaming-lsd;
@@ -2364,7 +2361,6 @@ export component MainWindow inherits Window {
                         clear-search-history => { settings-clear-search-history(); }
                         shutdown-server => { shutdown-server(); }
 
-                        change-seeding-enabled(val) => { settings-change-seeding-enabled(val); }
                         change-dht-enabled(val) => { settings-change-dht-enabled(val); }
                         change-pex-enabled(val) => { settings-change-pex-enabled(val); }
                         change-lsd-enabled(val) => { settings-change-lsd-enabled(val); }
@@ -3512,7 +3508,6 @@ export component MainWindow inherits Window {
             auto-subtitles-enabled: root.settings-subtitles-auto-select;
             discord-rpc-enabled: root.settings-discord-rpc-enabled;
             background-playback-enabled: root.settings-play-in-background;
-            seeding-enabled: root.settings-streaming-seeding;
             pause-on-minimize-enabled: root.settings-pause-on-minimize;
             completed => {
                 root.onboarding-dialog-open = false;
@@ -3550,10 +3545,6 @@ export component MainWindow inherits Window {
             toggle-background-playback(enabled) => {
                 root.settings-play-in-background = enabled;
                 root.settings-change-play-in-background(enabled);
-            }
-            toggle-seeding(enabled) => {
-                root.settings-streaming-seeding = enabled;
-                root.settings-change-seeding-enabled(enabled);
             }
             toggle-pause-on-minimize(enabled) => {
                 root.settings-pause-on-minimize = enabled;
@@ -3721,7 +3712,7 @@ export component MainWindow inherits Window {
             root.update-dialog-open = state == "update-dialog";
             if (state == "update-dialog") {
                 root.update-dialog-version = "5.0.0";
-                root.update-dialog-notes = @markdown("* **GPU 4K Upscaler Shaders**: Integrated Anime4K (HQ) & AMD FSR spatial upscaler presets.\n* **ThumbFast Seek Bar Preview**: Hover over seek bar for real-time video thumbnail frames.\n* **High-Performance Rust Engine**: libmpv 60fps rendering, hardware acceleration (D3D11VA).\n* **Discord Rich Presence & Seeding**: Live status broadcast on Discord.");
+                root.update-dialog-notes = @markdown("* **GPU 4K Upscaler Shaders**: Integrated Anime4K (HQ) & AMD FSR spatial upscaler presets.\n* **ThumbFast Seek Bar Preview**: Hover over seek bar for real-time video thumbnail frames.\n* **High-Performance Rust Engine**: libmpv 60fps rendering, hardware acceleration (D3D11VA).\n* **Discord Rich Presence**: Live status broadcast on Discord.");
             }
             root.debug-preview-state = state;
             if (root.debug-preview-page == 8) {

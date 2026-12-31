@@ -36,6 +36,7 @@ The project is designed around four principles:
 - **Native-first** — one desktop binary, native OS controls, and no Python/Node/Tk runtime for RustySubs or any core feature.
 - **Local and private** — local SQLite storage, no telemetry, OS credential vaults for secrets, and scoped HTTP access controls.
 - **Resource-conscious** — bounded caches, coalesced UI/event updates, pause-aware background work, and no idle polling loops.
+- **Playback-only torrents** — RustyStremio never seeds: completed and idle torrents pause immediately, inactive engines are unloaded after 90 seconds, and no seeding controls are exposed.
 - **Reliable by default** — signed updater manifests, transactional database migrations, backup/restore integrity checks, and explicit failure states instead of silent retries.
 
 ![RustyStremio interface](app/assets/rustystremio-preview.png)
@@ -162,7 +163,7 @@ RustyStremio stores data in `%LOCALAPPDATA%\RustyStremio` on Windows and the pla
 | `stremio.db` | Profiles, settings, library state, HTTP cache, downloads and local media index |
 | `logs/` | Rotating application logs |
 | `cache/image-cache-v1/` | Bounded poster/artwork disk cache |
-| `cache/streaming-server/` | Torrent/streaming cache managed by the embedded server |
+| `cache/streaming-server/` | Torrent/streaming cache managed by the embedded server (playback only, never seeds) |
 | `cache/rustysubs/` | Subtitle content store, resolution index and per-profile library caches |
 | `streaming-server/` | Stream-server settings and tools |
 | `downloads/` | Native Download Manager destinations |

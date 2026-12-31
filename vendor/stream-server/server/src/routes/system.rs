@@ -200,20 +200,10 @@ pub struct ServerSettings {
     /// URL to fetch public tracker list (configurable)
     #[serde(rename = "trackersSourceUrl", default = "default_trackers_url")]
     pub trackers_source_url: String,
-
-    /// When true (default), torrents continue seeding after download
-    /// completes, improving swarm health and download speeds from reciprocal
-    /// peers.  When false, torrents are paused once their download finishes.
-    #[serde(rename = "seedingEnabled", default = "default_seeding_enabled")]
-    pub seeding_enabled: bool,
 }
 
 pub fn default_trackers_url() -> String {
     "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt".to_string()
-}
-
-pub fn default_seeding_enabled() -> bool {
-    true
 }
 
 pub fn default_auto_update_enabled() -> bool {
@@ -426,7 +416,6 @@ impl Default for ServerSettings {
             cached_trackers: Vec::new(),
             trackers_last_updated: 0,
             trackers_source_url: default_trackers_url(),
-            seeding_enabled: default_seeding_enabled(),
         }
     }
 }
@@ -639,14 +628,7 @@ pub async fn update_settings(state: &AppState, payload: &Value) -> anyhow::Resul
         {
             settings.update_check_interval_hours = hours.max(1);
         }
-        if let Some(v) = obj.get("seedingEnabled")
-            && let Some(enabled) = v.as_bool()
-        {
-            settings.seeding_enabled = enabled;
-        }
     }
-
-    let seeding_enabled = settings.seeding_enabled;
 
     // Build new speed profile from updated settings
     let new_profile = enginefs::backend::TorrentSpeedProfile {
@@ -693,9 +675,6 @@ pub async fn update_settings(state: &AppState, payload: &Value) -> anyhow::Resul
         .download_engine
         .update_torrent_settings(&new_profile, &new_privacy)
         .await;
-
-    state.engine.set_seeding_enabled(seeding_enabled);
-    state.download_engine.set_seeding_enabled(seeding_enabled);
 
     // Save to disk
     state.save_settings().await?;

@@ -72,8 +72,6 @@ pub struct SettingsPayload {
     pub update_channel: String,
     #[serde(rename = "updateCheckIntervalHours", default)]
     pub update_check_interval_hours: u64,
-    #[serde(rename = "seedingEnabled", default)]
-    pub seeding_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

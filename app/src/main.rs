@@ -1839,7 +1839,10 @@ fn setup_operations(ui: &MainWindow, downloads: Arc<downloads::DownloadManager>)
                 .await;
                 match result {
                     Ok(preview) => {
-                        refresh_profile_projection(ui_weak.clone(), None).await;
+                        // The restored database replaced the live file after the
+                        // database handles were closed for safety. The message
+                        // already asks for a restart; avoid touching the closed
+                        // database pool before that.
                         set_operations_status(
                             ui_weak,
                             format!("Restore applied for {} profiles. Restart the app to rebuild every runtime.", preview.profile_count),

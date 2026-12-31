@@ -859,17 +859,10 @@ pub fn setup(
     let conn_init = connector.clone();
     let ui_weak = ui.as_weak();
     tokio::spawn(async move {
-        let db_settings = crate::db::get_settings(&[
-            "seeding_enabled",
-            "bt_enable_dht",
-            "bt_enable_pex",
-            "bt_enable_lsd",
-        ])
-        .await
-        .unwrap_or_default();
-        let db_seeding = db_settings
-            .get("seeding_enabled")
-            .map(|value| value == "true");
+        let db_settings =
+            crate::db::get_settings(&["bt_enable_dht", "bt_enable_pex", "bt_enable_lsd"])
+                .await
+                .unwrap_or_default();
         let db_dht = db_settings
             .get("bt_enable_dht")
             .map(|value| value == "true");
@@ -885,20 +878,10 @@ pub fn setup(
             let mut settings = snapshot.settings;
             let server_version = snapshot.server_version;
             let mut dirty = false;
-            let seeding_value = settings.seeding_enabled.to_string();
             let dht_value = settings.bt_enable_dht.to_string();
             let pex_value = settings.bt_enable_pex.to_string();
             let lsd_value = settings.bt_enable_lsd.to_string();
-            let mut missing_settings = Vec::with_capacity(4);
-            if let Some(seeding) = db_seeding {
-                if settings.seeding_enabled != seeding {
-                    settings.seeding_enabled = seeding;
-                    dirty = true;
-                }
-            } else {
-                missing_settings.push(("seeding_enabled", seeding_value.as_str()));
-            }
-
+            let mut missing_settings = Vec::with_capacity(3);
             if let Some(dht) = db_dht {
                 if settings.bt_enable_dht != dht {
                     settings.bt_enable_dht = dht;
@@ -951,7 +934,6 @@ pub fn setup(
             }
 
             let cache_size_str = format_cache_size(settings.cache_size);
-            let seeding = settings.seeding_enabled;
             let dht = settings.bt_enable_dht;
             let pex = settings.bt_enable_pex;
             let lsd = settings.bt_enable_lsd;
@@ -960,7 +942,6 @@ pub fn setup(
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_torrent_cache_size(cache_size_str.into());
-                    ui.set_settings_streaming_seeding(seeding);
                     ui.set_settings_streaming_dht(dht);
                     ui.set_settings_streaming_pex(pex);
                     ui.set_settings_streaming_lsd(lsd);
@@ -1568,26 +1549,6 @@ pub fn setup(
     ui.on_settings_change_quit_on_close({
         let runtime = runtime.clone();
         move |value| update_profile_settings(&runtime, |settings| settings.quit_on_close = value)
-    });
-
-    // Custom Client Settings Callbacks
-    ui.on_settings_change_seeding_enabled({
-        let conn = connector.clone();
-        move |enabled| {
-            let conn = conn.clone();
-            tokio::spawn(async move {
-                let _ = crate::db::set_setting("seeding_enabled", &enabled.to_string()).await;
-                let _ = crate::db::insert_log(
-                    "INFO",
-                    &format!("Torrent seeding changed to: {}", enabled),
-                )
-                .await;
-                if let Ok(mut settings) = conn.get_settings().await {
-                    settings.seeding_enabled = enabled;
-                    let _ = conn.apply_settings(settings).await;
-                }
-            });
-        }
     });
 
     ui.on_settings_change_dht_enabled({

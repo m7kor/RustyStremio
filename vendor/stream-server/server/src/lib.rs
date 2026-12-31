@@ -126,7 +126,6 @@ pub mod tray {
         }
         pub fn update(&self, _down: f64, _up: f64, _peers: u64, _active: usize) {}
         pub fn set_auto_update_enabled(&self, _enabled: bool) {}
-        pub fn set_seeding_enabled(&self, _enabled: bool) {}
         pub fn update_update_status(&self, _label: String, _install_enabled: bool) {}
         pub fn format_update_line(&self) -> String {
             String::new()
@@ -629,14 +628,6 @@ async fn run_inner(
         bump_state_generation();
     }
 
-    {
-        let settings = settings_arc.read().await;
-        state.engine.set_seeding_enabled(settings.seeding_enabled);
-        state
-            .download_engine
-            .set_seeding_enabled(settings.seeding_enabled);
-    }
-
     let mut background_tasks = Vec::new();
     if cfg.enable_cache_cleaner {
         background_tasks.push(cache_cleaner::start(Arc::new(state.clone())));
@@ -705,7 +696,6 @@ async fn run_inner(
 
                     let settings = settings_clone.read().await.clone();
                     stats.set_auto_update_enabled(settings.auto_update_enabled);
-                    stats.set_seeding_enabled(settings.seeding_enabled);
                     let update_status = updater_clone.status(settings.update_channel).await;
                     let install_enabled = matches!(
                         update_status.state,

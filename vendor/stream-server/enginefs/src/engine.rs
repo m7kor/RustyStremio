@@ -34,7 +34,7 @@ pub struct Engine<H: TorrentHandle> {
     opensub_hash_cache: Mutex<HashMap<usize, String>>,
     opensub_hash_inflight: Mutex<OpensubHashInflight>,
     pub data_cache: DataCache,
-    /// Whether this torrent was paused by the idle seeding-disabled policy.
+    /// Whether this torrent was paused by the idle policy.
     /// A new playback request resumes it before making a file wanted.
     pub idle_paused: AtomicBool,
 }

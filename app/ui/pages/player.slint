@@ -926,6 +926,40 @@ export component PlayerPage inherits Rectangle {
         }
     }
 
+    // Distinguishes double left-click (toggle fullscreen) from a single
+    // left-click (toggle play/pause) without the play state flickering.
+    left-click-timer := Timer {
+        interval: 260ms;
+        running: false;
+        triggered => {
+            self.stop();
+            if (show-context-menu) {
+                show-context-menu = false;
+                controls-visible = true;
+                root.activity();
+                return;
+            }
+            if (!show-subtitles-menu && !show-audio-menu && !show-speed-menu &&
+                !show-stats-menu && !show-options-menu && !show-tools-menu
+                && !show-streams-menu && !show-playlist-drawer && !show-upscaler-menu) {
+                root.toggle-pause();
+            }
+            show-subtitles-menu = false;
+            show-audio-menu = false;
+            show-speed-menu = false;
+            show-stats-menu = false;
+            show-options-menu = false;
+            show-tools-menu = false;
+            show-streams-menu = false;
+            show-cast-menu = false;
+            show-upscaler-menu = false;
+            show-playlist-drawer = false;
+            season-menu-open = false;
+            controls-visible = true;
+            root.activity();
+        }
+    }
+
     // Interactive Screen Area (to toggle controls visibility)
     screen-touch := TouchArea {
         width: 100%;
@@ -939,25 +973,14 @@ export component PlayerPage inherits Rectangle {
                 root.activity();
                 return;
             }
-            if (!show-subtitles-menu && !show-audio-menu && !show-speed-menu &&
-                !show-stats-menu && !show-options-menu && !show-tools-menu
-                && !show-streams-menu && !show-playlist-drawer && !show-upscaler-menu) {
-                toggle-pause();
+            if (left-click-timer.running) {
+                left-click-timer.stop();
+                root.toggle-fullscreen();
+                controls-visible = true;
+                root.activity();
+                return;
             }
-            show-subtitles-menu = false;
-            show-audio-menu = false;
-            show-speed-menu = false;
-            show-stats-menu = false;
-            show-options-menu = false;
-            show-tools-menu = false;
-            show-streams-menu = false;
-            show-cast-menu = false;
-            show-upscaler-menu = false;
-            show-playlist-drawer = false;
-            season-menu-open = false;
-            
-            controls-visible = true;
-            root.activity();
+            left-click-timer.restart();
         }
         pointer-event(event) => {
             if (event.kind == PointerEventKind.move) {
