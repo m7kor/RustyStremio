@@ -227,15 +227,14 @@ async fn clean_cache(state: &Arc<AppState>) -> anyhow::Result<()> {
                 break;
             }
 
-            if size > limit {
-                info!(
-                    "cache soft limit exceeded by single retained file: {:?} size={} limit={}",
-                    path, size, limit
-                );
-                continue;
-            }
             if is_protected_now(state, &path).await {
                 continue;
+            }
+            if size > limit {
+                info!(
+                    "evicting oversized cache file: {:?} size={} limit={}",
+                    path, size, limit
+                );
             }
 
             debug!("Deleting old file (size limit): {:?}", path);

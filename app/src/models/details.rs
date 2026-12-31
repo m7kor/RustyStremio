@@ -933,7 +933,7 @@ pub fn sync(
     meta_details: &MetaDetails,
     is_in_library: bool,
     ui_weak: &slint::Weak<MainWindow>,
-    _runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
     navigation: &NavigationController,
 ) {
     let Some(selected_id) = meta_details
@@ -991,7 +991,25 @@ pub fn sync(
                     failures.join(" | ")
                 )
             };
-            crate::toast::error_weak(ui_weak.clone(), message);
+            let retry_selected = meta_details.selected.clone();
+            let retry_runtime = runtime.clone();
+            let retry_ui = ui_weak.clone();
+            crate::toast::error_action_weak(ui_weak.clone(), message, "Retry", move || {
+                let Some(selected) = retry_selected else {
+                    return;
+                };
+                if let Some(ui) = retry_ui.upgrade() {
+                    ui.set_details_loading(true);
+                }
+                retry_runtime.dispatch(RuntimeAction {
+                    field: None,
+                    action: Action::Unload,
+                });
+                retry_runtime.dispatch(RuntimeAction {
+                    field: None,
+                    action: Action::Load(ActionLoad::MetaDetails(selected)),
+                });
+            });
         }
         return;
     };

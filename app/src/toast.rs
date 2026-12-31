@@ -187,6 +187,22 @@ pub(crate) fn error_weak(ui: Weak<MainWindow>, message: impl Into<String>) {
     );
 }
 
+pub(crate) fn error_action_weak(
+    ui: Weak<MainWindow>,
+    message: impl Into<String>,
+    action_label: impl Into<String>,
+    action: impl FnOnce() + Send + 'static,
+) {
+    show_weak(
+        ui,
+        ToastKind::Error,
+        message.into(),
+        Some(action_label.into()),
+        Some(Box::new(action)),
+        Duration::from_secs(10),
+    );
+}
+
 pub(crate) fn undo_weak(
     ui: Weak<MainWindow>,
     message: impl Into<String>,

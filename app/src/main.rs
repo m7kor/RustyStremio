@@ -883,7 +883,7 @@ async fn finish_startup(
     setup_avatar_catalog(&ui);
     gamepad::setup(&ui, navigation.clone());
     setup_integration_management(&ui);
-    setup_operations(&ui, download_manager.clone());
+    setup_operations(&ui, download_manager.clone(), runtime.clone());
     let mut download_progress = download_manager.subscribe();
     let download_ui_weak = ui.as_weak();
     let download_ui_task = tokio::spawn(async move {
@@ -1700,7 +1700,11 @@ fn set_integrations_status(ui_weak: slint::Weak<MainWindow>, message: String) {
     });
 }
 
-fn setup_operations(ui: &MainWindow, downloads: Arc<downloads::DownloadManager>) {
+fn setup_operations(
+    ui: &MainWindow,
+    downloads: Arc<downloads::DownloadManager>,
+    runtime: Arc<Runtime<DesktopEnv, AppModel>>,
+) {
     let restore_confirmation = Arc::new(std::sync::Mutex::new(None::<(PathBuf, String)>));
     let ui_weak = ui.as_weak();
     ui.on_operations_create_backup({
@@ -1883,14 +1887,42 @@ fn setup_operations(ui: &MainWindow, downloads: Arc<downloads::DownloadManager>)
     });
     ui.on_operations_run_stream_doctor({
         let ui_weak = ui_weak.clone();
+        let runtime = runtime.clone();
         move || {
             let ui_weak = ui_weak.clone();
+            let runtime = runtime.clone();
             set_operations_status(
                 ui_weak.clone(),
                 "Stream Doctor: running checks...".to_owned(),
                 false,
             );
             tokio::spawn(async move {
+                let manifest_urls = runtime
+                    .model()
+                    .ok()
+                    .map(|model| {
+                        model
+                            .ctx
+                            .profile
+                            .addons
+                            .iter()
+                            .filter_map(|addon| {
+                                let url = addon.transport_url.to_string();
+                                let parsed = url::Url::parse(&url).ok()?;
+                                let host = parsed.host_str()?;
+                                let loopback = host.eq_ignore_ascii_case("localhost")
+                                    || host
+                                        .trim_matches(['[', ']'])
+                                        .parse::<std::net::IpAddr>()
+                                        .is_ok_and(|ip| ip.is_loopback());
+                                (!loopback).then_some(url)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                if !manifest_urls.is_empty() {
+                    let _ = addon_health::probe_addons(manifest_urls).await;
+                }
                 let report = stream_doctor::run().await;
                 set_operations_status(ui_weak, report.summary, false);
             });
