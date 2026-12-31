@@ -88,7 +88,10 @@ The project is designed around four principles:
   - verified SubDL search/download fallback with the API key stored only in the OS credential vault;
   - voice-sync alignment using a short ffmpeg audio window around the current playback position;
   - optional organized saving under `Shows/` or `Movies/` without overwriting existing files;
-  - content-addressed cache, resolution cache, single-flight provisioning, failure backoff, and per-profile library indexes.
+  - content-addressed cache, resolution cache, single-flight provisioning, failure backoff, and per-profile library indexes;
+  - manual fetch with **F4** (rebindable) or the subtitle-menu button, bypassing failure backoff for the current playback.
+- **Playback-only torrents** — no seeding; completed/idle torrents pause promptly and inactive engines are removed after 90 seconds.
+- **Player fullscreen shortcut** — double left-click (or double right-click) on the video toggles fullscreen; single click toggles play/pause and right-click opens the context menu.
 - **Playback tools** — A/B loop, episode-aware sleep timer, anime/recap/credits/preview skip with TheIntroDB, AniSkip, embedded chapters and silence fallback, HDR modes, screenshots, and timeline thumbnail previews.
 - **Audio modes** — stereo, spatial/Omniphony modes with binaural HRTF, room/reflection/reverb controls, and 7.1 virtual surround where supported.
 - **Anime4K and AMD FSR** shader presets exposed through the Rust UI and loaded into mpv.
@@ -96,9 +99,10 @@ The project is designed around four principles:
 ### Browsing and library
 
 - **Stremio Core** integration for catalogs, search, library, add-ons, calendar, and stream resolution.
+- **Resilient add-ons and metadata** — transient add-on request retries, stale-if-error HTTP cache fallback when a provider is temporarily unreachable, detailed failing-add-on errors, and external subtitle bursts capped at 16 prioritized tracks to avoid rate limits.
 - **Discover, Movies, Shows, Anime and Kids** tabs with catalog filters and paging.
 - **Details pages** with poster/backdrop artwork, metadata, ratings, cast, episodes, stream filters, debrid availability and quick quality filters.
-- **Native Download Manager** — profile-scoped HTTP downloads with Range resume, `.part` recovery, atomic completion, pause/cancel, and bandwidth limits.
+- **Native Download Manager** — profile-scoped HTTP downloads with strict `Content-Range` validation, safe Range resume and automatic full-restart fallback when a server ignores Range, `.part` recovery with fsync + atomic completion, pause/cancel, and bandwidth limits.
 - **Local media library** — incremental folder scanning, filename parsing, media fingerprinting, sidecar subtitle discovery, and direct playback. File-system changes are debounced and only scan what changed.
 - **Hover trailer previews** using a dedicated secondary mpv worker with generation cancellation.
 
@@ -110,6 +114,8 @@ The project is designed around four principles:
 - **Command palette** — `Ctrl + K` fuzzy launcher for pages, library items, profile switching, actions, themes and search.
 - **Keyboard and gamepad** — remappable hotkeys with conflict detection, XInput/Windows.Gaming.Input controller support, and fullscreen handling across window/state changes.
 - **System integration** — Windows taskbar media controls, SMTC/MPRIS media session, themed system tray, Discord Rich Presence (optional), keep-awake during playback, `stremio://` and `magnet:` handling.
+- **Reliability & diagnostics** — **Reliability Monitor** (bounded 30-second process telemetry with memory-growth and unclean-shutdown detection), **Stream Doctor** (streaming server, cache, disk, add-ons, downloads and stability checks) and **Performance Lab** (per-version startup/session baselines, deterministic benchmarks and regression alerts), all under **Backup & Diagnostics** and included in redacted diagnostic archives.
+- **Safe backups and updates** — streaming backup creation/restore through a temporary validated database with atomic swap and live-settings preservation; Ed25519-signed installer verification with end-to-end tamper/key tests; `scripts/soak-test.ps1` for process-tree memory/CPU/handle soak measurements.
 
 ---
 
@@ -163,6 +169,9 @@ RustyStremio stores data in `%LOCALAPPDATA%\RustyStremio` on Windows and the pla
 |---|---|
 | `stremio.db` | Profiles, settings, library state, HTTP cache, downloads and local media index |
 | `logs/` | Rotating application logs |
+| `logs/reliability/` | Bounded Reliability Monitor session journal and clean-shutdown marker |
+| `performance/lab.jsonl` | Performance Lab per-version startup/session/benchmark history (bounded, local only) |
+| `diagnostics/stream-doctor.json` | Latest Stream Doctor report |
 | `cache/image-cache-v1/` | Bounded poster/artwork disk cache |
 | `cache/streaming-server/` | Torrent/streaming cache managed by the embedded server (playback only, never seeds) |
 | `cache/rustysubs/` | Subtitle content store, resolution index and per-profile library caches |
