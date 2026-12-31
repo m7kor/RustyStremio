@@ -1,6 +1,10 @@
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -410,39 +414,204 @@ pub async fn compute_offset_from_sources(
         .ok_or_else(|| "Not enough matching dialogue cues to auto-sync reliably".to_owned())
 }
 
+const MAX_REMOTE_SUBTITLE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_REMOTE_SUBTITLE_ENTRIES: usize = 32;
+const MAX_REMOTE_SUBTITLE_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+const REMOTE_SUBTITLE_TTL: Duration = Duration::from_secs(30 * 60);
+const DEFAULT_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(30);
+const MIN_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(5);
+const MAX_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(300);
+
+struct CachedRemoteSubtitle {
+    bytes: Vec<u8>,
+    stored_at: Instant,
+    last_used: Instant,
+}
+
+#[derive(Default)]
+struct RemoteSubtitleCache {
+    entries: HashMap<String, CachedRemoteSubtitle>,
+    cooldowns: HashMap<String, Instant>,
+    total_bytes: usize,
+}
+
+static REMOTE_SUBTITLE_CACHE: OnceLock<Mutex<RemoteSubtitleCache>> = OnceLock::new();
+static REMOTE_SUBTITLE_LOCKS: OnceLock<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> =
+    OnceLock::new();
+
+fn remote_cache() -> std::sync::MutexGuard<'static, RemoteSubtitleCache> {
+    REMOTE_SUBTITLE_CACHE
+        .get_or_init(|| Mutex::new(RemoteSubtitleCache::default()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn cached_remote_subtitle(url: &str) -> Option<Vec<u8>> {
+    let mut cache = remote_cache();
+    let now = Instant::now();
+    let expired = cache
+        .entries
+        .iter()
+        .filter(|(_, entry)| now.duration_since(entry.stored_at) >= REMOTE_SUBTITLE_TTL)
+        .map(|(key, _)| key.clone())
+        .collect::<Vec<_>>();
+    for key in expired {
+        if let Some(entry) = cache.entries.remove(&key) {
+            cache.total_bytes = cache.total_bytes.saturating_sub(entry.bytes.len());
+        }
+    }
+    if let Some(entry) = cache.entries.get_mut(url) {
+        entry.last_used = now;
+        return Some(entry.bytes.clone());
+    }
+    None
+}
+
+fn store_remote_subtitle(url: String, bytes: Vec<u8>) {
+    let mut cache = remote_cache();
+    let now = Instant::now();
+    if cache.entries.contains_key(&url) {
+        return;
+    }
+    while cache.entries.len() >= MAX_REMOTE_SUBTITLE_ENTRIES
+        || cache.total_bytes.saturating_add(bytes.len()) > MAX_REMOTE_SUBTITLE_TOTAL_BYTES
+    {
+        let Some(oldest) = cache
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_used)
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+        if let Some(removed) = cache.entries.remove(&oldest) {
+            cache.total_bytes = cache.total_bytes.saturating_sub(removed.bytes.len());
+        }
+    }
+    cache.total_bytes = cache.total_bytes.saturating_add(bytes.len());
+    cache.entries.insert(
+        url,
+        CachedRemoteSubtitle {
+            bytes,
+            stored_at: now,
+            last_used: now,
+        },
+    );
+}
+
+fn remote_rate_limit_remaining(url: &str) -> Option<Duration> {
+    let mut cache = remote_cache();
+    let now = Instant::now();
+    let until = *cache.cooldowns.get(url)?;
+    if until <= now {
+        cache.cooldowns.remove(url);
+        None
+    } else {
+        Some(until.saturating_duration_since(now))
+    }
+}
+
+fn remember_remote_rate_limit(url: &str, cooldown: Duration) {
+    let cooldown = cooldown.clamp(MIN_RATE_LIMIT_COOLDOWN, MAX_RATE_LIMIT_COOLDOWN);
+    remote_cache()
+        .cooldowns
+        .insert(url.to_owned(), Instant::now() + cooldown);
+}
+
+fn retry_after_duration(headers: &reqwest::header::HeaderMap) -> Duration {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(DEFAULT_RATE_LIMIT_COOLDOWN)
+        .clamp(MIN_RATE_LIMIT_COOLDOWN, MAX_RATE_LIMIT_COOLDOWN)
+}
+
+async fn remote_subtitle_lock(url: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    let lock = {
+        let mut map = REMOTE_SUBTITLE_LOCKS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = map.get(url).and_then(Weak::upgrade) {
+            existing
+        } else {
+            let created = Arc::new(tokio::sync::Mutex::new(()));
+            map.insert(url.to_owned(), Arc::downgrade(&created));
+            created
+        }
+    };
+    lock.lock_owned().await
+}
+
+async fn fetch_remote_subtitle(source: &str, parsed: &url::Url) -> Result<Vec<u8>, String> {
+    let key = parsed.as_str().to_owned();
+    if let Some(bytes) = cached_remote_subtitle(&key) {
+        return Ok(bytes);
+    }
+    if let Some(remaining) = remote_rate_limit_remaining(&key) {
+        return Err(format!(
+            "Subtitle server rate-limited this download; retrying in {}s",
+            remaining.as_secs().max(1)
+        ));
+    }
+    let _flight = remote_subtitle_lock(&key).await;
+    if let Some(bytes) = cached_remote_subtitle(&key) {
+        return Ok(bytes);
+    }
+    if let Some(remaining) = remote_rate_limit_remaining(&key) {
+        return Err(format!(
+            "Subtitle server rate-limited this download; retrying in {}s",
+            remaining.as_secs().max(1)
+        ));
+    }
+    let mut req = crate::http_clients::api()
+        .get(parsed.clone())
+        .timeout(Duration::from_secs(12));
+    if let Some(token) = core_env::embedded_server_token_for(source) {
+        req = req.header("x-stremio-token", token);
+    }
+    let mut resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if status.as_u16() == 429 {
+        let cooldown = retry_after_duration(resp.headers());
+        remember_remote_rate_limit(&key, cooldown);
+        return Err(format!(
+            "Subtitle server rate-limited the download (HTTP 429). Retrying in {}s.",
+            cooldown.as_secs()
+        ));
+    }
+    if !status.is_success() {
+        return Err(format!("Subtitle download failed (HTTP {status})"));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if buf.len().saturating_add(chunk.len()) > MAX_REMOTE_SUBTITLE_BYTES {
+            return Err("Subtitle file exceeds 8 MiB limit".to_owned());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    store_remote_subtitle(key, buf.clone());
+    Ok(buf)
+}
+
 pub(crate) async fn read_subtitle_source(source: &str) -> Result<Vec<u8>, String> {
-    const MAX_SUB_BYTES: usize = 8 * 1024 * 1024;
     if let Ok(parsed) = url::Url::parse(source) {
         if parsed.scheme() == "file" {
             let path = parsed
                 .to_file_path()
                 .map_err(|()| "Invalid local subtitle path".to_owned())?;
-            return read_local_capped(&path, MAX_SUB_BYTES).await;
+            return read_local_capped(&path, MAX_REMOTE_SUBTITLE_BYTES).await;
         }
         if matches!(parsed.scheme(), "http" | "https") {
-            let mut req = crate::http_clients::api()
-                .get(parsed)
-                .timeout(std::time::Duration::from_secs(12));
-            if let Some(token) = core_env::embedded_server_token_for(source) {
-                req = req.header("x-stremio-token", token);
-            }
-            let mut resp = req.send().await.map_err(|e| e.to_string())?;
-            if !resp.status().is_success() {
-                return Err(format!("Subtitle download failed (HTTP {})", resp.status()));
-            }
-            let mut buf = Vec::new();
-            while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
-                if buf.len().saturating_add(chunk.len()) > MAX_SUB_BYTES {
-                    return Err("Subtitle file exceeds 8 MiB limit".to_owned());
-                }
-                buf.extend_from_slice(&chunk);
-            }
-            return Ok(buf);
+            return fetch_remote_subtitle(source, &parsed).await;
         }
     }
     let path = std::path::Path::new(source);
     if path.is_file() {
-        return read_local_capped(path, MAX_SUB_BYTES).await;
+        return read_local_capped(path, MAX_REMOTE_SUBTITLE_BYTES).await;
     }
     Err("Unsupported subtitle source".to_owned())
 }
@@ -571,6 +740,38 @@ async fn read_local_capped(path: &std::path::Path, max_bytes: usize) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_after_header_is_parsed_and_clamped() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert_eq!(retry_after_duration(&headers), DEFAULT_RATE_LIMIT_COOLDOWN);
+        headers.insert(reqwest::header::RETRY_AFTER, "120".parse().expect("header"));
+        assert_eq!(retry_after_duration(&headers), Duration::from_secs(120));
+        headers.insert(reqwest::header::RETRY_AFTER, "1".parse().expect("header"));
+        assert_eq!(retry_after_duration(&headers), MIN_RATE_LIMIT_COOLDOWN);
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            "9999".parse().expect("header"),
+        );
+        assert_eq!(retry_after_duration(&headers), MAX_RATE_LIMIT_COOLDOWN);
+    }
+
+    #[test]
+    fn remote_subtitle_cache_is_bounded_and_expires() {
+        let url = format!("https://test.invalid/{}", uuid::Uuid::new_v4());
+        let payload = b"1\n00:00:01,000 --> 00:00:02,000\nHello\n".to_vec();
+        store_remote_subtitle(url.clone(), payload.clone());
+        assert_eq!(cached_remote_subtitle(&url), Some(payload));
+        for index in 0..(MAX_REMOTE_SUBTITLE_ENTRIES + 4) {
+            store_remote_subtitle(
+                format!("https://test.invalid/cache-{index}"),
+                vec![b'x'; 1024],
+            );
+        }
+        let cache = remote_cache();
+        assert!(cache.entries.len() <= MAX_REMOTE_SUBTITLE_ENTRIES);
+        assert!(cache.total_bytes <= MAX_REMOTE_SUBTITLE_TOTAL_BYTES);
+    }
 
     #[test]
     fn parses_srt_vtt_and_ass_cue_starts() {

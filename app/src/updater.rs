@@ -700,6 +700,106 @@ async fn stage_installer(version: &str, asset_name: &str, download_url: &str) ->
     Ok(installer)
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn verify_release_manifest_signature(
+    manifest_bytes: &[u8],
+    signature_text: Option<&str>,
+    public_key_hex: Option<&str>,
+    require_signature: bool,
+) -> Result<()> {
+    let public_key = public_key_hex
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match public_key {
+        Some(public_key) => {
+            let signature = signature_text
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .context(
+                    "release signature SHA256SUMS.txt.sig is required when a signing key is configured",
+                )?;
+            verify_ed25519_signature(manifest_bytes, signature, public_key)?;
+            tracing::info!("verified Ed25519 signature over SHA256SUMS.txt");
+            Ok(())
+        }
+        None if require_signature => {
+            bail!(
+                "refusing unsigned auto-update: STREMIO_UPDATE_PUBLIC_KEY is not configured in this release build"
+            )
+        }
+        None => {
+            tracing::warn!(
+                "STREMIO_UPDATE_PUBLIC_KEY is not configured; falling back to unsigned SHA-256 verification (debug build)"
+            );
+            Ok(())
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn verify_manifest_asset(manifest_bytes: &[u8], asset_name: &str) -> Result<String> {
+    if !is_safe_asset_file_name(asset_name) {
+        bail!("invalid installer asset name for checksum verification");
+    }
+    let manifest = std::str::from_utf8(manifest_bytes)
+        .context("release checksums manifest is not valid UTF-8")?;
+    parse_sha256sums(manifest, asset_name)
+        .with_context(|| format!("missing SHA-256 entry for {asset_name} in SHA256SUMS.txt"))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn hash_file_sha256(path: &std::path::Path) -> Result<[u8; 32]> {
+    const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
+    let mut file =
+        std::fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let len = file.metadata()?.len();
+    if len > MAX_INSTALLER_BYTES {
+        bail!("staged installer exceeds {MAX_INSTALLER_BYTES} bytes");
+    }
+    let mut hasher = sha2::Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = std::io::Read::read(&mut file, &mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        if total > MAX_INSTALLER_BYTES {
+            bail!("staged installer exceeds {MAX_INSTALLER_BYTES} bytes");
+        }
+        sha2::Digest::update(&mut hasher, &buffer[..read]);
+    }
+    Ok(sha2::Digest::finalize(hasher).into())
+}
+
+#[cfg(any(target_os = "windows", test))]
+async fn verify_staged_package(
+    installer: &std::path::Path,
+    manifest_bytes: &[u8],
+    signature_text: Option<&str>,
+    public_key_hex: Option<&str>,
+    require_signature: bool,
+    asset_name: &str,
+) -> Result<()> {
+    verify_release_manifest_signature(
+        manifest_bytes,
+        signature_text,
+        public_key_hex,
+        require_signature,
+    )?;
+    let expected = verify_manifest_asset(manifest_bytes, asset_name)?;
+    let installer_path = installer.to_path_buf();
+    let digest = tokio::task::spawn_blocking(move || hash_file_sha256(&installer_path))
+        .await
+        .context("checksum read task failed")??;
+    if !verify_digest_sha256(&digest, &expected) {
+        bail!("SHA-256 verification failed for {asset_name}; aborting update");
+    }
+    tracing::info!(asset = %asset_name, "verified installer SHA-256 checksum");
+    Ok(())
+}
+
 #[cfg(target_os = "windows")]
 async fn verify_staged_installer_checksum(
     installer: &std::path::Path,
@@ -735,10 +835,10 @@ async fn verify_staged_installer_checksum(
         }
         sums_bytes.extend_from_slice(&chunk);
     }
-    if let Some(public_key) = UPDATE_SIGNING_PUBLIC_KEY
+    let public_key = UPDATE_SIGNING_PUBLIC_KEY
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+        .filter(|value| !value.is_empty());
+    let signature_text = if public_key.is_some() {
         let sig_url = format!(
             "https://github.com/{REPOSITORY_OWNER}/{REPOSITORY_NAME}/releases/download/{release_tag}/SHA256SUMS.txt.sig"
         );
@@ -764,62 +864,19 @@ async fn verify_staged_installer_checksum(
             }
             sig_bytes.extend_from_slice(&chunk);
         }
-        let sig_text =
-            String::from_utf8(sig_bytes).context("release signature is not valid UTF-8")?;
-        verify_ed25519_signature(&sums_bytes, &sig_text, public_key)?;
-        tracing::info!(tag = %release_tag, "verified Ed25519 signature over SHA256SUMS.txt");
-    } else if cfg!(not(debug_assertions)) {
-        bail!(
-            "refusing unsigned auto-update for {release_tag}: STREMIO_UPDATE_PUBLIC_KEY is not configured in this release build"
-        );
+        Some(String::from_utf8(sig_bytes).context("release signature is not valid UTF-8")?)
     } else {
-        tracing::warn!(
-            tag = %release_tag,
-            "STREMIO_UPDATE_PUBLIC_KEY is not configured; falling back to unsigned SHA-256 verification (debug build)"
-        );
-    }
-    let sums_body =
-        String::from_utf8(sums_bytes).context("release checksums manifest is not valid UTF-8")?;
-    if !is_safe_asset_file_name(asset_name) {
-        bail!("invalid installer asset name for checksum verification");
-    }
-    let expected_name = asset_name.to_owned();
-    let expected = parse_sha256sums(&sums_body, &expected_name)
-        .with_context(|| format!("missing SHA-256 entry for {expected_name} in SHA256SUMS.txt"))?;
-    let installer_path = installer.to_path_buf();
-    // Hash in bounded chunks instead of loading a potentially huge installer
-    // into memory.
-    let digest = tokio::task::spawn_blocking(move || -> Result<[u8; 32]> {
-        const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
-        let mut file = std::fs::File::open(&installer_path)
-            .with_context(|| format!("failed to open {}", installer_path.display()))?;
-        let len = file.metadata()?.len();
-        if len > MAX_INSTALLER_BYTES {
-            bail!("staged installer exceeds {MAX_INSTALLER_BYTES} bytes");
-        }
-        let mut hasher = sha2::Sha256::new();
-        let mut buffer = [0u8; 64 * 1024];
-        let mut total = 0u64;
-        loop {
-            let read = std::io::Read::read(&mut file, &mut buffer)?;
-            if read == 0 {
-                break;
-            }
-            total += read as u64;
-            if total > MAX_INSTALLER_BYTES {
-                bail!("staged installer exceeds {MAX_INSTALLER_BYTES} bytes");
-            }
-            sha2::Digest::update(&mut hasher, &buffer[..read]);
-        }
-        Ok(sha2::Digest::finalize(hasher).into())
-    })
+        None
+    };
+    verify_staged_package(
+        installer,
+        &sums_bytes,
+        signature_text.as_deref(),
+        public_key,
+        cfg!(not(debug_assertions)),
+        asset_name,
+    )
     .await
-    .context("checksum read task failed")??;
-    if !verify_digest_sha256(&digest, &expected) {
-        bail!("SHA-256 verification failed for {expected_name}; aborting update");
-    }
-    tracing::info!(asset = %expected_name, "verified installer SHA-256 checksum");
-    Ok(())
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -1206,6 +1263,176 @@ mod tests {
         assert!(verify_ed25519_signature(message, &sig_hex, &other_pub_hex).is_err());
         assert!(verify_ed25519_signature(message, "not-hex", &public_key_hex).is_err());
         assert!(verify_ed25519_signature(message, &sig_hex, "abcd").is_err());
+    }
+
+    fn generate_signing_keypair() -> (ring::signature::Ed25519KeyPair, String) {
+        use ring::{
+            rand::SystemRandom,
+            signature::{Ed25519KeyPair, KeyPair},
+        };
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).expect("generate ed25519 keypair");
+        let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("load keypair");
+        let public_key_hex = hex::encode(key_pair.public_key().as_ref());
+        (key_pair, public_key_hex)
+    }
+
+    #[tokio::test]
+    async fn signed_release_pipeline_accepts_valid_and_rejects_tampering() {
+        let (key_pair, public_key_hex) = generate_signing_keypair();
+        let dir = std::env::temp_dir().join(format!(
+            "rustystremio-updater-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let installer = dir.join("RustyStremioSetup-v1.3.0-x64.exe");
+        let payload = b"rusty-stremio-installer-payload-v1";
+        std::fs::write(&installer, payload).expect("write installer");
+        let asset_name = "RustyStremioSetup-v1.3.0-x64.exe";
+        let digest = hex::encode(sha2::Sha256::digest(payload));
+        let manifest = format!(
+            "{digest}  {asset_name}\n0000000000000000000000000000000000000000000000000000000000000000 *other.zip\n"
+        );
+        let signature = format!(
+            "{}\n",
+            hex::encode(key_pair.sign(manifest.as_bytes()).as_ref())
+        );
+
+        verify_staged_package(
+            &installer,
+            manifest.as_bytes(),
+            Some(&signature),
+            Some(&public_key_hex),
+            true,
+            asset_name,
+        )
+        .await
+        .expect("valid signed release must verify");
+
+        // A modified installer must fail the SHA-256 check even with a valid manifest signature.
+        let tampered = dir.join("tampered.exe");
+        std::fs::write(&tampered, b"tampered-installer").expect("write tampered");
+        assert!(
+            verify_staged_package(
+                &tampered,
+                manifest.as_bytes(),
+                Some(&signature),
+                Some(&public_key_hex),
+                true,
+                asset_name,
+            )
+            .await
+            .is_err()
+        );
+
+        // A modified manifest must fail signature verification.
+        let tampered_manifest = format!(
+            "{}  {asset_name}\n",
+            hex::encode(sha2::Sha256::digest(b"tampered-installer"))
+        );
+        assert!(
+            verify_staged_package(
+                &installer,
+                tampered_manifest.as_bytes(),
+                Some(&signature),
+                Some(&public_key_hex),
+                true,
+                asset_name,
+            )
+            .await
+            .is_err()
+        );
+
+        // A signature from another key must be rejected.
+        let (other_key, _other_public) = generate_signing_keypair();
+        let wrong_signature = format!(
+            "{}\n",
+            hex::encode(other_key.sign(manifest.as_bytes()).as_ref())
+        );
+        assert!(
+            verify_staged_package(
+                &installer,
+                manifest.as_bytes(),
+                Some(&wrong_signature),
+                Some(&public_key_hex),
+                true,
+                asset_name,
+            )
+            .await
+            .is_err()
+        );
+
+        // A signing key requires a signature, and release builds refuse missing keys.
+        assert!(
+            verify_staged_package(
+                &installer,
+                manifest.as_bytes(),
+                None,
+                Some(&public_key_hex),
+                true,
+                asset_name,
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            verify_staged_package(
+                &installer,
+                manifest.as_bytes(),
+                None,
+                None,
+                true,
+                asset_name,
+            )
+            .await
+            .is_err()
+        );
+        // Debug builds may fall back to checksum-only verification.
+        verify_staged_package(
+            &installer,
+            manifest.as_bytes(),
+            None,
+            None,
+            false,
+            asset_name,
+        )
+        .await
+        .expect("debug unsigned fallback");
+
+        // Missing asset entry is rejected even with a valid signature.
+        let other_manifest =
+            "0000000000000000000000000000000000000000000000000000000000000000  other.zip\n";
+        let other_sig = format!(
+            "{}\n",
+            hex::encode(key_pair.sign(other_manifest.as_bytes()).as_ref())
+        );
+        assert!(
+            verify_staged_package(
+                &installer,
+                other_manifest.as_bytes(),
+                Some(&other_sig),
+                Some(&public_key_hex),
+                true,
+                asset_name,
+            )
+            .await
+            .is_err()
+        );
+        // Unsafe asset names are rejected before parsing the manifest.
+        assert!(
+            verify_staged_package(
+                &installer,
+                manifest.as_bytes(),
+                Some(&signature),
+                Some(&public_key_hex),
+                true,
+                "../escape.exe",
+            )
+            .await
+            .is_err()
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

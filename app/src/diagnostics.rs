@@ -229,6 +229,25 @@ fn create_zip(destination: &Path, logs_dir: &Path) -> Result<(), DiagnosticError
         .write_all(&addon_health_json)
         .map_err(|_| DiagnosticError::Filesystem)?;
 
+    let diagnostic_extras = [
+        ("reliability.json", crate::reliability::summary_json()),
+        (
+            "performance_lab.json",
+            crate::performance_lab::summary_json(),
+        ),
+        ("stream_doctor.json", crate::stream_doctor::summary_json()),
+    ];
+    for (name, value) in diagnostic_extras {
+        let bytes =
+            serde_json::to_vec_pretty(&value).map_err(|_| DiagnosticError::Serialization)?;
+        archive
+            .start_file(name, options)
+            .map_err(|_| DiagnosticError::Filesystem)?;
+        archive
+            .write_all(&bytes)
+            .map_err(|_| DiagnosticError::Filesystem)?;
+    }
+
     let mut log_files = std::fs::read_dir(logs_dir)
         .into_iter()
         .flatten()

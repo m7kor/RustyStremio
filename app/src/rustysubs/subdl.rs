@@ -386,20 +386,24 @@ pub(crate) fn normalize_key(value: &str) -> String {
         .collect()
 }
 
-fn result_matches_query(results: &[ApiResult], query: &SubdlQuery, names: &[String]) -> bool {
-    let wanted_kind = if query.media_type == "movie" {
-        "movie"
-    } else {
-        "tv"
+fn media_kind_matches(actual: Option<&str>, query: &SubdlQuery) -> bool {
+    let Some(actual) = actual else {
+        return true;
     };
+    if query.media_type == "movie" {
+        actual.eq_ignore_ascii_case("movie")
+    } else {
+        actual.eq_ignore_ascii_case("tv") || actual.eq_ignore_ascii_case("series")
+    }
+}
+
+fn result_matches_query(results: &[ApiResult], query: &SubdlQuery, names: &[String]) -> bool {
     let wanted_names: HashSet<String> = names.iter().map(|name| normalize_key(name)).collect();
     let mut matching = 0usize;
-    let mut first_matches = false;
-    for (index, row) in results.iter().enumerate() {
-        let kind_ok = row
-            .media_type
-            .as_deref()
-            .is_none_or(|kind| kind.eq_ignore_ascii_case(wanted_kind));
+    for row in results {
+        if !media_kind_matches(row.media_type.as_deref(), query) {
+            continue;
+        }
         let row_year = value_u32(&row.year).unwrap_or_else(|| {
             row.first_air_date
                 .as_deref()
@@ -413,17 +417,17 @@ fn result_matches_query(results: &[ApiResult], query: &SubdlQuery, names: &[Stri
             .flatten()
             .map(|name| normalize_key(name))
             .any(|name| wanted_names.contains(&name));
-        if kind_ok && year_ok && name_ok {
+        if year_ok && name_ok {
             matching += 1;
-            if index == 0 {
-                first_matches = true;
-            }
         }
     }
-    if !first_matches || matching != 1 {
+    if matching == 0 {
         return false;
     }
-    query.year > 0 || results.len() <= 1
+    // If the caller provided a year, one matching title/year row is enough even
+    // if SubDL returns duplicate TV/movie rows. Without a year, require that
+    // the first result is a matching one so unrelated fan-out results stay out.
+    query.year > 0 || results.len() <= 1 || matching == 1
 }
 
 #[derive(Debug)]
@@ -459,15 +463,8 @@ fn score_candidates(packs: &[ApiPack], query: &SubdlQuery, names: &[String]) -> 
         if value_bool(&pack.muted).unwrap_or(false) {
             continue;
         }
-        if let Some(kind) = pack.media_type.as_deref() {
-            let wanted = if query.media_type == "movie" {
-                "movie"
-            } else {
-                "tv"
-            };
-            if !kind.eq_ignore_ascii_case(wanted) {
-                continue;
-            }
+        if !media_kind_matches(pack.media_type.as_deref(), query) {
+            continue;
         }
         if let Some(year) = value_u32(&pack.year)
             && query.year > 0
@@ -676,10 +673,10 @@ fn consider_candidate(
 }
 
 fn is_arabic_language(language: &str) -> bool {
-    matches!(
-        language.trim().to_ascii_lowercase().as_str(),
-        "" | "ar" | "ara" | "arabic"
-    ) || contains_arabic(language)
+    let lowered = language.trim().to_ascii_lowercase();
+    matches!(lowered.as_str(), "" | "ar" | "ara" | "arabic")
+        || lowered.contains("arab")
+        || contains_arabic(language)
 }
 
 fn episode_name_ok(name: &str, query: &SubdlQuery, release_name: &str) -> bool {

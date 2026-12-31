@@ -36,6 +36,7 @@ pub enum HotkeyAction {
     SpeedDown,
     SpeedUp,
     ToggleSubtitles,
+    FetchSubtitles,
     OpenSubtitles,
     OpenAudio,
     OpenEpisodes,
@@ -186,6 +187,7 @@ impl HotkeyConfig {
             player(HotkeyAction::SpeedDown, KeyChord::new("[")),
             player(HotkeyAction::SpeedUp, KeyChord::new("]")),
             player(HotkeyAction::ToggleSubtitles, KeyChord::new("c")),
+            player(HotkeyAction::FetchSubtitles, KeyChord::new("f4")),
             player(HotkeyAction::OpenSubtitles, KeyChord::new("s")),
             player(HotkeyAction::OpenAudio, KeyChord::new("a")),
             player(HotkeyAction::OpenEpisodes, KeyChord::new("i")),
@@ -480,6 +482,7 @@ fn should_dispatch(
     !player_menu_open
         || binding.context != HotkeyContext::Player
         || binding.action == HotkeyAction::CloseOverlayOrPlayer
+        || binding.action == HotkeyAction::FetchSubtitles
 }
 
 fn repeats_while_held(action: HotkeyAction) -> bool {
@@ -659,6 +662,7 @@ fn invoke_action(ui: &MainWindow, action: HotkeyAction, last_subtitle_index: &mu
                 }
             }
         }
+        HotkeyAction::FetchSubtitles => ui.invoke_player_fetch_subtitles(),
         HotkeyAction::OpenSubtitles => toggle_menu(ui, MenuKind::Subtitles),
         HotkeyAction::OpenAudio => toggle_menu(ui, MenuKind::Audio),
         HotkeyAction::OpenEpisodes => toggle_menu(ui, MenuKind::Episodes),
@@ -1126,6 +1130,7 @@ fn action_id(action: HotkeyAction) -> &'static str {
         HotkeyAction::SpeedDown => "speed-down",
         HotkeyAction::SpeedUp => "speed-up",
         HotkeyAction::ToggleSubtitles => "toggle-subtitles",
+        HotkeyAction::FetchSubtitles => "fetch-subtitles",
         HotkeyAction::OpenSubtitles => "open-subtitles",
         HotkeyAction::OpenAudio => "open-audio",
         HotkeyAction::OpenEpisodes => "open-episodes",
@@ -1167,6 +1172,7 @@ fn action_label(action: HotkeyAction) -> &'static str {
         HotkeyAction::SpeedDown => "Playback speed down",
         HotkeyAction::SpeedUp => "Playback speed up",
         HotkeyAction::ToggleSubtitles => "Toggle subtitles",
+        HotkeyAction::FetchSubtitles => "Fetch subtitles (RustySubs)",
         HotkeyAction::OpenSubtitles => "Subtitle menu",
         HotkeyAction::OpenAudio => "Audio menu",
         HotkeyAction::OpenEpisodes => "Episode menu",

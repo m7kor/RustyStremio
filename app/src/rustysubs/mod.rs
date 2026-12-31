@@ -1111,6 +1111,30 @@ pub(crate) async fn maybe_provision_for_playback(
     core: Arc<Runtime<DesktopEnv, AppModel>>,
     ui: slint::Weak<MainWindow>,
 ) {
+    let Some(controller) = controller.get().cloned() else {
+        return;
+    };
+    provision_for_playback(session, state_slot, controller, core, ui, false).await;
+}
+
+pub(crate) async fn fetch_subtitles_now(
+    session: Arc<std::sync::Mutex<crate::mpv_session::SessionState>>,
+    state_slot: crate::mpv_session::SharedPlaybackState,
+    controller: playback_mpv::PlaybackController,
+    core: Arc<Runtime<DesktopEnv, AppModel>>,
+    ui: slint::Weak<MainWindow>,
+) {
+    provision_for_playback(session, state_slot, controller, core, ui, true).await;
+}
+
+async fn provision_for_playback(
+    session: Arc<std::sync::Mutex<crate::mpv_session::SessionState>>,
+    state_slot: crate::mpv_session::SharedPlaybackState,
+    controller: playback_mpv::PlaybackController,
+    core: Arc<Runtime<DesktopEnv, AppModel>>,
+    ui: slint::Weak<MainWindow>,
+    manual: bool,
+) {
     let (generation, media_url) = {
         let guard = crate::mpv_session::lock_session(&session);
         (guard.playback_generation, guard.url.clone())
@@ -1118,6 +1142,9 @@ pub(crate) async fn maybe_provision_for_playback(
     let Some(media_url) = media_url else {
         return;
     };
+    if manual {
+        update_player_status(&ui, "RustySubs: fetching Arabic subtitle (F4)...");
+    }
     let (filename_hint, duration_secs) = {
         let snapshot = crate::mpv_session::read_state(&state_slot);
         (snapshot.filename.clone(), snapshot.duration)
@@ -1151,7 +1178,7 @@ pub(crate) async fn maybe_provision_for_playback(
         return;
     };
     let settings = load_settings_for(&profile_id).await;
-    if !settings.prefer_local && !settings.auto_download {
+    if !manual && !settings.prefer_local && !settings.auto_download {
         pipeline::record_skipped("RustySubs disabled for this profile");
         publish_attempt(&ui, "RustySubs: disabled");
         return;
@@ -1178,7 +1205,7 @@ pub(crate) async fn maybe_provision_for_playback(
         }
         resolved = lookup_cached_resolution(cache_root.clone(), fingerprint.clone()).await;
         from_cache = resolved.is_some();
-        if resolved.is_none() && settings.prefer_local && !settings.roots.is_empty() {
+        if resolved.is_none() && (settings.prefer_local || manual) && !settings.roots.is_empty() {
             update_player_status(&ui, "RustySubs: checking local library...");
             resolved = find_local_match(
                 settings.roots.clone(),
@@ -1196,8 +1223,8 @@ pub(crate) async fn maybe_provision_for_playback(
                 .await;
             }
         }
-        if resolved.is_none() && settings.auto_download {
-            if let Some(class) = pipeline::recent_failure(&failure_key) {
+        if resolved.is_none() && (settings.auto_download || manual) {
+            if !manual && let Some(class) = pipeline::recent_failure(&failure_key) {
                 let error = class.message();
                 pipeline::record_failure("SubDL", &format!("{error} (recent failure)"));
                 publish_attempt(&ui, format!("RustySubs: {error}"));
@@ -1276,7 +1303,9 @@ pub(crate) async fn maybe_provision_for_playback(
                                     pipeline::FailureClass::NoMatch
                                 }
                             };
-                            pipeline::remember_failure(&failure_key, class);
+                            if !manual {
+                                pipeline::remember_failure(&failure_key, class);
+                            }
                             tracing::warn!(error = %error_text, "RustySubs SubDL provisioning failed");
                             pipeline::record_failure("SubDL", &error_text);
                             publish_attempt(&ui, format!("RustySubs: {error_text}"));
@@ -1351,23 +1380,26 @@ pub(crate) async fn maybe_provision_for_playback(
         language: Some("ara".to_owned()),
         origin: "RustySubs".to_owned(),
     };
-    let should_send = {
+    let (should_send, already_loaded) = {
         let mut guard = crate::mpv_session::lock_session(&session);
         if guard.playback_generation != generation || guard.url.as_deref() != Some(&media_url) {
-            false
+            (false, false)
         } else {
+            let already_loaded = guard.loaded_subtitle_urls.contains(&subtitle.url);
             guard.register_subtitles([subtitle.clone()]);
             guard.loaded_subtitle_urls.insert(subtitle.url.clone());
-            true
+            (true, already_loaded)
         }
     };
     if !should_send {
         return;
     }
-    crate::mpv_subtitles::record_subtitle_origins(std::slice::from_ref(&subtitle));
-    let Some(player_controller) = controller.get().cloned() else {
+    if manual && already_loaded {
+        publish_attempt(&ui, "RustySubs: subtitle already loaded (F4)");
         return;
-    };
+    }
+    crate::mpv_subtitles::record_subtitle_origins(std::slice::from_ref(&subtitle));
+    let player_controller = controller;
     crate::mpv_session::log_command(player_controller.send(
         playback_mpv::PlaybackCommand::AddSubtitle {
             url: subtitle.url.clone(),

@@ -9133,6 +9133,7 @@ dependencies = [
  "stream-ranking",
  "stremio-core",
  "sys-locale",
+ "sysinfo",
  "thiserror 2.0.27",
  "tokio",
  "tokio-util",

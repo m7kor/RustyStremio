@@ -532,6 +532,23 @@ impl NativePlaybackBridge {
             }
         });
 
+        ui.on_player_fetch_subtitles({
+            let controller = self.controller.clone();
+            let session = self.session.clone();
+            let state = self.state.clone();
+            let core = core.clone();
+            let weak = ui.as_weak();
+            move || {
+                tokio::spawn(crate::rustysubs::fetch_subtitles_now(
+                    session.clone(),
+                    state.clone(),
+                    controller.clone(),
+                    core.clone(),
+                    weak.clone(),
+                ));
+            }
+        });
+
         ui.on_player_change_audio_delay({
             let controller = self.controller.clone();
             let core = core.clone();

@@ -971,10 +971,27 @@ pub fn sync(
                 .all(|resource| !matches!(resource.content, Some(Loadable::Loading)))
         {
             ui.set_details_loading(false);
-            crate::toast::error_weak(
-                ui_weak.clone(),
-                "Couldn't load this title. Check your add-ons and try again.",
-            );
+            let failures = meta_details
+                .meta_items
+                .iter()
+                .filter_map(|resource| match &resource.content {
+                    Some(Loadable::Err(error)) => {
+                        let host = resource.request.base.host_str().unwrap_or("add-on");
+                        Some(format!("{host}: {error}"))
+                    }
+                    _ => None,
+                })
+                .take(2)
+                .collect::<Vec<_>>();
+            let message = if failures.is_empty() {
+                "Couldn't load this title. Check your add-ons and try again.".to_owned()
+            } else {
+                format!(
+                    "Couldn't load this title — {}. Check your connection or add-ons and try again.",
+                    failures.join(" | ")
+                )
+            };
+            crate::toast::error_weak(ui_weak.clone(), message);
         }
         return;
     };

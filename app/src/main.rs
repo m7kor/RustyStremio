@@ -76,6 +76,7 @@ mod mpv_ui_sync;
 pub mod network_tools;
 mod paths;
 mod performance;
+mod performance_lab;
 mod playback;
 mod player_features;
 #[cfg(feature = "plugins")]
@@ -83,6 +84,7 @@ mod plugins;
 mod preview_player;
 pub mod profiles;
 pub mod ratings;
+pub mod reliability;
 pub mod runtime_host;
 pub mod rustysubs;
 pub mod secure_settings;
@@ -90,6 +92,7 @@ mod shaders;
 mod shortcuts;
 mod single_instance;
 mod skip;
+pub mod stream_doctor;
 pub mod subtitle_sync;
 mod taskbar_media;
 #[allow(dead_code)]
@@ -149,6 +152,10 @@ async fn run_application() -> anyhow::Result<()> {
     tracing::info!(data_root = %app_paths.root().display(), "Starting RustyStremio GUI client...");
 
     let res = run_app(&profile, primary_instance, startup_started).await;
+    if let Some(snapshot) = reliability::snapshot() {
+        performance_lab::record_session(&snapshot);
+    }
+    reliability::shutdown();
     let exit_code = match &res {
         Ok(()) => 0,
         Err(error) => {
@@ -233,6 +240,9 @@ async fn run_app(
     if !start_hidden {
         ui.show()?;
     }
+    let startup_ms = startup_started.elapsed().as_millis() as u64;
+    reliability::start(startup_ms);
+    performance_lab::record_startup(startup_ms);
 
     let (installer_request, installer_launcher) = updater::installer_handoff();
     let startup_ui = ui.clone_strong();
@@ -1867,6 +1877,45 @@ fn setup_operations(ui: &MainWindow, downloads: Arc<downloads::DownloadManager>)
                         false,
                     ),
                     Err(error) => set_operations_status(ui_weak, error.to_string(), false),
+                }
+            });
+        }
+    });
+    ui.on_operations_run_stream_doctor({
+        let ui_weak = ui_weak.clone();
+        move || {
+            let ui_weak = ui_weak.clone();
+            set_operations_status(
+                ui_weak.clone(),
+                "Stream Doctor: running checks...".to_owned(),
+                false,
+            );
+            tokio::spawn(async move {
+                let report = stream_doctor::run().await;
+                set_operations_status(ui_weak, report.summary, false);
+            });
+        }
+    });
+    ui.on_operations_run_performance_benchmark({
+        let ui_weak = ui_weak.clone();
+        move || {
+            let ui_weak = ui_weak.clone();
+            set_operations_status(
+                ui_weak.clone(),
+                "Performance Lab: running benchmark...".to_owned(),
+                false,
+            );
+            tokio::spawn(async move {
+                match tokio::task::spawn_blocking(performance_lab::run_benchmark_blocking).await {
+                    Ok(Ok(message)) => set_operations_status(ui_weak, message, false),
+                    Ok(Err(error)) => {
+                        set_operations_status(ui_weak, format!("Performance Lab: {error}"), false)
+                    }
+                    Err(error) => set_operations_status(
+                        ui_weak,
+                        format!("Performance Lab task failed: {error}"),
+                        false,
+                    ),
                 }
             });
         }

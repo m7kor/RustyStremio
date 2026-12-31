@@ -70,7 +70,7 @@ fn select_subtitle_sync_pair(
     session: &SessionState,
 ) -> Option<(String, String)> {
     let active_origin = core_env::embedded_server_origin();
-    let target = active_external_subtitle_url(state, &session.subtitle_catalog)?;
+    let target = crate::mpv_subtitles::selected_external_subtitle_url(state)?;
     let reference = session
         .subtitle_catalog
         .iter()
@@ -101,7 +101,7 @@ pub(crate) fn schedule_subtitle_auto_sync(
         if let Some(task) = guard.subtitle_sync_task.take() {
             task.abort();
         }
-        let target_url = active_external_subtitle_url(&state_snapshot, &guard.subtitle_catalog);
+        let target_url = crate::mpv_subtitles::selected_external_subtitle_url(&state_snapshot);
         let pair = select_subtitle_sync_pair(&state_snapshot, &guard);
         let media_url = guard.url.clone();
         let is_local = media_url

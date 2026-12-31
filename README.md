@@ -149,6 +149,7 @@ RustySubs is a native Rust subsystem (`app/src/rustysubs/`) with no external run
 5. **Safety limits** — subtitle/archive size caps, archive member limits, path traversal protection, no-overwrite saves, and bounded UTF-8/Windows-1256 decoding.
 6. **Live preview** — the preview uses mpv’s observed `sub-text` property for the exact line currently displayed, with a file-parsed fallback when no subtitle line is active. Changing appearance controls updates the preview immediately.
 7. **Voice sync** — extracts a bounded 16 kHz mono audio window with ffmpeg and correlates speech activity against subtitle cue positions; paused playback never starts analysis, and the 3-minute recheck is configurable.
+8. **Manual fetch (F4)** — pressing `F4` (rebindable in Shortcuts) fetches/loads the best local or SubDL Arabic subtitle for the current video immediately, bypassing recent-failure backoff and the auto-download preference; the subtitle menu exposes the same action.
 
 The SubDL API key is validated before storage and held only in the OS credential vault under `provider/<profile>/subdl`. It is never written to settings, logs, diagnostics or backup metadata.
 
@@ -248,6 +249,15 @@ cargo clippy --offline -p rusty-stremio --all-targets -- -D warnings
 
 The Rust workspace also includes tests for `core-env`, `credential-store`, `debrid`, `media-integrations`, `server-connector`, `stream-ranking`, and the embedded `vendor/stream-server`.
 
+### Soak and performance measurements
+
+- `scripts/soak-test.ps1` launches a build in an isolated data directory and samples the whole process tree (main app and helpers) every 10 seconds by default, recording working set, private bytes, CPU deltas, threads and handles to JSON Lines for long MPV sessions or the RustySubs open/close loop.
+- In-app diagnostics live under **Settings > Backup & Diagnostics**:
+  - **Reliability Monitor** runs automatically, keeping a bounded 30-second journal under `logs/reliability/` and flagging sustained memory growth or unclean shutdowns.
+  - **Performance Lab** stores per-version startup/session baselines and deterministic BLAKE3/JSON/copy benchmarks in `performance/lab.jsonl`, flagging regressions.
+  - **Stream Doctor** checks the embedded server, cache budget, disk space, add-ons, download queue and runtime stability and saves a report in `diagnostics/stream-doctor.json`.
+  - All three summaries are embedded in redacted diagnostic ZIPs.
+
 - Wiring and package documentation: [`FFI_SAFETY.md`](FFI_SAFETY.md)
 - Dependency policy: [`deny.toml`](deny.toml)
 - CI: `.github/workflows/` (`clippy.yml`, `release.yml`, `security-audit.yml`, `mpv-runtime.yml`)
@@ -262,7 +272,10 @@ app/                    Slint UI + desktop application logic
   src/mpv_*             libmpv session, playback sync, subtitles and UI projection
   src/rustysubs/        Native RustySubs subsystem (cache, pipeline, library, SubDL, sync, preview)
   src/models/           Core model projections for board/details/library/settings
-  src/downloads.rs      Native HTTP download manager
+  src/downloads.rs      Native HTTP download manager (strict Range validation, safe resume/fallback, fsync + atomic rename)
+  src/reliability.rs    Reliability Monitor (bounded process telemetry + growth/unclean-shutdown detection)
+  src/performance_lab.rs Per-version baselines, deterministic benchmarks and regression alerts
+  src/stream_doctor.rs  On-demand streaming/cache/disk/add-on/download diagnostics
   src/local_library.rs  Local media scanner and watcher
   ui/                   Slint pages, components, theme and localization
 playback-mpv/           Safe-ish FFI wrapper and actor around libmpv
@@ -286,6 +299,8 @@ scripts/                Release, SBOM, notes and packaging helpers
 - RustySubs scans skip unchanged local files/archives, cancelled downloads stop between candidate requests, and expired caches are pruned periodically rather than only once per process.
 - The gamepad loop sleeps on a notification while disabled; the updater throttles automatic checks to once per day; the updater and all helper process launches use hidden windows on Windows.
 - Pause-aware background tasks avoid running subtitle sync/voice analysis while playback is paused.
+- Torrents never seed: completed/idle torrents pause promptly and inactive engines are removed after 90 seconds.
+- Reliability Monitor (`logs/reliability/`), Performance Lab (`performance/lab.jsonl`) and Stream Doctor (`diagnostics/stream-doctor.json`) keep bounded, local-only history so regressions are detected per version without telemetry.
 
 ---
 

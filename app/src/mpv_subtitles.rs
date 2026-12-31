@@ -25,8 +25,9 @@ pub(super) const DROPPED_SUBTITLE_LANGUAGE: &str = "other";
 /// Fallback when an add-on's transport URL is no longer in the profile.
 pub(super) const UNKNOWN_SUBTITLE_ORIGIN: &str = "Addon";
 /// Cap optional addon subtitle tracks pushed in a single burst so a popular
-/// episode with 700+ addon entries never floods libmpv or the command queue.
-pub(super) const MAX_EXTERNAL_SUBTITLES_PER_BURST: usize = 200;
+/// episode with hundreds of addon entries never floods libmpv, the embedded
+/// subtitle proxy or third-party subtitle hosts (which rate-limit with 429).
+pub(super) const MAX_EXTERNAL_SUBTITLES_PER_BURST: usize = 16;
 
 static SUBTITLE_ORIGINS: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
 
@@ -283,10 +284,17 @@ fn subtitle_priority(language: Option<&str>, preferred: Option<&str>) -> u8 {
             return 0;
         }
     }
-    if matches!(lang.as_str(), "en" | "eng" | "english") {
+    if matches!(
+        lang.as_str(),
+        "ar" | "ara" | "arabic" | "ar-sa" | "ar-eg" | "ar-ae" | "ar-sy"
+    ) || lang.contains("arab")
+    {
         return 1;
     }
-    2
+    if matches!(lang.as_str(), "en" | "eng" | "english") {
+        return 2;
+    }
+    3
 }
 
 pub(super) fn rewrite_loopback_subtitle_url(raw: &str, active_origin: Option<&str>) -> String {
@@ -531,11 +539,11 @@ pub(super) async fn fetch_sidecar_subtitles(stream_url: &str) -> Vec<ExternalSub
     parse_sidecar_subtitles_json(&bytes, origin)
 }
 
-pub(super) fn active_external_subtitle_url(
-    state: &PlaybackState,
-    subtitle_catalog: &[ExternalSubtitle],
-) -> Option<String> {
-    let active_url = state
+/// Returns the URL of the external subtitle track that is actually selected
+/// in libmpv right now. Never guesses from the catalog: auto-sync must not
+/// download random remote subtitles before the user (or RustySubs) selects one.
+pub(super) fn selected_external_subtitle_url(state: &PlaybackState) -> Option<String> {
+    state
         .active_subtitle_track
         .as_deref()
         .and_then(|active_id| {
@@ -546,8 +554,14 @@ pub(super) fn active_external_subtitle_url(
                 .and_then(|track| track.source_url.as_deref())
                 .filter(|url| !url.trim().is_empty())
                 .map(ToOwned::to_owned)
-        });
-    active_url.or_else(|| {
+        })
+}
+
+pub(super) fn active_external_subtitle_url(
+    state: &PlaybackState,
+    subtitle_catalog: &[ExternalSubtitle],
+) -> Option<String> {
+    selected_external_subtitle_url(state).or_else(|| {
         let active_origin = core_env::embedded_server_origin();
         subtitle_catalog
             .first()

@@ -477,6 +477,8 @@ export component SettingsPage inherits Rectangle {
     callback operations-preview-restore(string, string);
     callback operations-apply-restore(string, string);
     callback operations-create-diagnostics(string);
+    callback operations-run-stream-doctor();
+    callback operations-run-performance-benchmark();
     callback operations-run-speed-test(string);
     callback operations-save-network(string, string);
     callback operations-apply-layout(string);
@@ -2227,6 +2229,8 @@ export component SettingsPage inherits Rectangle {
                         preview-restore(path, passphrase) => { root.operations-preview-restore(path, passphrase); }
                         apply-restore(path, passphrase) => { root.operations-apply-restore(path, passphrase); }
                         create-diagnostics(path) => { root.operations-create-diagnostics(path); }
+                        run-stream-doctor => { root.operations-run-stream-doctor(); }
+                        run-performance-benchmark => { root.operations-run-performance-benchmark(); }
                         run-speed-test(endpoint) => { root.operations-run-speed-test(endpoint); }
                         save-network(region, bandwidth) => { root.operations-save-network(region, bandwidth); }
                         apply-layout(preset) => { root.operations-apply-layout(preset); }
@@ -2380,6 +2384,7 @@ export component SettingsPage inherits Rectangle {
                         for shortcut in [
                             { label: @tr("SETTINGS_SHORTCUT_TOGGLE_SUBTITLES" => "Toggle Subtitles"), value: "C" },
                             { label: @tr("SETTINGS_SHORTCUT_MENU_SUBTITLES" => "Toggle Subtitles Menu"), value: "S" },
+                            { label: @tr("Fetch Subtitles (RustySubs)"), value: "F4" },
                             { label: @tr("SETTINGS_SHORTCUT_MENU_AUDIO" => "Toggle Audio Menu"), value: "A" },
                             { label: @tr("SETTINGS_SHORTCUT_MENU_INFO" => "Toggle Info Menu"), value: "I" },
                             { label: @tr("SETTINGS_SHORTCUT_MENU_PLAYBACK_SPEED" => "Toggle Playback Speed Menu"), value: "R" },

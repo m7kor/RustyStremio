@@ -600,6 +600,7 @@ export component PlayerPage inherits Rectangle {
     callback toggle-subtitle-sync-recheck(bool);
     callback toggle-subtitle-voice-sync(bool);
     callback run-subtitle-sync-now();
+    callback fetch-subtitles();
     callback open-rustysubs();
     callback change-audio-delay(float);
     callback change-speed(float);
@@ -2664,6 +2665,22 @@ export component PlayerPage inherits Rectangle {
                                 color: Theme.text-secondary;
                                 font-size: 11px;
                                 font-weight: 650;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        ButtonSurface {
+                            height: 30px;
+                            border-radius: 15px;
+                            background: self.has-hover ? Theme.overlay-pressed : Theme.overlay;
+                            clicked => { root.fetch-subtitles(); }
+
+                            Text {
+                                text: @tr("Fetch Subtitle (F4)");
+                                color: Theme.secondary-accent;
+                                font-size: 11px;
+                                font-weight: 700;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }

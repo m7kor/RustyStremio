@@ -20,6 +20,7 @@ const MAX_AGE_SECONDS: i64 = 30 * 24 * 60 * 60;
 const REVALIDATE_AFTER_SECONDS: i64 = 60;
 const MAINTENANCE_WRITE_INTERVAL: usize = 64;
 const CATALOG_MAX_RETRIES: usize = 3;
+const ADDON_MAX_RETRIES: usize = 2;
 const CATALOG_RETRY_BASE_DELAY_MS: u64 = 250;
 
 static REVALIDATING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -136,16 +137,23 @@ where
     match read_entry(&request.cache_key).await {
         Ok(Some(entry))
             if entry.resource_kind == request.resource_kind.as_str()
-                && (200..300).contains(&entry.status)
-                && !entry.is_expired(now) =>
+                && (200..300).contains(&entry.status) =>
         {
             match serde_json::from_slice::<OUT>(&entry.body) {
-                Ok(value) => {
+                Ok(value) if !entry.is_expired(now) => {
                     schedule_access_touch(request.cache_key.clone(), now);
                     if entry.should_revalidate(now) {
                         schedule_revalidation::<OUT>(request, entry, client);
                     }
                     return Ok(value);
+                }
+                Ok(_) => {
+                    // Keep the expired entry in the database as a stale-if-error
+                    // fallback while the network refresh is attempted below.
+                    tracing::debug!(
+                        url = %sanitized_url_for_log(&request.url),
+                        "HTTP cache entry expired; attempting refresh with stale fallback"
+                    );
                 }
                 Err(error) => {
                     tracing::debug!(%error, "discarding corrupt cached JSON response");
@@ -176,9 +184,20 @@ where
         if let Some(value) = cached_value::<OUT>(&request, now).await {
             return Ok(value);
         }
-        let response = send_request_with_retry(&client, &request, None).await?;
-        let value = serde_json::from_slice::<OUT>(&response.body)
-            .map_err(|error| EnvError::Fetch(error.to_string()))?;
+        let response = match send_request_with_retry(&client, &request, None).await {
+            Ok(response) => response,
+            Err(error) => return fallback_to_stale(&request, error).await,
+        };
+        if !(200..300).contains(&response.status) {
+            let error = EnvError::Fetch(http_status_message(response.status));
+            return fallback_to_stale(&request, error).await;
+        }
+        let value = match serde_json::from_slice::<OUT>(&response.body) {
+            Ok(value) => value,
+            Err(error) => {
+                return fallback_to_stale(&request, EnvError::Fetch(error.to_string())).await;
+            }
+        };
         if response_is_storable(&response) {
             let stored_at = chrono::Utc::now().timestamp();
             // Persist before releasing the single-flight lock so waiters and
@@ -193,6 +212,36 @@ where
     drop(guard);
     release_in_flight(&request.cache_key, &key_lock);
     result
+}
+
+fn cached_entry_value<OUT>(expected_kind: &str, entry: &HttpCacheEntry) -> Option<OUT>
+where
+    for<'de> OUT: Deserialize<'de>,
+{
+    if entry.resource_kind != expected_kind || !(200..300).contains(&entry.status) {
+        return None;
+    }
+    serde_json::from_slice(&entry.body).ok()
+}
+
+async fn fallback_to_stale<OUT>(request: &CacheRequest, error: EnvError) -> Result<OUT, EnvError>
+where
+    for<'de> OUT: Deserialize<'de> + Send + 'static,
+{
+    let entry = read_entry(&request.cache_key).await.ok().flatten();
+    let stale =
+        entry.and_then(|entry| cached_entry_value::<OUT>(request.resource_kind.as_str(), &entry));
+    match stale {
+        Some(value) => {
+            tracing::warn!(
+                url = %sanitized_url_for_log(&request.url),
+                error = %error,
+                "serving stale cached addon response after upstream failure"
+            );
+            Ok(value)
+        }
+        None => Err(error),
+    }
 }
 
 async fn cached_value<OUT>(request: &CacheRequest, now: i64) -> Option<OUT>
@@ -313,7 +362,7 @@ async fn send_request_with_retry(
 ) -> Result<NetworkResponse, EnvError> {
     let max_retries = match request.resource_kind {
         ResourceKind::Catalog | ResourceKind::LegacyCatalog => CATALOG_MAX_RETRIES,
-        _ => 0,
+        _ => ADDON_MAX_RETRIES,
     };
     let mut retries = 0;
 
@@ -402,7 +451,7 @@ fn log_catalog_retry(
         max_retries = CATALOG_MAX_RETRIES,
         status,
         error = error.map(ToString::to_string),
-        "addon catalog request failed; retrying"
+        "addon request failed; retrying"
     );
 }
 
@@ -952,6 +1001,31 @@ mod tests {
 
         assert_eq!(response.status, 200);
         assert_eq!(attempts.load(Ordering::SeqCst), CATALOG_MAX_RETRIES + 1);
+    }
+
+    #[test]
+    fn stale_cache_entries_are_only_served_to_matching_resource_types() {
+        let entry = HttpCacheEntry {
+            resource_kind: "meta".to_owned(),
+            status: 200,
+            body: br#"{"meta":{"id":"tt1"}}"#.to_vec(),
+            etag: None,
+            last_modified: None,
+            stored_at: 1,
+            validated_at: 1,
+        };
+        let value = super::cached_entry_value::<serde_json::Value>("meta", &entry);
+        assert_eq!(
+            value
+                .as_ref()
+                .and_then(|value| value.pointer("/meta/id"))
+                .and_then(|value| value.as_str()),
+            Some("tt1")
+        );
+        assert!(super::cached_entry_value::<serde_json::Value>("catalog", &entry).is_none());
+        let mut failed = entry;
+        failed.status = 404;
+        assert!(super::cached_entry_value::<serde_json::Value>("meta", &failed).is_none());
     }
 
     #[test]

@@ -10,7 +10,10 @@ use std::{
 
 use credential_store::{CredentialError, CredentialRef, CredentialStore, SecretKind, SecretValue};
 use futures::StreamExt;
-use reqwest::{Client, StatusCode, header::RANGE};
+use reqwest::{
+    Client, StatusCode,
+    header::{CONTENT_RANGE, RANGE},
+};
 use serde::{Deserialize, Serialize};
 use slint::ComponentHandle;
 use tokio::{
@@ -134,8 +137,22 @@ pub struct DownloadManager {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TransferOutcome {
-    Paused { downloaded: u64 },
-    Completed { downloaded: u64 },
+    Paused {
+        downloaded: u64,
+    },
+    Completed {
+        downloaded: u64,
+        bytes_total: Option<u64>,
+    },
+}
+
+const IDLE_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ResponsePlan {
+    Resume { resume_from: u64, bytes_total: u64 },
+    FullBody { bytes_total: Option<u64> },
+    RetryFresh,
 }
 
 #[async_trait::async_trait]
@@ -185,6 +202,196 @@ impl TransferControl for JobTransfer<'_> {
     }
 }
 
+/// Decides how to consume a response without touching the existing `.part`
+/// file. Invalid/ignored range responses fall back to a clean full request
+/// instead of corrupting a resumed file or failing permanently.
+fn resolve_response_plan(
+    requested_resume: u64,
+    status: StatusCode,
+    content_length: Option<u64>,
+    content_range: Option<&str>,
+) -> Result<ResponsePlan, DownloadError> {
+    if requested_resume > 0 {
+        if status == StatusCode::PARTIAL_CONTENT {
+            let parsed = content_range.and_then(parse_content_range);
+            let valid = parsed.and_then(|(start, end, total)| {
+                let total = total?;
+                (start == requested_resume
+                    && end >= start
+                    && end < total
+                    && content_length.is_none_or(|length| length == end - start + 1))
+                .then_some(ResponsePlan::Resume {
+                    resume_from: requested_resume,
+                    bytes_total: total,
+                })
+            });
+            return Ok(valid.unwrap_or(ResponsePlan::RetryFresh));
+        }
+        if status == StatusCode::OK || status == StatusCode::RANGE_NOT_SATISFIABLE {
+            return Ok(if status == StatusCode::OK {
+                ResponsePlan::FullBody {
+                    bytes_total: content_length,
+                }
+            } else {
+                ResponsePlan::RetryFresh
+            });
+        }
+        if status.is_success() {
+            return Ok(ResponsePlan::RetryFresh);
+        }
+        return Err(DownloadError::Network);
+    }
+
+    if status == StatusCode::PARTIAL_CONTENT {
+        let Some((start, end, total)) = content_range.and_then(parse_content_range) else {
+            return Err(DownloadError::RangeUnsupported);
+        };
+        let Some(total) = total else {
+            return Err(DownloadError::RangeUnsupported);
+        };
+        if start != 0
+            || end < start
+            || end >= total
+            || content_length.is_some_and(|length| length != end - start + 1)
+        {
+            return Err(DownloadError::RangeUnsupported);
+        }
+        return Ok(ResponsePlan::FullBody {
+            bytes_total: Some(total),
+        });
+    }
+    if status.is_success() {
+        return Ok(ResponsePlan::FullBody {
+            bytes_total: content_length,
+        });
+    }
+    Err(DownloadError::Network)
+}
+
+async fn send_download_request(
+    client: &Client,
+    source: &DownloadSource,
+    resume_from: Option<u64>,
+    cancellation: &CancellationToken,
+) -> Result<Option<reqwest::Response>, DownloadError> {
+    let mut request = client.get(&source.url);
+    for (name, value) in &source.headers {
+        request = request.header(name, value);
+    }
+    if let Some(resume_from) = resume_from {
+        request = request.header(RANGE, format!("bytes={resume_from}-"));
+    }
+    tokio::select! {
+        _ = cancellation.cancelled() => Ok(None),
+        response = request.send() => response.map(Some).map_err(|_| DownloadError::Network),
+    }
+}
+
+async fn request_with_plan(
+    client: &Client,
+    source: &DownloadSource,
+    initial_resume: u64,
+    cancellation: &CancellationToken,
+) -> Result<Option<(reqwest::Response, ResponsePlan)>, DownloadError> {
+    let Some(response) = send_download_request(
+        client,
+        source,
+        (initial_resume > 0).then_some(initial_resume),
+        cancellation,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let content_range = response
+        .headers()
+        .get(CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(ToOwned::to_owned);
+    let plan = resolve_response_plan(
+        initial_resume,
+        response.status(),
+        response.content_length(),
+        content_range.as_deref(),
+    )?;
+    if !matches!(plan, ResponsePlan::RetryFresh) {
+        return Ok(Some((response, plan)));
+    }
+
+    drop(response);
+    let Some(fresh) = send_download_request(client, source, None, cancellation).await? else {
+        return Ok(None);
+    };
+    let content_range = fresh
+        .headers()
+        .get(CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(ToOwned::to_owned);
+    let plan = resolve_response_plan(
+        0,
+        fresh.status(),
+        fresh.content_length(),
+        content_range.as_deref(),
+    )?;
+    if matches!(plan, ResponsePlan::RetryFresh) {
+        return Err(DownloadError::RangeUnsupported);
+    }
+    Ok(Some((fresh, plan)))
+}
+
+async fn execute_download<C: TransferControl>(
+    client: &Client,
+    source: &DownloadSource,
+    part_path: &Path,
+    destination: &Path,
+    cancellation: &CancellationToken,
+    control: &mut C,
+) -> Result<TransferOutcome, DownloadError> {
+    let initial_resume = match tokio::fs::metadata(part_path).await {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(_) => return Err(DownloadError::Filesystem),
+    };
+    let Some((response, plan)) =
+        request_with_plan(client, source, initial_resume, cancellation).await?
+    else {
+        return Ok(TransferOutcome::Paused {
+            downloaded: initial_resume,
+        });
+    };
+    let (resume_from, bytes_total, truncate) = match plan {
+        ResponsePlan::Resume {
+            resume_from,
+            bytes_total,
+        } => (resume_from, Some(bytes_total), false),
+        ResponsePlan::FullBody { bytes_total } => (0, bytes_total, true),
+        ResponsePlan::RetryFresh => return Err(DownloadError::RangeUnsupported),
+    };
+    control.progress(resume_from, bytes_total, true).await?;
+    let outcome = transfer_response_to_part(
+        response,
+        part_path,
+        resume_from,
+        bytes_total,
+        truncate,
+        cancellation,
+        control,
+    )
+    .await?;
+    if let TransferOutcome::Completed { downloaded, .. } = outcome {
+        let metadata = tokio::fs::metadata(part_path)
+            .await
+            .map_err(|_| DownloadError::Filesystem)?;
+        if metadata.len() != downloaded {
+            return Err(DownloadError::Incomplete);
+        }
+        tokio::fs::rename(part_path, destination)
+            .await
+            .map_err(|_| DownloadError::Filesystem)?;
+    }
+    Ok(outcome)
+}
+
 /// Streams a response body into the `.part` file and returns only after the
 /// on-disk byte count matches any declared `Content-Length`/`Content-Range`
 /// total. A truncated body returns `Incomplete` and leaves the partial file
@@ -195,12 +402,18 @@ async fn transfer_response_to_part<C: TransferControl>(
     part_path: &Path,
     resume_from: u64,
     bytes_total: Option<u64>,
+    truncate: bool,
     cancellation: &CancellationToken,
     control: &mut C,
 ) -> Result<TransferOutcome, DownloadError> {
-    let mut file = tokio::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create(true).write(true);
+    if truncate {
+        options.truncate(true);
+    } else {
+        options.append(true);
+    }
+    let mut file = options
         .open(part_path)
         .await
         .map_err(|_| DownloadError::Filesystem)?;
@@ -209,18 +422,25 @@ async fn transfer_response_to_part<C: TransferControl>(
     let mut last_persisted_at = std::time::Instant::now();
     let mut stream = response.bytes_stream();
     loop {
-        let next = tokio::time::timeout(Duration::from_secs(60), stream.next())
-            .await
-            .map_err(|_| DownloadError::Network)?;
-        let Some(chunk) = next else {
-            break;
+        let chunk = tokio::select! {
+            _ = cancellation.cancelled() => {
+                file.flush().await.map_err(|_| DownloadError::Filesystem)?;
+                control.progress(downloaded, bytes_total, true).await?;
+                return Ok(TransferOutcome::Paused { downloaded });
+            }
+            next = tokio::time::timeout(IDLE_READ_TIMEOUT, stream.next()) => {
+                match next {
+                    Ok(Some(chunk)) => chunk.map_err(|_| DownloadError::Network)?,
+                    Ok(None) => break,
+                    Err(_) => return Err(DownloadError::Network),
+                }
+            }
         };
-        if cancellation.is_cancelled() {
-            file.flush().await.map_err(|_| DownloadError::Filesystem)?;
-            control.progress(downloaded, bytes_total, true).await?;
-            return Ok(TransferOutcome::Paused { downloaded });
+        if let Some(total) = bytes_total
+            && downloaded.saturating_add(chunk.len() as u64) > total
+        {
+            return Err(DownloadError::Incomplete);
         }
-        let chunk = chunk.map_err(|_| DownloadError::Network)?;
         if !control.throttle(chunk.len() as u64, cancellation).await {
             file.flush().await.map_err(|_| DownloadError::Filesystem)?;
             control.progress(downloaded, bytes_total, true).await?;
@@ -240,13 +460,19 @@ async fn transfer_response_to_part<C: TransferControl>(
         }
     }
     file.flush().await.map_err(|_| DownloadError::Filesystem)?;
-    drop(file);
     if let Some(total) = bytes_total
         && downloaded != total
     {
         return Err(DownloadError::Incomplete);
     }
-    Ok(TransferOutcome::Completed { downloaded })
+    file.sync_all()
+        .await
+        .map_err(|_| DownloadError::Filesystem)?;
+    drop(file);
+    Ok(TransferOutcome::Completed {
+        downloaded,
+        bytes_total: bytes_total.or(Some(downloaded)),
+    })
 }
 
 pub async fn list_jobs(profile_id: &str) -> Result<Vec<DownloadJob>, DownloadError> {
@@ -806,79 +1032,26 @@ impl DownloadManager {
         let source: DownloadSource =
             serde_json::from_slice(secret.expose()).map_err(|_| DownloadError::InvalidSource)?;
         let part_path = part_path(&job.destination);
-        let resume_from = tokio::fs::metadata(&part_path)
-            .await
-            .map(|metadata| metadata.len())
-            .unwrap_or_default();
-        let mut request = self.client.get(&source.url);
-        for (name, value) in &source.headers {
-            request = request.header(name, value);
-        }
-        if resume_from > 0 {
-            request = request.header(RANGE, format!("bytes={resume_from}-"));
-        }
-        let response = request.send().await.map_err(|_| DownloadError::Network)?;
-        let mut bytes_total = response
-            .content_length()
-            .map(|remaining| remaining.saturating_add(resume_from));
-        if resume_from > 0 {
-            if response.status() != StatusCode::PARTIAL_CONTENT {
-                return Err(DownloadError::RangeUnsupported);
-            }
-            let content_range = response
-                .headers()
-                .get(reqwest::header::CONTENT_RANGE)
-                .and_then(|value| value.to_str().ok())
-                .and_then(parse_content_range);
-            let Some((start, end, total)) = content_range else {
-                return Err(DownloadError::RangeUnsupported);
-            };
-            if start != resume_from || end < start || total.is_some_and(|total| end >= total) {
-                return Err(DownloadError::RangeUnsupported);
-            }
-            bytes_total = total.or(bytes_total);
-        } else if response.status() == StatusCode::PARTIAL_CONTENT {
-            // A server may answer a non-ranged request with 206; use its range
-            // metadata instead of guessing the total from Content-Length.
-            if let Some((_, _, total)) = response
-                .headers()
-                .get(reqwest::header::CONTENT_RANGE)
-                .and_then(|value| value.to_str().ok())
-                .and_then(parse_content_range)
-            {
-                bytes_total = total.or(bytes_total);
-            }
-        }
-        if !response.status().is_success() {
-            return Err(DownloadError::Network);
-        }
-        update_progress(
-            &job.id,
-            DownloadState::Downloading,
-            resume_from,
-            bytes_total,
-        )
-        .await?;
         let mut transfer = JobTransfer {
             manager: self,
             job_id: &job.id,
         };
-        let outcome = transfer_response_to_part(
-            response,
+        let outcome = execute_download(
+            &self.client,
+            &source,
             &part_path,
-            resume_from,
-            bytes_total,
+            &job.destination,
             &cancellation,
             &mut transfer,
         )
         .await?;
-        let downloaded = match outcome {
+        let (downloaded, bytes_total) = match outcome {
             TransferOutcome::Paused { .. } => return Ok(()),
-            TransferOutcome::Completed { downloaded } => downloaded,
+            TransferOutcome::Completed {
+                downloaded,
+                bytes_total,
+            } => (downloaded, bytes_total),
         };
-        tokio::fs::rename(&part_path, &job.destination)
-            .await
-            .map_err(|_| DownloadError::Filesystem)?;
         update_progress(&job.id, DownloadState::Completed, downloaded, bytes_total).await?;
         let _ = self.credentials.delete(&job.credential_ref).await;
         let _ = self.progress.send(Some(DownloadProgress {
@@ -1305,12 +1478,19 @@ mod tests {
             &part,
             0,
             Some(5),
+            false,
             &CancellationToken::new(),
             &mut control,
         )
         .await
         .expect("transfer");
-        assert_eq!(outcome, TransferOutcome::Completed { downloaded: 5 });
+        assert_eq!(
+            outcome,
+            TransferOutcome::Completed {
+                downloaded: 5,
+                bytes_total: Some(5)
+            }
+        );
         assert_eq!(tokio::fs::read(&part).await.expect("read"), b"hello");
         assert!(control.progress_calls >= 1);
         let _ = tokio::fs::remove_dir_all(dir).await;
@@ -1334,6 +1514,7 @@ mod tests {
             &part,
             0,
             Some(100),
+            false,
             &CancellationToken::new(),
             &mut control,
         )
@@ -1376,13 +1557,280 @@ mod tests {
             &part,
             5,
             Some(10),
+            false,
             &CancellationToken::new(),
             &mut control,
         )
         .await
         .expect("resume transfer");
-        assert_eq!(outcome, TransferOutcome::Completed { downloaded: 10 });
+        assert_eq!(
+            outcome,
+            TransferOutcome::Completed {
+                downloaded: 10,
+                bytes_total: Some(10)
+            }
+        );
         assert_eq!(tokio::fs::read(&part).await.expect("read"), b"helloworld");
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    async fn serve_raw_http_sequence(responses: Vec<Vec<u8>>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test server");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            for response in responses {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket.write_all(&response).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        format!("http://{addr}/file.bin")
+    }
+
+    fn test_source(url: String) -> DownloadSource {
+        DownloadSource {
+            url,
+            headers: Vec::new(),
+            kind: DownloadSourceKind::DirectHttp,
+        }
+    }
+
+    #[test]
+    fn response_plan_rejects_corrupt_range_and_restarts_fresh() {
+        assert_eq!(
+            resolve_response_plan(
+                5,
+                StatusCode::PARTIAL_CONTENT,
+                Some(5),
+                Some("bytes 5-9/10")
+            ),
+            Ok(ResponsePlan::Resume {
+                resume_from: 5,
+                bytes_total: 10
+            })
+        );
+        // Server ignored Range and returned the full body.
+        assert_eq!(
+            resolve_response_plan(5, StatusCode::OK, Some(10), None),
+            Ok(ResponsePlan::FullBody {
+                bytes_total: Some(10)
+            })
+        );
+        // Invalid 206 variants must not append to an existing partial file.
+        for (length, range) in [
+            (Some(10), Some("bytes 0-9/10")),
+            (Some(10), Some("bytes 5-9/*")),
+            (Some(4), Some("bytes 5-9/10")),
+            (Some(5), Some("garbage")),
+            (Some(5), None),
+        ] {
+            assert_eq!(
+                resolve_response_plan(5, StatusCode::PARTIAL_CONTENT, length, range),
+                Ok(ResponsePlan::RetryFresh)
+            );
+        }
+        assert_eq!(
+            resolve_response_plan(5, StatusCode::RANGE_NOT_SATISFIABLE, None, None),
+            Ok(ResponsePlan::RetryFresh)
+        );
+        // A fresh request answered with a corrupt 206 is rejected outright.
+        assert_eq!(
+            resolve_response_plan(
+                0,
+                StatusCode::PARTIAL_CONTENT,
+                Some(10),
+                Some("bytes 5-9/10")
+            ),
+            Err(DownloadError::RangeUnsupported)
+        );
+        assert_eq!(
+            resolve_response_plan(
+                0,
+                StatusCode::PARTIAL_CONTENT,
+                Some(5),
+                Some("bytes 0-4/10")
+            ),
+            Ok(ResponsePlan::FullBody {
+                bytes_total: Some(10)
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn server_ignoring_range_restarts_from_zero_cleanly() {
+        let dir = test_dir("ignore-range").await;
+        let part = dir.join("movie.mp4.part");
+        let destination = dir.join("movie.mp4");
+        tokio::fs::write(&part, b"stale").await.expect("seed part");
+        let url = serve_raw_http(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world"
+                .to_vec(),
+        )
+        .await;
+        let source = test_source(url);
+        let mut control = TestControl {
+            throttle: true,
+            progress_calls: 0,
+        };
+        let outcome = execute_download(
+            &test_client(),
+            &source,
+            &part,
+            &destination,
+            &CancellationToken::new(),
+            &mut control,
+        )
+        .await
+        .expect("download");
+        assert_eq!(
+            outcome,
+            TransferOutcome::Completed {
+                downloaded: 11,
+                bytes_total: Some(11)
+            }
+        );
+        assert_eq!(
+            tokio::fs::read(&destination).await.expect("read"),
+            b"hello world"
+        );
+        assert!(!part.exists(), "part file should be atomically renamed");
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn invalid_206_on_resume_falls_back_to_fresh_request() {
+        let dir = test_dir("bad-206").await;
+        let part = dir.join("movie.mp4.part");
+        let destination = dir.join("movie.mp4");
+        tokio::fs::write(&part, b"hello").await.expect("seed part");
+        let url = serve_raw_http_sequence(vec![
+            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-4/10\r\nContent-Length: 5\r\nConnection: close\r\n\r\nwrong"
+                .to_vec(),
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhelloworld"
+                .to_vec(),
+        ])
+        .await;
+        let source = test_source(url);
+        let mut control = TestControl {
+            throttle: true,
+            progress_calls: 0,
+        };
+        let outcome = execute_download(
+            &test_client(),
+            &source,
+            &part,
+            &destination,
+            &CancellationToken::new(),
+            &mut control,
+        )
+        .await
+        .expect("fallback download");
+        assert_eq!(
+            outcome,
+            TransferOutcome::Completed {
+                downloaded: 10,
+                bytes_total: Some(10)
+            }
+        );
+        assert_eq!(
+            tokio::fs::read(&destination).await.expect("read"),
+            b"helloworld"
+        );
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn invalid_206_on_fresh_request_is_rejected_without_creating_destination() {
+        let dir = test_dir("bad-fresh-206").await;
+        let part = dir.join("movie.mp4.part");
+        let destination = dir.join("movie.mp4");
+        let url = serve_raw_http(
+            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 5-9/10\r\nContent-Length: 5\r\nConnection: close\r\n\r\nworld"
+                .to_vec(),
+        )
+        .await;
+        let source = test_source(url);
+        let mut control = TestControl {
+            throttle: true,
+            progress_calls: 0,
+        };
+        let result = execute_download(
+            &test_client(),
+            &source,
+            &part,
+            &destination,
+            &CancellationToken::new(),
+            &mut control,
+        )
+        .await;
+        assert_eq!(result, Err(DownloadError::RangeUnsupported));
+        assert!(!destination.exists());
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn oversized_body_is_rejected_before_overwriting_declared_total() {
+        let dir = test_dir("oversized").await;
+        let part = dir.join("movie.mp4.part");
+        let url = serve_raw_http(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world"
+                .to_vec(),
+        )
+        .await;
+        let response = test_client().get(&url).send().await.expect("response");
+        let mut control = TestControl {
+            throttle: true,
+            progress_calls: 0,
+        };
+        let result = transfer_response_to_part(
+            response,
+            &part,
+            0,
+            Some(5),
+            true,
+            &CancellationToken::new(),
+            &mut control,
+        )
+        .await;
+        assert_eq!(result, Err(DownloadError::Incomplete));
+        assert!(tokio::fs::read(&part).await.expect("part").is_empty());
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_transfer_returns_promptly_without_waiting_for_chunks() {
+        let dir = test_dir("cancelled").await;
+        let part = dir.join("movie.mp4.part");
+        let url = serve_raw_http(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec(),
+        )
+        .await;
+        let response = test_client().get(&url).send().await.expect("response");
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        let mut control = TestControl {
+            throttle: true,
+            progress_calls: 0,
+        };
+        let outcome = transfer_response_to_part(
+            response,
+            &part,
+            0,
+            Some(5),
+            true,
+            &cancellation,
+            &mut control,
+        )
+        .await
+        .expect("cancelled transfer");
+        assert_eq!(outcome, TransferOutcome::Paused { downloaded: 0 });
         let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
@@ -1404,6 +1852,7 @@ mod tests {
             &part,
             0,
             Some(5),
+            false,
             &CancellationToken::new(),
             &mut control,
         )

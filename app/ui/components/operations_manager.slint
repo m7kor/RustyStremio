@@ -26,6 +26,8 @@ export component OperationsManager inherits VerticalLayout {
     callback preview-restore(string, string);
     callback apply-restore(string, string);
     callback create-diagnostics(string);
+    callback run-stream-doctor();
+    callback run-performance-benchmark();
     callback run-speed-test(string);
     callback save-network(string, string);
     callback apply-layout(string);
@@ -88,6 +90,32 @@ export component OperationsManager inherits VerticalLayout {
             label: @tr("Create Diagnostics");
             outlined: true;
             clicked => { root.create-diagnostics(root.diagnostic-path); }
+        }
+    }
+
+    SettingsOption {
+        unit: root.unit;
+        label: @tr("Stream Doctor");
+        description: @tr("Check streaming server, cache, disk space, downloads and add-ons.");
+        PillButton {
+            width: 16 * root.unit;
+            unit: root.unit;
+            label: @tr("Run Stream Doctor");
+            outlined: true;
+            clicked => { root.run-stream-doctor(); }
+        }
+    }
+
+    SettingsOption {
+        unit: root.unit;
+        label: @tr("Performance Lab");
+        description: @tr("Measure deterministic CPU benchmarks and compare per-version baselines.");
+        PillButton {
+            width: 16 * root.unit;
+            unit: root.unit;
+            label: @tr("Run Benchmark");
+            outlined: true;
+            clicked => { root.run-performance-benchmark(); }
         }
     }
 
