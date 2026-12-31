@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="app/assets/app.ico" alt="RustyStremio icon" width="96" />
+  <img src="app/assets/rustystremio-icon.png" alt="RustyStremio icon" width="96" />
 </p>
 
 <h1 align="center">RustyStremio</h1>
