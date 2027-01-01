@@ -358,7 +358,7 @@ fn title_from_source_name(source_name: &str) -> Option<String> {
         })
         .to_owned();
     let chars = title.chars().count();
-    if !(2..=80).contains(&chars) || !title.chars().any(char::is_alphabetic) {
+    if !(2..=80).contains(&chars) || !title.chars().any(char::is_alphanumeric) {
         return None;
     }
     Some(title)
@@ -1201,6 +1201,9 @@ fn pick_folder_dialog() -> Option<PathBuf> {
             },
             core::w,
         };
+        // SAFETY: COM is initialized on this thread for the dialogs, balanced by
+        // CoUninitialize; the returned path pointer is owned by CoTaskMemFree
+        // and freed exactly once on every return path.
         unsafe {
             let init_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let should_uninit = init_hr.is_ok();

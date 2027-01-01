@@ -537,10 +537,8 @@ where
         }
     }
 
-    if !saw_candidates {
-        if let Some(SubdlError::Offline) = last_error {
-            return Err(SubdlError::Offline);
-        }
+    if !saw_candidates && let Some(SubdlError::Offline) = last_error {
+        return Err(SubdlError::Offline);
     }
     if saw_candidates {
         Err(SubdlError::InvalidArchive)
@@ -1734,9 +1732,12 @@ mod tests {
             &names,
             true
         ));
-        assert!(
-            result_matches_query(&[row("Dune: Part Two", 2024)], &query, &names, false) == false
-        );
+        assert!(!result_matches_query(
+            &[row("Dune: Part Two", 2024)],
+            &query,
+            &names,
+            false
+        ));
     }
 
     #[test]

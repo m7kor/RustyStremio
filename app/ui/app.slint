@@ -247,6 +247,7 @@ export component MainWindow inherits Window {
     in-out property <[TorrentEpisodeItem]> torrent-details-episodes: [];
     callback torrent-details-close();
     callback torrent-details-cancel();
+    callback torrent-details-retry();
     callback torrent-details-remove();
     callback torrent-details-copy-magnet();
     callback torrent-details-play-first();
@@ -1485,6 +1486,7 @@ export component MainWindow inherits Window {
             cancel-auth => { cancel-auth(); }
             request-password-reset(email) => { request-password-reset(email); }
             guest-login => { guest-login(); }
+            open-external-url(url) => { root.open-external-url(url); }
         }
 
         if (root.show-main-shell) : VerticalLayout {
@@ -2525,6 +2527,10 @@ export component MainWindow inherits Window {
                         item-selected(id, media-type, video-id) => {
                             calendar-item-selected(id, media-type, video-id);
                         }
+                        sign-in => {
+                            root.username = "";
+                            root.error-message = "";
+                        }
                     }
 
                     if (root.effective-active-tab == 6) : SearchPage {
@@ -2647,6 +2653,7 @@ export component MainWindow inherits Window {
             episodes: root.torrent-details-episodes;
             close => { root.torrent-details-close(); }
             cancel => { root.torrent-details-cancel(); }
+            retry => { root.torrent-details-retry(); }
             remove-torrent => { root.torrent-details-remove(); }
             copy-magnet => { root.torrent-details-copy-magnet(); }
             play-first => { root.torrent-details-play-first(); }

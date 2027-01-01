@@ -549,9 +549,13 @@ fn os_process_details() -> (Option<u32>, Option<u32>, Option<u64>) {
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
 
+    // SAFETY: `GetCurrentProcess` returns a read-only pseudo-handle that needs
+    // no closing and is valid for the calling process.
     let process = unsafe { GetCurrentProcess() };
     let mut handles = None;
     let mut handles_value = 0u32;
+    // SAFETY: `process` is the valid pseudo-handle and `handles_value` is a
+    // valid writable u32 out-parameter for the synchronous call.
     if unsafe { GetProcessHandleCount(process, &mut handles_value) } != 0 {
         handles = Some(handles_value);
     }
@@ -560,6 +564,8 @@ fn os_process_details() -> (Option<u32>, Option<u32>, Option<u64>) {
         ..Default::default()
     };
     let mut private = None;
+    // SAFETY: `counters` is properly sized via `cb` and writable for the call;
+    // `process` is the current-process pseudo-handle.
     if unsafe {
         K32GetProcessMemoryInfo(
             process,
@@ -570,6 +576,8 @@ fn os_process_details() -> (Option<u32>, Option<u32>, Option<u64>) {
     {
         private = Some(counters.PrivateUsage as u64);
     }
+    // SAFETY: The snapshot handle is checked against INVALID_HANDLE_VALUE and
+    // closed before returning; `entry` is a correctly sized THREADENTRY32.
     let threads = unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if snapshot == INVALID_HANDLE_VALUE {

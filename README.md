@@ -227,18 +227,58 @@ See [SECURITY.md](SECURITY.md) for the full security model and private vulnerabi
 
 Do not substitute `x64-windows-static`: that triplet uses `/MT` and is incompatible with Skia’s `/MD` build.
 
-### Build and run
+### Build profiles and local workflow
+
+Each Cargo profile has its own target directory (`target/debug`, `target/fast`,
+`target/release`, `target/debugging`). Keep one profile for a work session:
+switching profiles rebuilds the dependency graph from scratch. A cold full
+build is dominated by the dependency tree (Skia, libtorrent, Turso, Stremio
+Core) and the Slint compiler, and currently takes roughly 30-40 minutes on
+Windows; incremental rebuilds of the app crate reuse the cached dependencies.
+
+| Profile | Command | Output | Use |
+|---|---|---|---|
+| `dev` (default) | `cargo build -p rusty-stremio --bin rusty-stremio` | `target/debug/rusty-stremio.exe` | Normal UI/code iteration. Incremental, workspace `line-tables-only` debug info for crash line tables, dependencies built without debug symbols. |
+| `check` | `cargo check -p rusty-stremio --bin rusty-stremio` | — | Quick type/borrow check without codegen or linking. |
+| `fast` | `cargo build --profile fast -p rusty-stremio --bin rusty-stremio` | `target/fast/rusty-stremio.exe` | Optimized local test (opt-level 1, no ThinLTO, incremental). First build is cold; no debug info. |
+| `release` | `cargo build --release -p rusty-stremio --bin rusty-stremio` | `target/release/rusty-stremio.exe` | Shipping/sign-off only. ThinLTO, opt-level 3, stripped (~180 MB because Skia/libtorrent/ICU are static). |
+| `debugging` | `cargo build --profile debugging -p rusty-stremio --bin rusty-stremio` | `target/debugging/rusty-stremio.exe` | Rare full source-level debugging session with full dependency symbols (large/slow). |
 
 ```bash
 git clone https://github.com/m7kor/RustyStremio.git
 cd RustyStremio
 
-# Optimized development build (no ThinLTO, faster iteration)
+# UI/code iteration loop: dev profile, incremental, keeps crash line tables
+cargo build -p rusty-stremio --bin rusty-stremio
+
+# Fast compile-only feedback (run this before full builds while editing)
+cargo check -p rusty-stremio --bin rusty-stremio
+
+# Optimized local build when runtime speed matters
 cargo build --profile fast -p rusty-stremio --bin rusty-stremio
 
-# Fully optimized release build
+# Fully optimized release build (slow; do not use while iterating on UI)
 cargo build --release -p rusty-stremio --bin rusty-stremio
 ```
+
+On Windows, `scripts/build-release.ps1` wraps these profiles with a running-exe
+guard, release signing-key validation, size/SHA-256 output, and build timing:
+
+```powershell
+./scripts/build-release.ps1 -Dev             # target/debug/rusty-stremio.exe
+./scripts/build-release.ps1 -Fast            # target/fast/rusty-stremio.exe
+./scripts/build-release.ps1 -Check           # cargo check, dev profile
+./scripts/build-release.ps1 -StopRunning -Offline  # release -> target/release
+./scripts/build-release.ps1 -NoLto -Timings  # local release smoke test + HTML timing report
+```
+
+Avoid `--release` while iterating on UI: ThinLTO plus the static native
+libraries is the main 30-40 minute cost. `-NoLto` disables ThinLTO for a local
+release test only; do not distribute that binary. The dev/debugging profiles
+keep line tables (and PDBs via `split-debuginfo = "unpacked"`) for crash
+symbolication; release binaries are intentionally stripped. `fast` builds have
+no debug info by design, so reproduce crashes on a `dev` build when you need
+line tables.
 
 The desktop binary target is `rusty-stremio`; the product name is **RustyStremio**.
 
@@ -253,6 +293,7 @@ The script builds the Rust + Slint installer in `installer/`, packages the porta
 ### Tests and checks
 
 ```bash
+cargo check --offline -p rusty-stremio --bin rusty-stremio
 cargo test --offline -p rusty-stremio --bin rusty-stremio
 cargo test --offline -p playback-mpv --lib
 cargo clippy --offline -p rusty-stremio --all-targets -- -D warnings

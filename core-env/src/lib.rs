@@ -713,6 +713,22 @@ pub fn install_database(database: turso::Database) -> Result<(), DatabaseAlready
         .map_err(|_| DatabaseAlreadyInstalled)
 }
 
+/// Reinstalls the shared database handle after an explicit
+/// [`shutdown_database`] drain, allowing the session to continue after a
+/// recoverable shutdown cycle (for example, a restore that failed before the
+/// on-disk swap). Unlike [`install_database`], this replaces any retained
+/// slot and clears the shutdown gate.
+pub fn reactivate_database(database: turso::Database) {
+    if let Some(slot) = DB.get() {
+        *slot
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(database);
+    } else {
+        let _ = DB.set(RwLock::new(Some(database)));
+    }
+    CORE_DB_SHUTTING_DOWN.store(false, Ordering::Release);
+}
+
 pub(crate) async fn get_db_conn() -> Result<CoreDbConnection, EnvError> {
     if CORE_DB_SHUTTING_DOWN.load(Ordering::Acquire) {
         return Err(EnvError::Other(

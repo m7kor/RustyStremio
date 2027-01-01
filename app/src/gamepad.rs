@@ -316,7 +316,11 @@ mod platform {
         get_state: XInputGetState,
     }
 
+    // SAFETY: `get_state` points into a DLL that is kept loaded for the process
+    // lifetime and is a plain function pointer with no thread-affine state.
     unsafe impl Send for XInputApi {}
+    // SAFETY: XInputGetState is documented thread-safe and only reads through
+    // the caller-supplied state pointer; sharing the function pointer is sound.
     unsafe impl Sync for XInputApi {}
 
     fn xinput() -> Option<&'static XInputApi> {
@@ -327,10 +331,15 @@ mod platform {
     fn load_xinput() -> Option<XInputApi> {
         for dll in ["xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"] {
             let wide: Vec<u16> = dll.encode_utf16().chain(std::iter::once(0)).collect();
+            // SAFETY: `wide` is a NUL-terminated UTF-16 DLL name that outlives
+            // the synchronous LoadLibraryW call; the module stays loaded for the
+            // process lifetime once cached in `XInputApi`.
             let module: HMODULE = unsafe { LoadLibraryW(wide.as_ptr()) };
             if module.is_null() {
                 continue;
             }
+            // SAFETY: `module` is a live HMODULE from LoadLibraryW and the
+            // exported name is a valid NUL-terminated ASCII C string.
             let Some(procedure) =
                 (unsafe { GetProcAddress(module, c"XInputGetState".as_ptr().cast()) })
             else {

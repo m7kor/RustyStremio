@@ -60,22 +60,30 @@ fn inspect_library(path: &Path) -> Result<OrenderProbe, String> {
 
     // ABI minor versions are additive. Gate the object query on symbol
     // presence, preferring the 0.6 name and accepting its 0.5 alias.
-    let spatial_query = if unsafe {
+    // SAFETY: Symbol lookup in the live module is safe as long as the resolved
+    // pointer is only used with the ABI signature declared above; this probe
+    // only checks presence.
+    let has_objects = unsafe {
         library
             .get::<SpatialQueryFn>(b"orender_has_objects\0")
             .is_ok()
-    } {
-        "orender_has_objects"
-    } else if unsafe {
+    };
+    // SAFETY: Same symbol-presence probe for the legacy alias.
+    let has_spatial = unsafe {
         library
             .get::<SpatialQueryFn>(b"orender_is_spatial\0")
             .is_ok()
-    } {
+    };
+    let spatial_query = if has_objects {
+        "orender_has_objects"
+    } else if has_spatial {
         "orender_is_spatial"
     } else {
         return Err("missing object/spatial query symbol".to_owned());
     };
 
+    // SAFETY: Optional symbol lookup with the documented ABI signature; the
+    // resolved function is called only while `library` remains alive below.
     let build_id = unsafe { library.get::<BuildIdFn>(b"orender_build_id\0") }
         .ok()
         .and_then(|build_id| {

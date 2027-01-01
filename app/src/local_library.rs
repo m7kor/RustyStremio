@@ -550,7 +550,7 @@ struct ExistingLocalItem {
     title: String,
     season: Option<i64>,
     episode: Option<i64>,
-    metadata_json: String,
+    metadata: serde_json::Value,
 }
 
 impl ExistingLocalItem {
@@ -562,7 +562,7 @@ impl ExistingLocalItem {
             && self.title == item.title
             && self.season == item.season.map(i64::from)
             && self.episode == item.episode.map(i64::from)
-            && self.metadata_json == item.metadata.to_string()
+            && self.metadata == item.metadata
     }
 }
 
@@ -603,6 +603,7 @@ async fn load_scan_fingerprints(root_id: &str) -> Result<ScanFingerprintCache, L
         let season: Option<i64> = row.get(6).map_err(|_| LocalLibraryError::Database)?;
         let episode: Option<i64> = row.get(7).map_err(|_| LocalLibraryError::Database)?;
         let metadata_json: String = row.get(8).map_err(|_| LocalLibraryError::Database)?;
+        let metadata = serde_json::from_str(&metadata_json).unwrap_or_default();
         cache.insert(
             path,
             ExistingLocalItem {
@@ -613,7 +614,7 @@ async fn load_scan_fingerprints(root_id: &str) -> Result<ScanFingerprintCache, L
                 title,
                 season,
                 episode,
-                metadata_json,
+                metadata,
             },
         );
     }
@@ -1093,7 +1094,7 @@ mod tests {
             title: item.title.clone(),
             season: item.season.map(i64::from),
             episode: item.episode.map(i64::from),
-            metadata_json: item.metadata.to_string(),
+            metadata: item.metadata.clone(),
         };
         assert!(existing.matches_item(&item));
         let mut changed = item.clone();

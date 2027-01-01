@@ -153,6 +153,7 @@ export component CalendarPage inherits Rectangle {
     callback previous;
     callback next;
     callback item-selected(string, string, string);
+    callback sign-in();
 
     in property <length> unit: Theme.root-font-size;
 
@@ -181,10 +182,14 @@ export component CalendarPage inherits Rectangle {
     }
 
     if (!root.authenticated) : EmptyState {
+        x: root.unit;
+        width: max(0px, root.width - 2 * root.unit);
         unit: root.unit;
         icon-source: @image-url("../assets/images/icons/calendar.svg");
         title: @tr("NOT_LOGGED_IN_CALENDAR" => "Schedule your personal watching calendar");
         message: @tr("Log in to see release dates for series in your Library.");
+        action-label: @tr("SIGN_IN" => "Sign in");
+        action => { root.sign-in(); }
     }
 
     if (root.authenticated) : VerticalLayout {

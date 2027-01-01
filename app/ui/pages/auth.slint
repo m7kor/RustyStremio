@@ -60,6 +60,7 @@ component FormSection inherits VerticalLayout {
     callback submit;
     callback forgot-password;
     callback edited;
+    callback open-external-url(string);
 
     spacing: root.unit;
     alignment: start;
@@ -144,6 +145,7 @@ component FormSection inherits VerticalLayout {
             label: @tr("I have read and agree with the Stremio");
             link-label: @tr("Terms and Conditions");
             has-link: true;
+            link-clicked => { root.open-external-url("https://www.stremio.com/tos"); }
             toggled(_checked) => { root.edited(); }
         }
 
@@ -154,6 +156,7 @@ component FormSection inherits VerticalLayout {
             label: @tr("I have read and agree with the Stremio");
             link-label: @tr("PRIVACY_POLICY" => "Privacy Policy");
             has-link: true;
+            link-clicked => { root.open-external-url("https://www.stremio.com/privacy"); }
             toggled(_checked) => { root.edited(); }
         }
 
@@ -304,6 +307,7 @@ export component AuthPage inherits Rectangle {
     callback cancel-auth();
     callback request-password-reset(string);
     callback guest-login();
+    callback open-external-url(string);
 
     property <string> email-text: "";
     property <string> password-text: "";
@@ -383,6 +387,7 @@ export component AuthPage inherits Rectangle {
                             root.reset-error = "";
                             root.reset-open = true;
                         }
+                        open-external-url(url) => { root.open-external-url(url); }
                         submit => { root.submit-current-form(); }
                     }
 
@@ -451,6 +456,7 @@ export component AuthPage inherits Rectangle {
                     root.reset-error = "";
                     root.reset-open = true;
                 }
+                open-external-url(url) => { root.open-external-url(url); }
                 submit => { root.submit-current-form(); }
             }
         }

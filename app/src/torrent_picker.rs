@@ -1155,6 +1155,22 @@ pub fn setup(
         }
     });
 
+    ui.on_torrent_details_retry({
+        let ui_weak = ui.as_weak();
+        let runtime = runtime.clone();
+        let navigation = navigation.clone();
+        move || {
+            let magnet = lock_state().active_magnet.clone();
+            let Some(magnet) = magnet else {
+                return;
+            };
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            open_magnet(&ui, &runtime, &navigation, magnet);
+        }
+    });
+
     ui.on_torrent_details_remove({
         let ui_weak = ui.as_weak();
         let navigation = navigation.clone();

@@ -96,9 +96,16 @@ pub(super) fn create(actions: TrayActions) -> anyhow::Result<Tray> {
     // SAFETY: called on the event-loop thread; the host window outlives the icon
     // because `Tray::drop` removes the icon before destroying the window.
     let host = unsafe { create_host_window() }?;
+    // SAFETY: Must run on the event-loop thread; returns an owned image handle
+    // or a shared system icon stored in `TRAY_ICON` for the tray's lifetime.
     let icon = unsafe { load_tray_icon() };
     TRAY_ICON.with(|slot| slot.set(icon));
-    if let Err(error) = unsafe { add_notification_icon(host, icon) } {
+    // SAFETY: `host` is a live host window created above; `icon` is owned by
+    // `TRAY_ICON` and remains valid for this synchronous shell notification.
+    let add_result = unsafe { add_notification_icon(host, icon) };
+    if let Err(error) = add_result {
+        // SAFETY: `host` is still live because icon registration failed; it has
+        // not been destroyed or handed to any other owner.
         unsafe { destroy_host_window(host) };
         return Err(error);
     }
@@ -115,6 +122,8 @@ impl Tray {
 
 impl Drop for Tray {
     fn drop(&mut self) {
+        // SAFETY: `Tray` is dropped on the event-loop thread; remove the icon
+        // before destroying its live host window, exactly once.
         unsafe {
             remove_notification_icon(self.host);
             destroy_host_window(self.host);
@@ -170,7 +179,12 @@ fn taskbar_created_message() -> u32 {
     })
 }
 
+/// # Safety
+/// Must be called on the UI thread. The returned HWND is a live message-only
+/// window that must be destroyed exactly once with `destroy_host_window`.
 unsafe fn create_host_window() -> anyhow::Result<HWND> {
+    // SAFETY: Module instance and class name remain valid for the synchronous
+    // registration and window-creation calls; all output handles are checked.
     unsafe {
         let instance = GetModuleHandleW(None)?;
         let class_name = wide(WINDOW_CLASS);
@@ -205,13 +219,22 @@ unsafe fn create_host_window() -> anyhow::Result<HWND> {
     }
 }
 
+/// # Safety
+/// `host` must be a live HWND created by `create_host_window` and not already
+/// destroyed or owned by another path.
 unsafe fn destroy_host_window(host: HWND) {
+    // SAFETY: Caller guarantees `host` is a live, uniquely owned HWND.
     if let Err(error) = unsafe { DestroyWindow(host) } {
         tracing::warn!(%error, "failed to destroy the tray host window");
     }
 }
 
+/// # Safety
+/// Must run on the UI thread; returns an owned `LoadImageW` icon or a shared
+/// system fallback icon that must not be destroyed as an owned handle.
 unsafe fn load_tray_icon() -> Option<HICON> {
+    // SAFETY: The module handle, resource name, and metrics are valid static
+    // inputs; returned handles are checked before use.
     unsafe {
         let instance = GetModuleHandleW(None).ok()?;
         let name = wide(ICON_RESOURCE);
@@ -235,6 +258,9 @@ unsafe fn load_tray_icon() -> Option<HICON> {
     }
 }
 
+/// # Safety
+/// No pointer preconditions beyond a valid `host` handle; the returned struct
+/// is plain owned data used only with `Shell_NotifyIconW` while `host` is live.
 unsafe fn notification_icon_data(host: HWND, icon: Option<HICON>) -> NOTIFYICONDATAW {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -250,7 +276,12 @@ unsafe fn notification_icon_data(host: HWND, icon: Option<HICON>) -> NOTIFYICOND
     data
 }
 
+/// # Safety
+/// `host` must be a live tray host window; `icon`, if present, must remain valid
+/// for the duration of the synchronous shell notification call.
 unsafe fn add_notification_icon(host: HWND, icon: Option<HICON>) -> anyhow::Result<()> {
+    // SAFETY: Caller guarantees the live host/icon values; this helper only
+    // builds the plain notification data structure.
     let data = unsafe { notification_icon_data(host, icon) };
     // SAFETY: `data` is fully initialized and outlives the call.
     if unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool() {
@@ -262,6 +293,9 @@ unsafe fn add_notification_icon(host: HWND, icon: Option<HICON>) -> anyhow::Resu
     }
 }
 
+/// # Safety
+/// `host` must be a live tray host window for which the notification icon was
+/// previously added and not yet removed.
 unsafe fn remove_notification_icon(host: HWND) {
     let data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -275,6 +309,9 @@ unsafe fn remove_notification_icon(host: HWND) {
     }
 }
 
+/// # Safety
+/// Standard Win32 window-procedure contract: invoked by the message loop on the
+/// UI thread with a live host HWND and valid message parameters.
 unsafe extern "system" fn tray_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -303,6 +340,9 @@ unsafe extern "system" fn tray_wnd_proc(
 }
 
 /// Subclasses the popup so clicking away dismisses it, the way a menu does.
+/// # Safety
+/// Standard Win32 subclass-procedure contract: invoked with the live popup HWND
+/// and valid message parameters after `PREVIOUS_PANEL_WNDPROC` has been stored.
 unsafe extern "system" fn panel_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -394,9 +434,14 @@ fn show_panel() {
             }
 
             if PREVIOUS_PANEL_WNDPROC.with(|slot| slot.get()).is_none() {
+                // SAFETY: `panel_wnd_proc` has the WNDPROC ABI expected by
+                // SetWindowLongPtrW and is installed only once on this UI thread.
                 let replacement = panel_wnd_proc as unsafe extern "system" fn(_, _, _, _) -> _;
                 let previous = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, replacement as usize as isize);
                 if previous != 0 {
+                    // SAFETY: `previous` is the non-zero WNDPROC pointer returned
+                    // by SetWindowLongPtrW; converting it back restores Slint's
+                    // original procedure for this live popup window.
                     PREVIOUS_PANEL_WNDPROC
                         .with(|slot| slot.set(std::mem::transmute::<isize, WNDPROC>(previous)));
                 }
@@ -488,6 +533,9 @@ fn scale_for_dpi(logical: f32, dpi: u32) -> i32 {
 }
 
 /// Windows 11 rounds popup corners for us; older releases ignore the attribute.
+/// # Safety
+/// `hwnd` must be a live top-level window; the attribute value pointer matches
+/// the documented size passed alongside it.
 unsafe fn round_window_corners(hwnd: HWND) {
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,

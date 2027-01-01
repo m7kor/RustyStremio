@@ -955,9 +955,7 @@ fn safe_component(value: &str) -> String {
     text = text.trim_matches([' ', '.']).to_owned();
     if text.chars().count() > 80 {
         text = text.chars().take(80).collect();
-        text = text
-            .trim_end_matches(|character: char| character == ' ' || character == '.')
-            .to_owned();
+        text = text.trim_end_matches([' ', '.']).to_owned();
     }
     if text.is_empty() || text == "." || text == ".." {
         return String::new();

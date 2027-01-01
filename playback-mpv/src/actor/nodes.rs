@@ -187,16 +187,20 @@ fn node_map(node: &MpvNode) -> Option<&MpvNodeList> {
 /// `MAX_MPV_NODE_LIST_ENTRIES`. Rejects null arrays and negative/huge counts
 /// before constructing any slice.
 fn node_map_entries(map: &MpvNodeList) -> Option<(&[*mut c_char], &[MpvNode])> {
-    if map.values.is_null() || map.keys.is_null() {
-        return None;
-    }
     let len = usize::try_from(map.num).ok()?;
     if len > MAX_MPV_NODE_LIST_ENTRIES {
+        return None;
+    }
+    if len == 0 {
+        return Some((&[], &[]));
+    }
+    if map.values.is_null() || map.keys.is_null() {
         return None;
     }
     // SAFETY: MPV guarantees both arrays contain `num` entries; the count was
     // validated non-negative, bounded, and both pointers are non-null.
     let keys = unsafe { std::slice::from_raw_parts(map.keys, len) };
+    // SAFETY: Same MPV map guarantee as `keys` above.
     let values = unsafe { std::slice::from_raw_parts(map.values, len) };
     Some((keys, values))
 }
@@ -274,6 +278,18 @@ mod tests {
         assert!(node_map_entries(&map).is_none());
         map.num = 0;
         assert!(node_map_entries(&map).is_some());
+    }
+
+    #[test]
+    fn zero_entry_map_accepts_null_arrays() {
+        let map = MpvNodeList {
+            num: 0,
+            values: std::ptr::null_mut(),
+            keys: std::ptr::null_mut(),
+        };
+        let (keys, values) = node_map_entries(&map).expect("empty map should be valid");
+        assert!(keys.is_empty());
+        assert!(values.is_empty());
     }
 
     #[test]

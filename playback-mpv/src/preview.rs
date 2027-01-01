@@ -233,10 +233,9 @@ impl PreviewRuntime {
             .spawn(move || {
                 // Register wakeup callback inside the worker thread so a failed
                 // spawn can never leave libmpv holding a dangling raw pointer.
-                client.set_wakeup_callback(
-                    Some(wakeup_preview),
-                    Arc::as_ptr(&shared).cast_mut().cast::<c_void>(),
-                );
+                // The guard keeps both the client and the mailbox alive until
+                // after the callback is unregistered, including on unwind.
+                let _wakeup = WakeupGuard::register(Arc::clone(&client), Arc::clone(&shared));
                 worker_main(client, shared, config, sink, started_at.elapsed());
             })
             .map_err(|error| MpvError::InvalidNode(format!("could not start worker: {error}")))?;
@@ -294,6 +293,35 @@ enum Control {
     Shutdown,
 }
 
+/// Keeps the preview wakeup callback registered for exactly as long as both the
+/// MPV client and the callback context allocation are alive.
+struct WakeupGuard {
+    client: Arc<MpvClient>,
+    _shared: Arc<SharedMailbox>,
+}
+
+impl WakeupGuard {
+    fn register(client: Arc<MpvClient>, shared: Arc<SharedMailbox>) -> Self {
+        client.set_wakeup_callback(
+            Some(wakeup_preview),
+            Arc::as_ptr(&shared).cast_mut().cast::<c_void>(),
+        );
+        Self {
+            client,
+            _shared: shared,
+        }
+    }
+}
+
+impl Drop for WakeupGuard {
+    fn drop(&mut self) {
+        self.client.set_wakeup_callback(None, std::ptr::null_mut());
+    }
+}
+
+/// # Safety
+/// `context` must be null or point to a live `SharedMailbox` whose allocation
+/// outlives the registered MPV wakeup callback.
 unsafe extern "C" fn wakeup_preview(context: *mut c_void) {
     if context.is_null() {
         return;

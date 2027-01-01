@@ -446,8 +446,10 @@ mod tests {
 
     #[test]
     fn auto_sync_gate_checks_generation_setting_and_manual_override() {
-        let mut session = SessionState::default();
-        session.playback_generation = 7;
+        let mut session = SessionState {
+            playback_generation: 7,
+            ..SessionState::default()
+        };
         assert!(super::auto_sync_allowed_for_generation(&session, 7));
         assert!(!super::auto_sync_allowed_for_generation(&session, 8));
 

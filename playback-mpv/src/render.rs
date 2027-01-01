@@ -556,6 +556,9 @@ impl Drop for OpenGlStateGuard<'_> {
     }
 }
 
+/// # Safety
+/// `gl` must wrap the current OpenGL context, and the context must support the
+/// queried desktop OpenGL stencil state.
 unsafe fn capture_stencil_face(gl: &glow::Context, back: bool) -> StencilFaceState {
     let parameters = if back {
         [
@@ -593,6 +596,9 @@ unsafe fn capture_stencil_face(gl: &glow::Context, back: bool) -> StencilFaceSta
     }
 }
 
+/// # Safety
+/// `gl` must wrap the current OpenGL context and `face` must be a valid face
+/// selector (`glow::FRONT` or `glow::BACK`) captured from that context.
 unsafe fn restore_stencil_face(gl: &glow::Context, face: u32, state: StencilFaceState) {
     // SAFETY: The values were captured from this same current OpenGL context.
     unsafe {
@@ -602,6 +608,9 @@ unsafe fn restore_stencil_face(gl: &glow::Context, face: u32, state: StencilFace
     }
 }
 
+/// # Safety
+/// `gl` must wrap the current OpenGL context and `capability` must be a valid
+/// OpenGL capability enum captured from that context.
 unsafe fn restore_capability(gl: &glow::Context, capability: u32, enabled: bool) {
     if enabled {
         // SAFETY: `capability` is a valid OpenGL capability captured from this
@@ -743,6 +752,7 @@ fn create_render_target(
             );
         }
 
+        // SAFETY: Framebuffer creation runs in Slint's current OpenGL context.
         let framebuffer = match unsafe { gl.create_framebuffer() } {
             Ok(framebuffer) => framebuffer,
             Err(error) => {
@@ -762,6 +772,8 @@ fn create_render_target(
                 0,
             );
         }
+        // SAFETY: The framebuffer is bound in Slint's current OpenGL context;
+        // querying completeness does not mutate resources.
         let status = unsafe { gl.check_framebuffer_status(glow::FRAMEBUFFER) };
         if status != glow::FRAMEBUFFER_COMPLETE {
             // SAFETY: Both resources were created in this current context.
@@ -861,6 +873,9 @@ impl<'a> ResolverBridge<'a> {
         // seconds, freezing the window, and the breakdown pinpoints which one.
         let load_start = std::time::Instant::now();
         let mut resolved_symbols = 0u32;
+        // SAFETY: Slint keeps its OpenGL context current while invoking this
+        // callback, and `resolver` returns only valid function pointers for the
+        // lifetime of that context.
         let gl = Rc::new(unsafe {
             glow::Context::from_loader_function_cstr(|name| {
                 resolved_symbols += 1;
@@ -956,6 +971,10 @@ impl<'a> ResolverBridge<'a> {
     }
 }
 
+/// # Safety
+/// `context` must be null or point to a live `ResolverBridge` for the duration
+/// of the synchronous render-context creation call, and `name` must be null or
+/// point to a NUL-terminated C string.
 unsafe extern "C" fn resolve_open_gl(context: *mut c_void, name: *const c_char) -> *mut c_void {
     if context.is_null() || name.is_null() {
         return std::ptr::null_mut();
@@ -968,6 +987,9 @@ unsafe extern "C" fn resolve_open_gl(context: *mut c_void, name: *const c_char) 
     (bridge.resolver)(name).cast_mut()
 }
 
+/// # Safety
+/// `context` must be null or point to a live `RedrawCallback` whose allocation
+/// remains valid until the update callback is unregistered.
 unsafe extern "C" fn render_update(context: *mut c_void) {
     if context.is_null() {
         return;

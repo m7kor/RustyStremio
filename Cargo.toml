@@ -106,8 +106,13 @@ panic = "unwind"
 strip = true
 
 # Fast local iteration profile: optimized enough to feel like release, but
-# without LTO and with incremental compilation enabled. Use for UI testing:
+# without LTO and with incremental compilation enabled. Use when runtime speed
+# matters more than the fastest possible rebuild:
 #   cargo build --profile fast -p rusty-stremio --bin rusty-stremio
+# Its artifacts live in target/fast, so keep using one profile per work session;
+# switching between dev/fast/release rebuilds the dependency graph because each
+# profile has its own target directory. Use the default dev profile for normal
+# UI edits and `cargo check` for quick type checks.
 [profile.fast]
 inherits = "release"
 opt-level = 1
@@ -116,6 +121,12 @@ codegen-units = 16
 incremental = true
 debug = false
 strip = false
+
+# Dependencies are compiled once per profile; incremental state for them only
+# bloats target/fast and slows the initial build. Keep it for workspace crates.
+[profile.fast.package."*"]
+debug = false
+incremental = false
 
 # Build scripts, proc macros and their dependencies never ship in the binary,
 # so optimizing them cannot affect the app's runtime. They are not left at
@@ -126,6 +137,9 @@ strip = false
 [profile.release.build-override]
 opt-level = 1
 
+[profile.fast.build-override]
+opt-level = 1
+
 [profile.dev]
 opt-level = 0
 # Keep file/line information for backtraces and crash reports without emitting
@@ -134,10 +148,12 @@ debug = "line-tables-only"
 incremental = true
 split-debuginfo = "unpacked"
 
-# Dependencies dominate this workspace's debug artifact size. Their symbols
+# Dependencies dominate this workspace's debug artifact size and initial build
+# time. They do not need debug symbols or incremental state: their symbols
 # remain available through the opt-in `debugging` profile below when needed.
 [profile.dev.package."*"]
 debug = false
+incremental = false
 
 [profile.dev.build-override]
 opt-level = 1
@@ -146,4 +162,9 @@ opt-level = 1
 # session is more important than build time and disk usage.
 [profile.debugging]
 inherits = "dev"
+debug = "full"
+
+# Ensure dependency symbols are actually full in the debugging profile even if
+# the dev `package."*"` override is inherited.
+[profile.debugging.package."*"]
 debug = "full"

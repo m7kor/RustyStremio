@@ -14,17 +14,23 @@ VCPKG_INSTALLED_DIR = { value = "vcpkg_installed", relative = true }
 profile-rustflags = true
 
 [profile.dev]
-# Four threads match the smallest CI runners and still accelerate the large
-# Slint/application crates without the oversubscription of eight per rustc.
-rustflags = ["-Zthreads=4"]
+# `-Zthreads=0` lets rustc use std::thread::available_parallelism() for its
+# parallel frontend. That adapts to both local 12-thread machines and 4-vCPU CI
+# runners instead of hardcoding one thread count that is too low locally or
+# oversubscribed on CI. Cargo already parallelizes crates across jobs; keep
+# this at one pool per rustc invocation.
+rustflags = ["-Zthreads=0"]
 
 [profile.release]
-rustflags = ["-Zthreads=4"]
+rustflags = ["-Zthreads=0"]
 
 [profile.fast]
-# The fast profile skips ThinLTO and uses incremental codegen; give the
-# frontend more threads since it is not sharing the machine with a long link.
-rustflags = ["-Zthreads=8"]
+# The fast profile skips ThinLTO and uses incremental codegen; use the host's
+# available parallelism for the frontend as well.
+rustflags = ["-Zthreads=0"]
+
+[profile.debugging]
+rustflags = ["-Zthreads=0"]
 
 [target.'cfg(all(target_arch = "x86_64", windows, target_env = "msvc"))']
 # Match the pinned MPV x86-64-v3 baseline. Rust and native libraries use the

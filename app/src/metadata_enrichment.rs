@@ -162,6 +162,22 @@ pub fn clear() {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
+fn project_if_current(
+    ui_weak: slint::Weak<crate::MainWindow>,
+    external_id: String,
+    summary: String,
+    attribution_url: String,
+) {
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade()
+            && ui.get_detail_enrichment_id().as_str() == external_id
+        {
+            ui.set_detail_enrichment_summary(summary.into());
+            ui.set_detail_enrichment_attribution_url(attribution_url.into());
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::request_is_current;
@@ -180,20 +196,4 @@ mod tests {
         ));
         assert!(!request_is_current(None, &active));
     }
-}
-
-fn project_if_current(
-    ui_weak: slint::Weak<crate::MainWindow>,
-    external_id: String,
-    summary: String,
-    attribution_url: String,
-) {
-    let _ = slint::invoke_from_event_loop(move || {
-        if let Some(ui) = ui_weak.upgrade()
-            && ui.get_detail_enrichment_id().as_str() == external_id
-        {
-            ui.set_detail_enrichment_summary(summary.into());
-            ui.set_detail_enrichment_attribution_url(attribution_url.into());
-        }
-    });
 }

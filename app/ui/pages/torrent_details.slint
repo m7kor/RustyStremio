@@ -57,6 +57,7 @@ export component TorrentDetailsPage inherits Rectangle {
 
     callback close;
     callback cancel;
+    callback retry;
     callback remove-torrent;
     callback copy-magnet;
     callback play-first;
@@ -481,6 +482,15 @@ export component TorrentDetailsPage inherits Rectangle {
 
             HorizontalLayout {
                 alignment: center;
+                spacing: 0.75 * root.unit;
+
+                PillButton {
+                    unit: root.unit;
+                    label: @tr("RETRY" => "Retry");
+                    primary: true;
+                    clicked => { root.retry(); }
+                }
+
                 PillButton {
                     unit: root.unit;
                     label: @tr("BACK" => "Back");

@@ -270,8 +270,9 @@ enum MpvRuntimeModule {
     Dynamic { _library: Library },
 }
 
-// The symbols are provided by the pinned MPV import library selected by build.rs.
-// Keeping this list explicit makes the unsafe ABI surface small and auditable.
+// SAFETY: The symbols are provided by the pinned MPV import library selected by
+// build.rs. Keeping this list explicit makes the unsafe ABI surface small and
+// auditable; every declaration matches the pinned mpv/client.h ABI.
 unsafe extern "C" {
     fn mpv_client_api_version() -> c_ulong;
     fn mpv_error_string(code: c_int) -> *const c_char;

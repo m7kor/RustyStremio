@@ -115,14 +115,14 @@ fn generate_po_files(translations_src_dir: &Path, output_dir: &Path) -> std::io:
         .filter_map(|(value, count)| (count > 1).then_some(value))
         .collect::<BTreeSet<_>>();
 
-    if output_dir.exists() {
-        std::fs::remove_dir_all(output_dir)?;
-    }
+    std::fs::create_dir_all(output_dir)?;
+    let mut expected_locales = BTreeSet::new();
 
     for path in translation_paths(translations_src_dir)? {
         let Some(locale) = path.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
         };
+        expected_locales.insert(locale.to_owned());
         let lang_map = read_json_translation(&path)?;
         let mut po_content = format!(
             "msgid \"\"\nmsgstr \"\"\n\"Language: {}\\n\"\n\"MIME-Version: 1.0\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Content-Transfer-Encoding: 8bit\\n\"\n\n",
@@ -162,6 +162,22 @@ fn generate_po_files(translations_src_dir: &Path, output_dir: &Path) -> std::io:
             &lc_messages_dir.join("rusty-stremio.po"),
             po_content.as_bytes(),
         )?;
+    }
+
+    // Remove locale directories left behind by removed translation files
+    // without wiping unchanged files, so write_if_changed can keep their mtimes.
+    for entry in std::fs::read_dir(output_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            let is_expected = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| expected_locales.contains(name));
+            if !is_expected {
+                std::fs::remove_dir_all(&path)?;
+            }
+        }
     }
 
     Ok(())

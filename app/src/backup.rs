@@ -211,15 +211,32 @@ pub async fn preview_restore(path: &Path) -> Result<RestorePreview, BackupError>
 
 pub async fn restore(path: &Path, expected_checksum: &str) -> Result<RestorePreview, BackupError> {
     let live_path = crate::paths::get().database().to_path_buf();
+    let active_key = crate::db::active_database_encryption_key();
+    let key_hex = active_key.as_deref().map(String::as_str);
+    if key_hex.is_none()
+        && crate::db::database_file_state(&live_path) == crate::db::DatabaseFileState::Encrypted
+    {
+        return Err(BackupError::Database);
+    }
+    let encrypted = key_hex.is_some();
     let expected_checksum = expected_checksum.to_owned();
-    let prepared = prepare_restore_database(path, &expected_checksum, &live_path).await?;
+    let prepared =
+        prepare_restore_database_with_key(path, &expected_checksum, &live_path, key_hex).await?;
     let temp_path = prepared.temp_path.clone();
     let result = async {
-        copy_preserved_live_tables(&temp_path, &live_path).await?;
+        copy_preserved_live_tables_with_key(&temp_path, &live_path, key_hex).await?;
         // The live database is only quiesced after the replacement database
         // has been fully built, checksum-verified, and integrity-checked.
         crate::db::close_and_checkpoint_db().await;
-        atomic_replace_database(&temp_path, &live_path)?;
+        if let Err(error) = finalize_restore(&temp_path, &live_path, encrypted) {
+            if let Err(reopen_error) = crate::db::reopen_database_after_restore_failure().await {
+                tracing::error!(
+                    %reopen_error,
+                    "failed to reopen the local database after restore failure; restart required"
+                );
+            }
+            return Err(error);
+        }
         Ok::<(), BackupError>(())
     }
     .await;
@@ -229,6 +246,22 @@ pub async fn restore(path: &Path, expected_checksum: &str) -> Result<RestorePrev
         return Err(error);
     }
     Ok(prepared.preview)
+}
+
+fn finalize_restore(
+    temp_path: &Path,
+    live_path: &Path,
+    encrypted: bool,
+) -> Result<(), BackupError> {
+    atomic_replace_database(temp_path, live_path)?;
+    if let Err(error) = crate::db::sync_encryption_marker(live_path, encrypted) {
+        tracing::warn!(
+            %error,
+            path = %live_path.display(),
+            "could not update database encryption marker after restore; encrypted header remains authoritative"
+        );
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -275,10 +308,20 @@ fn remove_sidecar_files(path: &Path) {
     }
 }
 
+#[cfg(test)]
 async fn prepare_restore_database(
     archive_path: &Path,
     expected_checksum: &str,
     live_db_path: &Path,
+) -> Result<PreparedRestore, BackupError> {
+    prepare_restore_database_with_key(archive_path, expected_checksum, live_db_path, None).await
+}
+
+async fn prepare_restore_database_with_key(
+    archive_path: &Path,
+    expected_checksum: &str,
+    live_db_path: &Path,
+    encryption_key_hex: Option<&str>,
 ) -> Result<PreparedRestore, BackupError> {
     let parent = live_db_path.parent().ok_or(BackupError::Filesystem)?;
     fs::create_dir_all(parent).map_err(|_| BackupError::Filesystem)?;
@@ -295,7 +338,7 @@ async fn prepare_restore_database(
     drop(placeholder);
     let mut guard = TempRestoreGuard::new(temp_path.clone());
 
-    let db = turso::Builder::new_local(temp_path.to_string_lossy().as_ref())
+    let db = crate::db::database_builder(&temp_path, encryption_key_hex)
         .build()
         .await
         .map_err(|_| BackupError::Database)?;
@@ -360,19 +403,9 @@ async fn prepare_restore_database(
         .await
         .map_err(|_| BackupError::Database)?;
 
-    let mut foreign_keys = conn
-        .query("PRAGMA foreign_key_check", ())
+    crate::db::validate_foreign_keys(&conn)
         .await
-        .map_err(|_| BackupError::Database)?;
-    let fk_violation = foreign_keys
-        .next()
-        .await
-        .map_err(|_| BackupError::Database)?
-        .is_some();
-    drop(foreign_keys);
-    if fk_violation {
-        return Err(BackupError::InvalidArchive);
-    }
+        .map_err(|_| BackupError::InvalidArchive)?;
     let mut integrity = conn
         .query("PRAGMA integrity_check", ())
         .await
@@ -398,6 +431,7 @@ async fn prepare_restore_database(
     drop(conn);
     drop(db);
     remove_sidecar_files(&temp_path);
+    crate::db::restrict_database_file_permissions(&temp_path);
     guard.keep();
     Ok(PreparedRestore {
         preview: preview_from_counts(manifest, &inserted),
@@ -425,8 +459,21 @@ async fn read_preserved_key_value_table(
 /// Host-local settings (`settings`) and legacy `core_storage` are intentionally
 /// not part of the portable backup payload. Preserve them from the old database
 /// while the restored data is still isolated in the temporary database.
-async fn copy_preserved_live_tables(temp_path: &Path, live_path: &Path) -> Result<(), BackupError> {
-    let live_db = turso::Builder::new_local(live_path.to_string_lossy().as_ref())
+async fn copy_preserved_live_tables_with_key(
+    temp_path: &Path,
+    live_path: &Path,
+    encryption_key_hex: Option<&str>,
+) -> Result<(), BackupError> {
+    // The live file may still be plaintext while the restore target is being
+    // upgraded to encryption (or vice versa); open each with its own format.
+    let live_key = match crate::db::database_file_state(live_path) {
+        crate::db::DatabaseFileState::Encrypted => encryption_key_hex,
+        crate::db::DatabaseFileState::Plaintext => None,
+        crate::db::DatabaseFileState::Missing | crate::db::DatabaseFileState::Unknown => {
+            encryption_key_hex
+        }
+    };
+    let live_db = crate::db::database_builder(live_path, live_key)
         .build()
         .await
         .map_err(|_| BackupError::Database)?;
@@ -439,7 +486,7 @@ async fn copy_preserved_live_tables(temp_path: &Path, live_path: &Path) -> Resul
     drop(live_conn);
     drop(live_db);
 
-    let temp_db = turso::Builder::new_local(temp_path.to_string_lossy().as_ref())
+    let temp_db = crate::db::database_builder(temp_path, encryption_key_hex)
         .build()
         .await
         .map_err(|_| BackupError::Database)?;
@@ -520,6 +567,8 @@ pub(crate) fn atomic_replace_database(
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
+        // SAFETY: Both paths are NUL-terminated UTF-16 buffers that remain alive
+        // for this synchronous call; MoveFileExW performs no pointer retention.
         let replaced = unsafe {
             MoveFileExW(
                 from.as_ptr(),
@@ -1713,6 +1762,146 @@ mod tests {
             Err(BackupError::Filesystem)
         );
         assert_eq!(fs::read(&live_path).expect("live bytes"), b"old-db");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn encrypted_restore_keeps_target_encrypted_and_recreates_marker() {
+        let dir =
+            std::env::temp_dir().join(format!("rustystremio-restore-enc-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let archive = dir.join("backup.zip");
+        let live_path = dir.join("stremio.db");
+        let store = credential_store::MemoryCredentialStore::default();
+        let key = crate::db::load_or_create_database_key(&store)
+            .await
+            .expect("database key");
+        {
+            let (db, _) = crate::db::open_or_migrate_database(&live_path, &store)
+                .await
+                .expect("create encrypted live database");
+            let conn = db.connect().expect("connect encrypted live database");
+            conn.execute_batch(
+                "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE core_storage (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO settings(key, value) VALUES ('theme', 'preserved-secret-canary');
+                 INSERT INTO core_storage(key, value) VALUES ('legacy', 'preserved-core');",
+            )
+            .await
+            .expect("seed preserved live tables");
+            let mut rows = conn
+                .query("PRAGMA wal_checkpoint(TRUNCATE);", ())
+                .await
+                .expect("checkpoint live");
+            while rows.next().await.expect("checkpoint row").is_some() {}
+            drop(rows);
+            drop(conn);
+            drop(db);
+        }
+        let payload = r#"{"tables":{"local_profiles":[["p1","Restored-Viewer-Canary",null,"owner",null,100,100]],"app_state":[["active_profile_id","p1"]]}}"#;
+        let checksum = write_test_archive(
+            &archive,
+            payload,
+            None,
+            BTreeMap::from([
+                ("local_profiles".to_owned(), 1),
+                ("app_state".to_owned(), 1),
+            ]),
+        );
+        let prepared =
+            prepare_restore_database_with_key(&archive, &checksum, &live_path, Some(key.as_str()))
+                .await
+                .expect("prepare encrypted restore");
+        assert_eq!(
+            crate::db::database_file_state(&prepared.temp_path),
+            crate::db::DatabaseFileState::Encrypted
+        );
+        copy_preserved_live_tables_with_key(&prepared.temp_path, &live_path, Some(key.as_str()))
+            .await
+            .expect("copy preserved live tables");
+        let marker = crate::db::database_encryption_marker_path(&live_path);
+        fs::remove_file(&marker).expect("remove marker before swap");
+        finalize_restore(&prepared.temp_path, &live_path, true)
+            .expect("finalize encrypted restore");
+        assert!(!prepared.temp_path.exists());
+        assert_eq!(
+            crate::db::database_file_state(&live_path),
+            crate::db::DatabaseFileState::Encrypted
+        );
+        assert!(
+            marker.is_file(),
+            "restore must recreate the encryption marker"
+        );
+
+        let bytes = fs::read(&live_path).expect("read restored database bytes");
+        for canary in [
+            b"Restored-Viewer-Canary".as_slice(),
+            b"preserved-secret-canary".as_slice(),
+        ] {
+            assert!(
+                !bytes.windows(canary.len()).any(|window| window == canary),
+                "plaintext canary leaked into restored encrypted database"
+            );
+        }
+
+        let db = crate::db::database_builder(&live_path, Some(key.as_str()))
+            .build()
+            .await
+            .expect("reopen restored encrypted database");
+        let conn = db.connect().expect("connect restored encrypted database");
+        let mut rows = conn
+            .query("SELECT name FROM local_profiles WHERE id = 'p1'", ())
+            .await
+            .expect("query restored profile");
+        let row = rows.next().await.unwrap().expect("restored profile row");
+        assert_eq!(
+            row.get::<String>(0).expect("restored profile name"),
+            "Restored-Viewer-Canary"
+        );
+        drop(rows);
+        let mut rows = conn
+            .query("SELECT value FROM settings WHERE key = 'theme'", ())
+            .await
+            .expect("query preserved settings");
+        let row = rows.next().await.unwrap().expect("preserved settings row");
+        assert_eq!(
+            row.get::<String>(0).expect("preserved setting value"),
+            "preserved-secret-canary"
+        );
+        drop(rows);
+        let mut rows = conn
+            .query("SELECT value FROM core_storage WHERE key = 'legacy'", ())
+            .await
+            .expect("query preserved core storage");
+        let row = rows.next().await.unwrap().expect("preserved core row");
+        assert_eq!(
+            row.get::<String>(0).expect("preserved core value"),
+            "preserved-core"
+        );
+        drop(rows);
+        let mut integrity = conn
+            .query("PRAGMA integrity_check", ())
+            .await
+            .expect("integrity check restored database");
+        let status = integrity
+            .next()
+            .await
+            .unwrap()
+            .expect("integrity status row")
+            .get::<String>(0)
+            .expect("integrity status");
+        assert!(status.eq_ignore_ascii_case("ok"));
+        drop(integrity);
+        drop(conn);
+        drop(db);
+
+        assert!(
+            turso::Builder::new_local(live_path.to_string_lossy().as_ref())
+                .build()
+                .await
+                .is_err(),
+            "restored encrypted database must not open as plaintext"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

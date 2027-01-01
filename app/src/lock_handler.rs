@@ -138,8 +138,13 @@ fn find_database_lock_owners(database_path: &Path) -> Vec<LockingProcess> {
         return Vec::new();
     }
 
+    const MAX_RESTART_MANAGER_ENTRIES: u32 = 16_384;
     let mut process_info = Vec::new();
+    let mut complete = false;
     for _ in 0..3 {
+        if needed == 0 || needed > MAX_RESTART_MANAGER_ENTRIES {
+            return Vec::new();
+        }
         process_info.resize(needed as usize, RM_PROCESS_INFO::default());
         count = needed;
         // SAFETY: `process_info` has capacity for `count` entries and all
@@ -154,12 +159,18 @@ fn find_database_lock_owners(database_path: &Path) -> Vec<LockingProcess> {
             )
         };
         if status == ERROR_SUCCESS {
-            process_info.truncate(count as usize);
+            process_info.truncate((count as usize).min(process_info.len()));
+            complete = true;
             break;
         }
         if status != ERROR_MORE_DATA {
             return Vec::new();
         }
+    }
+    if !complete {
+        // The restart manager kept growing the list; do not parse partially
+        // initialized entries from a failed final attempt.
+        return Vec::new();
     }
 
     let current_pid = std::process::id();

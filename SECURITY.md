@@ -26,6 +26,25 @@ private library data.
   the `secrets.enc` block is encrypted with XChaCha20-Poly1305 using a key derived
   with Argon2id from a passphrase of at least 12 characters. PIN hashes and any
   legacy plaintext Stremio auth keys are redacted from `database.json`.
+  User-requested backup ZIPs live under `backups/` and remain controlled by backup
+  settings; automatic cleanup of internal plaintext database snapshots never
+  removes them.
+  If a restore fails before the atomic swap (for example because the replacement
+  file cannot be moved over the live database), the app reopens the unchanged live
+  database and reactivates core storage so the session remains usable without a
+  restart; a failed reopen is logged and requires a restart.
+- **Local database encryption:** The local Turso database is encrypted at rest by
+  default with Turso page-level encryption (AEGIS-256) using a random 256-bit key
+  stored in the OS credential store (`database/encryption-key`). Existing
+  plaintext databases are migrated once through a validated encrypted rebuild.
+  Temporary migration safety copies and legacy internal plaintext snapshots under
+  `database-backups/` are removed after successful encryption.
+- **Encryption fallback and key loss:** If the OS vault is unavailable or the
+  plaintext migration fails, the app logs a warning and falls back to the working
+  plaintext database instead of blocking startup (a later startup retries
+  encryption once the vault works). Once the database is encrypted, a missing or
+  unavailable vault key is fatal: the app refuses to open the encrypted database
+  rather than generating a replacement key or discarding data.
 - **Diagnostics** redact credential-bearing headers, query parameters, and
   key/value tokens (including `authorization`, `x-stremio-token`, cookies,
   sessions, passwords, and API keys) before archiving local logs.
@@ -56,8 +75,9 @@ private library data.
   builds refuse auto-updates when no public key was compiled in or signature
   verification fails.
 
-The local SQLite database itself is not application-encrypted; it relies on the
-operating system user account boundary, protected file permissions, and
-`PRAGMA secure_delete = ON` to overwrite deleted rows. Secrets are kept in the OS
-credential vault rather than the database. Use full-disk encryption if local
-physical access is part of your threat model.
+The database encryption key is protected by the operating system credential
+vault and the database files remain additionally protected by owner-only
+permissions. The OS credential vault must be available for startup once the
+database has been encrypted. Use full-disk encryption if local physical access,
+swap files, or OS-level copies are part of your threat model, and remember that
+the vault key itself is only as protected as the logged-in OS account.

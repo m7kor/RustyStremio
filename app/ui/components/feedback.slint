@@ -1,4 +1,5 @@
 import { Theme } from "../theme.slint";
+import { ButtonSurface } from "button.slint";
 
 export component SkeletonBlock inherits Rectangle {
     in property <length> radius: Theme.border-radius;
@@ -79,6 +80,9 @@ export component EmptyState inherits Rectangle {
     in property <image> icon-source;
     in property <string> title;
     in property <string> message: "";
+    in property <string> action-label: "";
+
+    callback action();
 
     horizontal-stretch: 1;
     height: 24 * root.unit;
@@ -127,6 +131,25 @@ export component EmptyState inherits Rectangle {
             font-size: 0.95 * root.unit;
             horizontal-alignment: center;
             wrap: word-wrap;
+        }
+        if (root.action-label != "") : ButtonSurface {
+            width: action-label-text.preferred-width + 2 * root.unit;
+            height: 2.6 * root.unit;
+            border-radius: root.height / 2;
+            background: Theme.primary-accent;
+            accessible-name: root.action-label;
+            clicked => { root.action(); }
+
+            action-label-text := Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.action-label;
+                color: Theme.primary-foreground;
+                font-size: 0.95 * root.unit;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
         }
     }
 }

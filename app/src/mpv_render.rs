@@ -283,6 +283,10 @@ pub(super) fn install_renderer(
                                 texture,
                                 frame_ready,
                             }) => {
+                                // SAFETY: `texture` was rendered into the live
+                                // OpenGL texture owned by the GUI-thread render
+                                // context when the Slint renderer's GL context is
+                                // current; Slint borrows it only for this frame.
                                 let image = unsafe {
                                     BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(
                                         texture.texture_id(),

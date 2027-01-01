@@ -407,6 +407,10 @@ fn windows_current_user_sid() -> Option<String> {
     use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+    // SAFETY: Win32 security calls use valid local out-parameters, the token
+    // handle is closed on every path, the token buffer is sized from the
+    // documented two-call pattern, TOKEN_USER is read with read_unaligned, and
+    // ConvertSidToStringSidW's allocation is freed with LocalFree once.
     unsafe {
         let mut token = std::ptr::null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
@@ -467,6 +471,11 @@ fn windows_apply_owner_only_dacl(path: &Path, user_sid: &str) -> bool {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
+    // SAFETY: Both wide strings are NUL-terminated and live across the calls.
+    // The security descriptor returned by
+    // ConvertStringSecurityDescriptorToSecurityDescriptorW is live until
+    // LocalFree, its DACL pointer is borrowed for SetNamedSecurityInfoW, and
+    // LocalFree releases it exactly once.
     unsafe {
         let mut descriptor = std::ptr::null_mut();
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(

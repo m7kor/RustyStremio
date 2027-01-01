@@ -328,15 +328,15 @@ fn migrate_legacy_fullscreen_chord(config: &mut HotkeyConfig) -> bool {
         return false;
     };
     let mut candidate = config.clone();
-    let context = candidate.bindings[index].context;
     let migrated = KeyChord::new("f11");
+    // Global fullscreen wins over gameplay-context bindings at dispatch time,
+    // so skip the migration when F11 is already assigned to any other action
+    // in any context rather than silently shadowing a custom binding.
     let conflict = candidate
         .bindings
         .iter()
         .enumerate()
-        .any(|(other_index, other)| {
-            other_index != index && other.context == context && other.chord == migrated
-        });
+        .any(|(other_index, other)| other_index != index && other.chord == migrated);
     if conflict {
         return false;
     }

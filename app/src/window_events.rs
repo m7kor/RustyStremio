@@ -237,7 +237,7 @@ mod windows_drop {
         Win32::{
             Foundation::{HGLOBAL, HWND, POINTL},
             System::{
-                Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL},
+                Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL},
                 DataExchange::RegisterClipboardFormatW,
                 Memory::{GlobalLock, GlobalUnlock},
                 Ole::{
@@ -273,17 +273,33 @@ mod windows_drop {
         }
     }
 
+    /// Owns a COM `STGMEDIUM` and always releases it through `ReleaseStgMedium`.
+    struct OwnedStgMedium(STGMEDIUM);
+
+    impl Drop for OwnedStgMedium {
+        fn drop(&mut self) {
+            // SAFETY: The medium was returned by `IDataObject::GetData` and has
+            // not been released by any other owner; release it exactly once.
+            unsafe { ReleaseStgMedium(&mut self.0) };
+        }
+    }
+
     fn read_wide_from_hglobal(hglobal: HGLOBAL) -> Option<String> {
-        // SAFETY: `hglobal` comes from a valid TYMED_HGLOBAL STGMEDIUM.
+        // SAFETY: `hglobal` comes from a valid TYMED_HGLOBAL STGMEDIUM and is
+        // alive for the duration of this call.
         let byte_len = unsafe { windows::Win32::System::Memory::GlobalSize(hglobal) };
         let max_units = byte_len / std::mem::size_of::<u16>();
         if max_units == 0 {
             return None;
         }
+        // SAFETY: `hglobal` is a live global memory handle returned by COM.
         let ptr = unsafe { GlobalLock(hglobal) } as *const u16;
         if ptr.is_null() {
             return None;
         }
+        // SAFETY: The lock succeeded and `GlobalSize` bounds the readable
+        // `max_units` UTF-16 units; the scan stops at the first NUL or the end
+        // of that bounded region, so the slice never exceeds the allocation.
         let result = unsafe {
             let mut len = 0usize;
             while len < max_units && *ptr.add(len) != 0 {
@@ -291,43 +307,61 @@ mod windows_drop {
             }
             String::from_utf16(std::slice::from_raw_parts(ptr, len)).ok()
         };
+        // SAFETY: Balances the successful `GlobalLock` call above exactly once.
         let _ = unsafe { GlobalUnlock(hglobal) };
         result
     }
 
     fn read_text(data_obj: &IDataObject, cf_format: u16) -> Option<String> {
         let fmt = make_formatetc(cf_format);
-        // SAFETY: COM call on valid IDataObject reference.
-        let mut medium = unsafe { data_obj.GetData(&fmt).ok()? };
-        let text = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
-            read_wide_from_hglobal(unsafe { medium.u.hGlobal })
+        // SAFETY: COM call on a valid IDataObject reference; ownership of the
+        // returned STGMEDIUM transfers to the RAII guard on success.
+        let medium = OwnedStgMedium(unsafe { data_obj.GetData(&fmt).ok()? });
+        if medium.0.tymed == TYMED_HGLOBAL.0 as u32 {
+            // SAFETY: The active union member is `hGlobal` because tymed is
+            // TYMED_HGLOBAL, and the guard keeps the medium alive here.
+            read_wide_from_hglobal(unsafe { medium.0.u.hGlobal })
         } else {
             None
-        };
-        unsafe { ReleaseStgMedium(&mut medium) };
-        text
+        }
     }
 
     fn read_hdrop_files(data_obj: &IDataObject) -> Option<Vec<PathBuf>> {
+        // Deep paths can approach the extended-length limit; reject absurd
+        // lengths from malformed shell data before allocating.
+        const MAX_DROP_PATH_UNITS: u32 = 32_768;
         let fmt = make_formatetc(CF_HDROP.0);
-        // SAFETY: COM call on valid IDataObject reference.
-        let mut medium = unsafe { data_obj.GetData(&fmt).ok()? };
+        // SAFETY: COM call on a valid IDataObject reference; ownership of the
+        // returned STGMEDIUM transfers to the RAII guard on success.
+        let medium = OwnedStgMedium(unsafe { data_obj.GetData(&fmt).ok()? });
         let mut paths = Vec::new();
-        if medium.tymed == TYMED_HGLOBAL.0 as u32 {
-            let hdrop = HDROP(unsafe { medium.u.hGlobal.0 });
+        if medium.0.tymed == TYMED_HGLOBAL.0 as u32 {
+            // SAFETY: The active union member is `hGlobal` because tymed is
+            // TYMED_HGLOBAL, and the guard keeps the medium alive here.
+            let hdrop = HDROP(unsafe { medium.0.u.hGlobal.0 });
+            // SAFETY: `hdrop` is a live CF_HDROP inside the owned STGMEDIUM;
+            // the sentinel index returns the file count.
             let count = unsafe { DragQueryFileW(hdrop, 0xFFFF_FFFF, None) };
             for index in 0..count {
+                // SAFETY: `index < count` and `hdrop` is live; a null buffer
+                // queries the required UTF-16 length without writing.
                 let len = unsafe { DragQueryFileW(hdrop, index, None) };
-                let mut buf = vec![0u16; len as usize + 1];
+                if len == 0 || len > MAX_DROP_PATH_UNITS {
+                    continue;
+                }
+                let Some(capacity) = (len as usize).checked_add(1) else {
+                    continue;
+                };
+                let mut buf = vec![0u16; capacity];
+                // SAFETY: `buf` is writable for its full length and `index` is
+                // valid; Windows writes at most `buf.len()` UTF-16 units.
                 let written = unsafe { DragQueryFileW(hdrop, index, Some(&mut buf)) };
-                if written > 0 {
-                    paths.push(PathBuf::from(String::from_utf16_lossy(
-                        &buf[..written as usize],
-                    )));
+                let written = written as usize;
+                if written > 0 && written <= buf.len() {
+                    paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..written])));
                 }
             }
         }
-        unsafe { ReleaseStgMedium(&mut medium) };
         (!paths.is_empty()).then_some(paths)
     }
 
@@ -379,6 +413,8 @@ mod windows_drop {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = effect;
             if !pdweffect.is_null() {
+                // SAFETY: COM provides a valid writable DROPEFFECT pointer for
+                // the duration of this callback when it is non-null.
                 unsafe { *pdweffect = effect };
             }
             Ok(())
@@ -395,6 +431,8 @@ mod windows_drop {
                     .cached_effect
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
+                // SAFETY: COM provides a valid writable DROPEFFECT pointer for
+                // the duration of this callback when it is non-null.
                 unsafe { *pdweffect = effect };
             }
             Ok(())
@@ -438,6 +476,8 @@ mod windows_drop {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = DROPEFFECT_NONE;
             if !pdweffect.is_null() {
+                // SAFETY: COM provides a valid writable DROPEFFECT pointer for
+                // the duration of this callback when it is non-null.
                 unsafe { *pdweffect = applied };
             }
             Ok(())
