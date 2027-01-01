@@ -812,6 +812,45 @@ pub async fn maintain_http_cache() -> Result<(), EnvError> {
     http_cache::maintain().await.map_err(EnvError::Other)
 }
 
+/// Fetches JSON directly from an add-on URL while bypassing the persistent
+/// HTTP cache. Used by the add-on update checker so a recently cached manifest
+/// cannot hide a newer published version.
+pub async fn fetch_json_uncached<OUT>(url_str: &str) -> Result<OUT, EnvError>
+where
+    for<'de> OUT: Deserialize<'de>,
+{
+    let client = if is_loopback_url(url_str) {
+        get_loopback_http_client()
+    } else {
+        get_http_client()
+    };
+    let log_url = sanitized_url_for_log(url_str);
+    let started = std::time::Instant::now();
+    let response = client
+        .get(url_str)
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
+        .header(reqwest::header::PRAGMA, "no-cache")
+        .send()
+        .await
+        .map_err(|error| {
+            let error = error.without_url();
+            addon_health::record_addon_outcome(url_str, None, started.elapsed().as_millis() as u64);
+            tracing::debug!(url = %log_url, error = %error, "uncached fetch failed");
+            EnvError::Fetch(error.to_string())
+        })?;
+    let elapsed = started.elapsed().as_millis();
+    let status = response.status();
+    addon_health::record_addon_outcome(url_str, Some(status.as_u16()), elapsed as u64);
+    if !status.is_success() {
+        return Err(EnvError::Fetch(format!("HTTP {status}")));
+    }
+    response.json::<OUT>().await.map_err(|error| {
+        let error = error.without_url();
+        tracing::debug!(url = %log_url, error = %error, "uncached JSON decode failed");
+        EnvError::Serde(error.to_string())
+    })
+}
+
 impl Env for DesktopEnv {
     fn fetch<IN, OUT>(request: Request<IN>) -> TryEnvFuture<OUT>
     where

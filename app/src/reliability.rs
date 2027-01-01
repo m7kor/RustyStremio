@@ -369,6 +369,9 @@ fn record_sample() {
         if !inner.warnings.contains(&warning) {
             inner.warnings.push(warning.clone());
         }
+        // Relieve decoded poster pressure automatically before logging the
+        // growth warning; the cache restores visible cards on demand.
+        crate::image_cache::trim_memory_cache();
         tracing::warn!(
             working_set_bytes = sample.working_set_bytes,
             baseline_bytes = inner.baseline_working_set,

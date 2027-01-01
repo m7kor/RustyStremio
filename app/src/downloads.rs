@@ -422,7 +422,13 @@ async fn transfer_response_to_part<C: TransferControl>(
     let mut last_persisted_at = std::time::Instant::now();
     let mut stream = response.bytes_stream();
     loop {
+        if cancellation.is_cancelled() {
+            file.flush().await.map_err(|_| DownloadError::Filesystem)?;
+            control.progress(downloaded, bytes_total, true).await?;
+            return Ok(TransferOutcome::Paused { downloaded });
+        }
         let chunk = tokio::select! {
+            biased;
             _ = cancellation.cancelled() => {
                 file.flush().await.map_err(|_| DownloadError::Filesystem)?;
                 control.progress(downloaded, bytes_total, true).await?;

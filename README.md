@@ -100,6 +100,7 @@ The project is designed around four principles:
 
 - **Stremio Core** integration for catalogs, search, library, add-ons, calendar, and stream resolution.
 - **Resilient add-ons and metadata** — transient add-on request retries, stale-if-error HTTP cache fallback when a provider is temporarily unreachable, detailed failing-add-on errors, and external subtitle bursts capped at 16 prioritized tracks to avoid rate limits.
+- **Add-on update center** — background update detection against each installed manifest URL, per-card update badges and one-click **Update** buttons, **Check updates**, **Update all (N)** and a persistent **Auto-update** toggle that upgrades add-ons in place through Stremio Core and syncs them to the signed-in account.
 - **Discover, Movies, Shows, Anime and Kids** tabs with catalog filters and paging.
 - **Details pages** with poster/backdrop artwork, metadata, ratings, cast, episodes, stream filters, debrid availability and quick quality filters.
 - **Native Download Manager** — profile-scoped HTTP downloads with strict `Content-Range` validation, safe Range resume and automatic full-restart fallback when a server ignores Range, `.part` recovery with fsync + atomic completion, pause/cancel, and bandwidth limits.
@@ -110,11 +111,12 @@ The project is designed around four principles:
 
 - **Themes and Theme Studio** — 37 built-in/Selene color presets, wallpapers, semantic token editing, gradients, UI scale, border radius and glow controls.
 - **Profiles** — local profiles, avatars, full-bleed “Who’s Watching” chooser, and live profile switching.
+- **Direct-to-Home launch** — no startup splash or launcher chooser: the active profile resumes directly onto the Home board; the chooser stays available from the profile menu and as a fallback for damaged profiles.
 - **Localization** — English, Arabic (full RTL) and Portuguese.
 - **Command palette** — `Ctrl + K` fuzzy launcher for pages, library items, profile switching, actions, themes and search.
 - **Keyboard and gamepad** — remappable hotkeys with conflict detection, XInput/Windows.Gaming.Input controller support, and fullscreen handling across window/state changes.
 - **System integration** — Windows taskbar media controls, SMTC/MPRIS media session, themed system tray, Discord Rich Presence (optional), keep-awake during playback, `stremio://` and `magnet:` handling.
-- **Reliability & diagnostics** — **Reliability Monitor** (bounded 30-second process telemetry with memory-growth and unclean-shutdown detection), **Stream Doctor** (streaming server, cache, disk, add-ons, downloads and stability checks) and **Performance Lab** (per-version startup/session baselines, deterministic benchmarks and regression alerts), all under **Backup & Diagnostics** and included in redacted diagnostic archives.
+- **Reliability & diagnostics** — **Reliability Monitor** (bounded 30-second process telemetry with memory-growth and unclean-shutdown detection), **Stream Doctor** (streaming server, cache, disk, add-ons, downloads and stability checks), **Performance Lab** (per-version startup/session/benchmark/speed-test baselines), and a **Network Speed Test** that measures latency and throughput and can automatically apply an 80% download cap, all under **Backup & Diagnostics** and included in redacted diagnostic archives.
 - **Safe backups and updates** — streaming backup creation/restore through a temporary validated database with atomic swap and live-settings preservation; Ed25519-signed installer verification with end-to-end tamper/key tests; `scripts/soak-test.ps1` for process-tree memory/CPU/handle soak measurements.
 
 ---
@@ -256,7 +258,7 @@ cargo test --offline -p playback-mpv --lib
 cargo clippy --offline -p rusty-stremio --all-targets -- -D warnings
 ```
 
-The Rust workspace also includes tests for `core-env`, `credential-store`, `debrid`, `media-integrations`, `server-connector`, `stream-ranking`, and the embedded `vendor/stream-server`.
+The Rust workspace also includes tests for `core-env`, `credential-store`, `debrid`, `media-integrations`, `server-connector`, `stream-ranking`, and the pinned upstream `m7kor/stream-server` crate (no local vendor copy).
 
 ### Soak and performance measurements
 
@@ -293,7 +295,7 @@ credential-store/       OS credential vault abstraction
 debrid/                 Debrid provider clients
 stream-ranking/         Deterministic offline stream ranking
 server-connector/       Client for the embedded/standalone streaming server
-vendor/stream-server/   Hardened in-process streaming server (Axum + libtorrent)
+stream-server crate   Pinned Git dependency to m7kor/stream-server (Axum + libtorrent, embedded; no vendor copy)
 installer/              Native Rust + Slint Windows installer
 flatpak/                Flatpak packaging metadata
 scripts/                Release, SBOM, notes and packaging helpers
@@ -333,7 +335,7 @@ RustyStremio is built from scratch in Rust and Slint, but its architecture and f
 | [Stremio Core](https://github.com/Stremio/stremio-core) and the pinned [perpetus fork](https://github.com/perpetus/stremio-core) | Core models, runtime, Addon/Stream/Library state, deep links and playback state machine; pinned at revision `4562b37` |
 | [Stremio Web](https://github.com/Stremio/stremio-web) | Interaction model, UI structure, subtitle/player behavior and protocol compatibility reference |
 | [Stremio Native](https://github.com/perpetus/stremio-native) (`stremio-native/stremio-native`) | Original native client foundation and lineage before the RustyStremio rebirth; legacy data and credential compatibility are preserved |
-| [stream-server](https://github.com/perpetus/stream-server) / [m7kor stream-server fork](https://github.com/m7kor/stream-server) | Open-source replacement for Stremio’s `server.js`; embedded and hardened locally under `vendor/stream-server/` |
+| [stream-server](https://github.com/perpetus/stream-server) / [m7kor stream-server fork](https://github.com/m7kor/stream-server) | Open-source replacement for Stremio’s `server.js`; embedded from the pinned `m7kor/stream-server` Git dependency |
 | [MySubs Desktop](https://github.com/M7mdasi/MySubs-Releases) | Workflow inspiration for RustySubs: Arabic SubDL search, local library ranking, subtitle quality assessment, ZIP handling and organized saving — reimplemented natively in Rust |
 | Hydra launcher-style installer | Visual and UX inspiration for the native Rust + Slint Windows installer (`installer/`) |
 

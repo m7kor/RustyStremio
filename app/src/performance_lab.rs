@@ -31,6 +31,16 @@ const MEMORY_REGRESSION_MIN_BYTES: u64 = 64 * 1024 * 1024;
 const BENCHMARK_REGRESSION_RATIO: f64 = 0.15;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct NetworkMetrics {
+    pub download_mbps: f64,
+    pub latency_ms: u64,
+    pub bytes_received: u64,
+    pub endpoint_host: String,
+    pub recommended_limit_mbps: f64,
+    pub applied_limit_mbps: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct BenchmarkMetrics {
     pub score: f64,
     pub hash_bytes_per_sec: f64,
@@ -57,6 +67,8 @@ pub struct PerformanceRecord {
     pub sample_count: Option<usize>,
     pub warnings: Vec<String>,
     pub benchmark: Option<BenchmarkMetrics>,
+    #[serde(default)]
+    pub network: Option<NetworkMetrics>,
     pub regressions: Vec<RegressionAlert>,
 }
 
@@ -120,6 +132,7 @@ fn base_record(kind: &str) -> PerformanceRecord {
         sample_count: None,
         warnings: Vec::new(),
         benchmark: None,
+        network: None,
         regressions: Vec::new(),
     }
 }
@@ -422,6 +435,38 @@ pub fn record_session(snapshot: &ReliabilitySnapshot) {
     let _ = record_with_regression(record);
 }
 
+/// Stores a network speed-test result in the same bounded per-version history
+/// used by startup/session baselines, making connectivity regressions visible
+/// in diagnostics alongside memory/CPU data.
+pub fn record_speed_test(
+    result: &crate::network_tools::SpeedTestResult,
+    applied_limit_bps: Option<u64>,
+) -> String {
+    let download_mbps = result.download_mbps();
+    let recommended_bps = result.recommended_download_limit_bps();
+    let network = NetworkMetrics {
+        download_mbps,
+        latency_ms: result.latency_ms,
+        bytes_received: result.bytes_received,
+        endpoint_host: result.endpoint_host.clone(),
+        recommended_limit_mbps: recommended_bps as f64 * 8.0 / 1_000_000.0,
+        applied_limit_mbps: applied_limit_bps.map(|bps| bps as f64 * 8.0 / 1_000_000.0),
+    };
+    let mut record = base_record("speed_test");
+    record.network = Some(network.clone());
+    let _ = record_with_regression(record);
+    format!(
+        "Speed test: {:.1} Mbps, {} ms latency - recommended download cap {:.1} Mbps{}",
+        network.download_mbps,
+        network.latency_ms,
+        network.recommended_limit_mbps,
+        network
+            .applied_limit_mbps
+            .map(|mbps| format!(" (applied {mbps:.1} Mbps)"))
+            .unwrap_or_default()
+    )
+}
+
 #[derive(Serialize)]
 struct BenchmarkItem {
     id: u64,
@@ -556,6 +601,7 @@ pub fn summary_json() -> serde_json::Value {
         "latest_startup": latest("startup"),
         "latest_session": latest("session"),
         "latest_benchmark": latest("benchmark"),
+        "latest_speed_test": latest("speed_test"),
         "last_benchmark_message": state.last_benchmark_message,
         "last_regressions": state.regressions,
     })
@@ -628,6 +674,16 @@ mod tests {
                 .iter()
                 .any(|alert| alert.metric == "hash_bytes_per_sec")
         );
+    }
+
+    #[test]
+    fn legacy_performance_records_without_network_field_remain_readable() {
+        let mut value = serde_json::to_value(base_record("startup")).expect("serialize");
+        value.as_object_mut().expect("object").remove("network");
+        let parsed: PerformanceRecord =
+            serde_json::from_value(value).expect("legacy record should parse");
+        assert!(parsed.network.is_none());
+        assert_eq!(parsed.kind, "startup");
     }
 
     #[test]

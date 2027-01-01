@@ -4,6 +4,7 @@ import { ButtonSurface, IconAction, PillButton } from "../components/button.slin
 import { EmptyState, SkeletonBlock } from "../components/feedback.slint";
 import { AddonCardPlaceholder } from "../components/loading_placeholders.slint";
 import { SelectField } from "../components/select.slint";
+import { ToggleSwitch } from "../components/toggle.slint";
 import { NativeTextField, SearchBar } from "../components/text_input.slint";
 import { ModalDialog } from "../components/overlays.slint";
 import { SharePrompt } from "../components/share_prompt.slint";
@@ -29,6 +30,9 @@ export struct AddonItem {
     background-image: image,
     adult: bool,
     p2p: bool,
+    update-available: bool,
+    latest-version: string,
+    update-checking: bool,
 }
 
 component AddonCard inherits Rectangle {
@@ -41,6 +45,7 @@ component AddonCard inherits Rectangle {
     callback details;
     callback configure;
     callback share;
+    callback update;
     callback drag-started(length);
     callback drag-moved(length);
     callback drag-finished;
@@ -120,6 +125,25 @@ component AddonCard inherits Rectangle {
                 opacity: 0.6;
                 font-size: root.unit;
                 vertical-alignment: center;
+            }
+            if (root.addon.update-checking) : Text {
+                text: @tr("Checking...");
+                color: Theme.text-muted;
+                font-size: 0.85 * root.unit;
+                vertical-alignment: center;
+            }
+            if (root.addon.update-available && root.addon.is-installed) : PillButton {
+                height: 2.1 * root.unit;
+                width: 7.2 * root.unit;
+                unit: root.unit;
+                label: root.addon.latest-version != ""
+                    ? @tr("Update") + " v" + root.addon.latest-version
+                    : @tr("Update");
+                label-font-size: 0.8 * root.unit;
+                primary: true;
+                accent-color: Theme.primary-accent;
+                idle-opacity: 1;
+                clicked => { root.update(); }
             }
         }
 
@@ -385,6 +409,14 @@ export component AddonsPage inherits Rectangle {
     in-out property <int> community-page: 1;
     in property <bool> loading: false;
     in property <bool> has-next-page: false;
+    in-out property <bool> update-checking: false;
+    in property <int> updates-available: 0;
+    in-out property <bool> auto-update: false;
+    in property <string> update-status: "";
+    callback check-updates();
+    callback update-all();
+    callback toggle-auto-update(bool);
+    callback update-addon(string);
     callback install-addon(string);
     callback uninstall-addon(string);
     callback reorder-addon(int, int);
@@ -610,6 +642,66 @@ export component AddonsPage inherits Rectangle {
 
 
 
+        if (root.active-filter == "Installed") : Rectangle {
+            height: 3.8 * root.unit;
+            background: transparent;
+
+            HorizontalLayout {
+                padding-left: 1.5 * root.unit;
+                padding-right: 1.5 * root.unit;
+                spacing: 0.75 * root.unit;
+                alignment: start;
+
+                PillButton {
+                    width: 11 * root.unit;
+                    height: 2.7 * root.unit;
+                    unit: root.unit;
+                    label: root.update-checking ? @tr("Checking...") : @tr("Check updates");
+                    label-font-size: 0.85 * root.unit;
+                    outlined: true;
+                    enabled: !root.update-checking;
+                    clicked => { root.check-updates(); }
+                }
+
+                if (root.updates-available > 0) : PillButton {
+                    width: 11 * root.unit;
+                    height: 2.7 * root.unit;
+                    unit: root.unit;
+                    label: @tr("Update all");
+                    label-font-size: 0.85 * root.unit;
+                    primary: true;
+                    accent-color: Theme.primary-accent;
+                    clicked => { root.update-all(); }
+                }
+
+                HorizontalLayout {
+                    spacing: 0.4 * root.unit;
+                    alignment: center;
+                    Text {
+                        text: @tr("Auto-update");
+                        color: Theme.text-secondary;
+                        font-size: 0.82 * root.unit;
+                        vertical-alignment: center;
+                    }
+                    ToggleSwitch {
+                        unit: root.unit;
+                        checked: root.auto-update;
+                        toggled => { root.toggle-auto-update(self.checked); }
+                    }
+                }
+
+                if (root.update-status != "") : Text {
+                    horizontal-stretch: 1;
+                    height: parent.height;
+                    text: root.update-status;
+                    color: Theme.text-secondary;
+                    font-size: 0.82 * root.unit;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
         AddonsDirectoryBanner {
             width: parent.width;
             unit: root.unit;
@@ -690,6 +782,7 @@ export component AddonsPage inherits Rectangle {
                     uninstall => { root.uninstall-addon(item.transport-url); }
                     details => { root.open-addon-details(item.transport-url); }
                     configure => { root.configure-addon(item.configuration-url); }
+                    update => { root.update-addon(item.transport-url); }
                     drag-started(pointer-y) => {
                         root.drag-source-index = item-index;
                         root.drag-target-index = item-index;

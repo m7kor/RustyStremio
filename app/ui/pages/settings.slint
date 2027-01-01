@@ -451,6 +451,7 @@ export component SettingsPage inherits Rectangle {
     in-out property <bool> operations-include-secrets: false;
     in-out property <string> operations-diagnostic-path: "";
     in-out property <string> operations-speed-endpoint: "https://speed.cloudflare.com/__down?bytes=10000000";
+    in-out property <bool> operations-speed-auto-apply: true;
     in-out property <string> operations-region: "US";
     in-out property <string> operations-bandwidth-mbps: "0";
     in-out property <string> operations-layout-preset: "Side Rail";
@@ -480,6 +481,7 @@ export component SettingsPage inherits Rectangle {
     callback operations-run-stream-doctor();
     callback operations-run-performance-benchmark();
     callback operations-run-speed-test(string);
+    callback operations-toggle-speed-auto-apply(bool);
     callback operations-save-network(string, string);
     callback operations-apply-layout(string);
     callback operations-import-theme(string);
@@ -2217,9 +2219,11 @@ export component SettingsPage inherits Rectangle {
                     title: @tr("OPERATIONS_TITLE" => "Backup & Diagnostics");
                     OperationsManager {
                         width: 100%;
-                        height: 640px;
+                        height: 840px;
                         backup-path <=> root.operations-backup-path;
                         diagnostic-path <=> root.operations-diagnostic-path;
+                        speed-endpoint <=> root.operations-speed-endpoint;
+                        speed-auto-apply <=> root.operations-speed-auto-apply;
                         region <=> root.operations-region;
                         bandwidth-mbps <=> root.operations-bandwidth-mbps;
                         layout-preset <=> root.operations-layout-preset;
@@ -2232,6 +2236,10 @@ export component SettingsPage inherits Rectangle {
                         run-stream-doctor => { root.operations-run-stream-doctor(); }
                         run-performance-benchmark => { root.operations-run-performance-benchmark(); }
                         run-speed-test(endpoint) => { root.operations-run-speed-test(endpoint); }
+                        toggle-speed-auto-apply(enabled) => {
+                            root.operations-speed-auto-apply = enabled;
+                            root.operations-toggle-speed-auto-apply(enabled);
+                        }
                         save-network(region, bandwidth) => { root.operations-save-network(region, bandwidth); }
                         apply-layout(preset) => { root.operations-apply-layout(preset); }
                         import-theme(path) => { root.operations-import-theme(path); }

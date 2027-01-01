@@ -80,8 +80,11 @@ pub fn setup(ui: &MainWindow, config: &AppConfig) {
         arg == "--force-onboarding" || arg == "--onboarding" || arg == "--test-onboarding"
     });
 
-    // Show onboarding modal on first launch or when forced via CLI argument
-    if force_onboarding || !config.onboarding_completed {
+    // The onboarding wizard is no longer an automatic launch intro. Keep it
+    // available for explicit QA/help runs with --onboarding (or the aliases)
+    // so returning users land directly on the Home board.
+    let _ = config;
+    if force_onboarding {
         tracing::info!(
             force = force_onboarding,
             "Triggering onboarding wizard popup"

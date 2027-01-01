@@ -57,5 +57,7 @@ private library data.
   verification fails.
 
 The local SQLite database itself is not application-encrypted; it relies on the
-operating system user account boundary and file permissions. Use full-disk
-encryption if local physical access is part of your threat model.
+operating system user account boundary, protected file permissions, and
+`PRAGMA secure_delete = ON` to overwrite deleted rows. Secrets are kept in the OS
+credential vault rather than the database. Use full-disk encryption if local
+physical access is part of your threat model.

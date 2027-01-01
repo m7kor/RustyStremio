@@ -49,9 +49,11 @@ slint-build = "1.17.1"
 # Do not enable the `analytics` feature: RustyStremio is local-only and must
 # not compile or initialize Stremio Core's telemetry/event pipeline.
 stremio-core = { git = "https://github.com/perpetus/stremio-core.git", rev = "4562b37be8ea788801e12c608a6aa3e43c646123", features = ["derive", "env-future-send"] }
-# Local hardened fork of m7kor/stream-server (based on 42d87f4) so server-side
-# security fixes ship with the desktop app instead of living in a cargo cache.
-stream-server = { path = "vendor/stream-server/server", package = "server" }
+# Hardened upstream fork is the single source of truth again: the local
+# vendor/stream-server copy was consolidated into m7kor/stream-server. Disable
+# the standalone tray shell and select the libtorrent engine explicitly (the
+# librqbit fallback has reduced live-settings/playback-focus behavior).
+stream-server = { git = "https://github.com/m7kor/stream-server", rev = "f28f66f93a60364bb5a25a985fc0de7dd0516fd3", package = "server", default-features = false, features = ["libtorrent"] }
 sys-locale = "0.3.2"
 thiserror = "2.0.20"
 tokio = "1.53.1"

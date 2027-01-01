@@ -50,6 +50,8 @@ pub struct AppConfig {
     /// How long the pointer must rest on a card before its trailer opens.
     pub hover_trailer_preview_delay_ms: u32,
     pub onboarding_completed: bool,
+    pub addons_auto_update: bool,
+    pub auto_apply_speed_test_limit: bool,
     pub download_bandwidth_limit_bps: u64,
     pub region: String,
     pub home_row_order: Vec<String>,
@@ -185,7 +187,7 @@ impl Default for ThemeConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            config_version: 3,
+            config_version: 4,
             server_url: "http://127.0.0.1:11470".to_string(),
             active_tab: 0,
             auto_launch_player: true,
@@ -207,6 +209,8 @@ impl Default for AppConfig {
             hover_trailer_previews_enabled: true,
             hover_trailer_preview_delay_ms: DEFAULT_HOVER_PREVIEW_DELAY_MS,
             onboarding_completed: false,
+            addons_auto_update: true,
+            auto_apply_speed_test_limit: true,
             download_bandwidth_limit_bps: 0,
             region: "US".to_owned(),
             home_row_order: Vec::new(),
@@ -250,6 +254,13 @@ impl AppConfig {
                 self.hover_trailer_preview_delay_ms = DEFAULT_HOVER_PREVIEW_DELAY_MS;
             }
             self.config_version = 3;
+        }
+        if self.config_version < 4 {
+            // New 2.0 defaults for add-on auto-updates and speed-test tuning;
+            // serde default supplies the field values for older configs.
+            self.addons_auto_update = true;
+            self.auto_apply_speed_test_limit = true;
+            self.config_version = 4;
         }
         self.config_version != original_version
     }
@@ -408,7 +419,7 @@ mod tests {
         let mut config = legacy_config();
 
         assert!(config.migrate());
-        assert_eq!(config.config_version, 3);
+        assert_eq!(config.config_version, 4);
         assert_eq!(config.theme.background, "#0c0b11");
         assert_eq!(config.theme.secondary_background, "#1a173e");
         assert_eq!(config.theme.success, "#22b365");
@@ -420,7 +431,7 @@ mod tests {
         config.theme.accent = "#ff3366".to_string();
 
         assert!(config.migrate());
-        assert_eq!(config.config_version, 3);
+        assert_eq!(config.config_version, 4);
         assert_eq!(config.theme.background, "#08070d");
         assert_eq!(config.theme.accent, "#ff3366");
     }
@@ -436,11 +447,28 @@ mod tests {
         };
 
         assert!(config.migrate());
-        assert_eq!(config.config_version, 3);
+        assert_eq!(config.config_version, 4);
         assert_eq!(
             config.hover_trailer_preview_delay_ms,
             DEFAULT_HOVER_PREVIEW_DELAY_MS
         );
+    }
+
+    #[test]
+    fn version_four_enables_addon_auto_update_and_speed_test_tuning() {
+        let mut config = AppConfig {
+            config_version: 3,
+            addons_auto_update: false,
+            auto_apply_speed_test_limit: false,
+            ..Default::default()
+        };
+        assert!(config.migrate());
+        assert_eq!(config.config_version, 4);
+        assert!(config.addons_auto_update);
+        assert!(config.auto_apply_speed_test_limit);
+        let defaults = AppConfig::default();
+        assert!(defaults.addons_auto_update);
+        assert!(defaults.auto_apply_speed_test_limit);
     }
 
     #[test]

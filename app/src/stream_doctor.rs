@@ -340,7 +340,7 @@ async fn collect_checks() -> Vec<DoctorCheck> {
         },
         crate::addon_health::format_health_summary(&addon_records),
         (failing > 0).then_some(
-            "Open the Add-ons page and verify failing add-on manifests or network reachability",
+            "Retry from Add-ons (Check updates) and verify DNS/VPN/network reachability for failing hosts; cached catalogs remain available offline",
         ),
     ));
 

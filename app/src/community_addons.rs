@@ -639,6 +639,9 @@ fn project_community_addon(
         background_image: crate::image_cache::get_poster_image(&background, ui_weak),
         adult: addon.adult,
         p2p: addon.p2p,
+        update_available: false,
+        latest_version: "".into(),
+        update_checking: false,
     }
 }
 

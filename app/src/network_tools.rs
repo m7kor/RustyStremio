@@ -19,11 +19,35 @@ impl SpeedTestDisclosure {
     }
 }
 
+pub const RECOMMENDED_LIMIT_RATIO: f64 = 0.8;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpeedTestResult {
     pub bytes_received: u64,
     pub elapsed: Duration,
     pub bits_per_second: f64,
+    pub latency_ms: u64,
+    pub endpoint_host: String,
+}
+
+impl SpeedTestResult {
+    pub fn download_mbps(&self) -> f64 {
+        self.bits_per_second / 1_000_000.0
+    }
+
+    /// Safe download-manager cap derived from measured throughput. Uses 80%
+    /// headroom so playback and metadata traffic are not starved by a cap
+    /// equal to the line rate.
+    pub fn recommended_download_limit_bps(&self) -> u64 {
+        recommended_download_limit_bps(self.bits_per_second)
+    }
+}
+
+pub fn recommended_download_limit_bps(bits_per_second: f64) -> u64 {
+    if !bits_per_second.is_finite() || bits_per_second <= 0.0 {
+        return 0;
+    }
+    (bits_per_second * RECOMMENDED_LIMIT_RATIO / 8.0).round() as u64
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -41,12 +65,15 @@ pub async fn run_speed_test(
 ) -> Result<SpeedTestResult, NetworkToolError> {
     const MAX_BYTES: u64 = 64 * 1024 * 1024;
     let client = crate::http_clients::extended();
+    let endpoint_host = disclosure.endpoint_host().unwrap_or_default().to_owned();
     let started = Instant::now();
     let mut response = client
         .get(disclosure.endpoint)
+        .timeout(Duration::from_secs(60))
         .send()
         .await
         .map_err(|_| NetworkToolError::Unavailable)?;
+    let latency_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
     if !response.status().is_success() {
         return Err(NetworkToolError::Unavailable);
     }
@@ -56,6 +83,7 @@ pub async fn run_speed_test(
     {
         return Err(NetworkToolError::ResponseTooLarge);
     }
+    let body_started = Instant::now();
     let mut bytes_received = 0_u64;
     while let Some(chunk) = response
         .chunk()
@@ -67,11 +95,16 @@ pub async fn run_speed_test(
             return Err(NetworkToolError::ResponseTooLarge);
         }
     }
-    let elapsed = started.elapsed().max(Duration::from_millis(1));
+    if bytes_received == 0 {
+        return Err(NetworkToolError::Unavailable);
+    }
+    let elapsed = body_started.elapsed().max(Duration::from_millis(1));
     Ok(SpeedTestResult {
         bytes_received,
         elapsed,
         bits_per_second: bytes_received as f64 * 8.0 / elapsed.as_secs_f64(),
+        latency_ms,
+        endpoint_host,
     })
 }
 
@@ -86,5 +119,15 @@ mod tests {
             Err(NetworkToolError::InvalidEndpoint)
         );
         assert!(SpeedTestDisclosure::accept("https://example.com/file").is_ok());
+    }
+
+    #[test]
+    fn recommended_limit_uses_eighty_percent_headroom() {
+        // 100 Mbps measured -> 80 Mbps cap -> 10,000,000 bytes/s.
+        assert_eq!(recommended_download_limit_bps(100_000_000.0), 10_000_000);
+        assert_eq!(recommended_download_limit_bps(0.0), 0);
+        assert_eq!(recommended_download_limit_bps(-1.0), 0);
+        assert_eq!(recommended_download_limit_bps(f64::NAN), 0);
+        assert_eq!(recommended_download_limit_bps(f64::INFINITY), 0);
     }
 }

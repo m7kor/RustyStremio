@@ -14,7 +14,7 @@ use stremio_core::runtime::EnvError;
 
 use crate::{get_db_conn, sanitized_url_for_log, spawn_on_runtime};
 
-const MAX_CACHE_BYTES: i64 = 256 * 1024 * 1024;
+const MAX_CACHE_BYTES: i64 = 128 * 1024 * 1024;
 const MAX_ENTRY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_AGE_SECONDS: i64 = 30 * 24 * 60 * 60;
 const REVALIDATE_AFTER_SECONDS: i64 = 60;

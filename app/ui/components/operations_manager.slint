@@ -15,6 +15,7 @@ export component OperationsManager inherits VerticalLayout {
     in property <bool> restore-ready: false;
     in-out property <string> diagnostic-path: "";
     in-out property <string> speed-endpoint: "https://speed.cloudflare.com/__down?bytes=10000000";
+    in-out property <bool> speed-auto-apply: true;
     in-out property <string> region: "US";
     in-out property <string> bandwidth-mbps: "0";
     in-out property <string> layout-preset: "Side Rail";
@@ -29,6 +30,7 @@ export component OperationsManager inherits VerticalLayout {
     callback run-stream-doctor();
     callback run-performance-benchmark();
     callback run-speed-test(string);
+    callback toggle-speed-auto-apply(bool);
     callback save-network(string, string);
     callback apply-layout(string);
     callback import-theme(string);
@@ -43,6 +45,7 @@ export component OperationsManager inherits VerticalLayout {
 
     SettingsOption {
         unit: root.unit;
+        height: 5.1 * root.unit;
         label: @tr("Backup Application Data");
         description: @tr("Export an encrypted backup ZIP of settings and library.");
         PillButton {
@@ -56,6 +59,7 @@ export component OperationsManager inherits VerticalLayout {
 
     SettingsOption {
         unit: root.unit;
+        height: 5.1 * root.unit;
         label: @tr("Restore Backup Archive");
         description: @tr("Restore local application state from a backup ZIP.");
         PillButton {
@@ -69,19 +73,61 @@ export component OperationsManager inherits VerticalLayout {
 
     SettingsOption {
         unit: root.unit;
+        height: 5.1 * root.unit;
         label: @tr("Network Speed Test");
-        description: @tr("Test connection throughput against Cloudflare speed endpoint.");
+        description: @tr("Measures latency and throughput; toggle auto-apply for an 80% cap");
+        NativeTextField {
+            width: 14 * root.unit;
+            unit: root.unit;
+            text <=> root.speed-endpoint;
+            placeholder-text: "https://speed.cloudflare.com/__down?bytes=10000000";
+        }
         PillButton {
-            width: 16 * root.unit;
+            width: 11 * root.unit;
             unit: root.unit;
             label: @tr("Run Speed Test");
             outlined: true;
             clicked => { root.run-speed-test(root.speed-endpoint); }
         }
+        ToggleSwitch {
+            unit: root.unit;
+            checked: root.speed-auto-apply;
+            toggled => {
+                root.speed-auto-apply = self.checked;
+                root.toggle-speed-auto-apply(self.checked);
+            }
+        }
     }
 
     SettingsOption {
         unit: root.unit;
+        height: 5.1 * root.unit;
+        label: @tr("Watch region & download limit");
+        description: @tr("Region code (US, SA, AE) and Mbps cap; 0 means unlimited");
+        NativeTextField {
+            width: 5 * root.unit;
+            unit: root.unit;
+            text <=> root.region;
+            placeholder-text: "US";
+        }
+        NativeTextField {
+            width: 6 * root.unit;
+            unit: root.unit;
+            text <=> root.bandwidth-mbps;
+            placeholder-text: "Mbps";
+        }
+        PillButton {
+            width: 9 * root.unit;
+            unit: root.unit;
+            label: @tr("Save Network");
+            outlined: true;
+            clicked => { root.save-network(root.region, root.bandwidth-mbps); }
+        }
+    }
+
+    SettingsOption {
+        unit: root.unit;
+        height: 5.1 * root.unit;
         label: @tr("System Diagnostics");
         description: @tr("Generate redacted diagnostic archive for troubleshooting.");
         PillButton {
@@ -95,6 +141,7 @@ export component OperationsManager inherits VerticalLayout {
 
     SettingsOption {
         unit: root.unit;
+        height: 5.1 * root.unit;
         label: @tr("Stream Doctor");
         description: @tr("Check streaming server, cache, disk space, downloads and add-ons.");
         PillButton {
@@ -108,6 +155,7 @@ export component OperationsManager inherits VerticalLayout {
 
     SettingsOption {
         unit: root.unit;
+        height: 5.1 * root.unit;
         label: @tr("Performance Lab");
         description: @tr("Measure deterministic CPU benchmarks and compare per-version baselines.");
         PillButton {
@@ -121,6 +169,7 @@ export component OperationsManager inherits VerticalLayout {
 
     SettingsOption {
         unit: root.unit;
+        height: 5.1 * root.unit;
         label: @tr("Navigation Layout");
         description: @tr("Select navigation interface preset.");
         SelectField {

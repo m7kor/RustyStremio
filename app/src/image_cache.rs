@@ -37,18 +37,18 @@ static READY_CACHE_DIRS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 static REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
 static MAINTENANCE_STARTED: AtomicBool = AtomicBool::new(false);
 
-const MEMORY_CAPACITY_BYTES: u64 = 32 * 1024 * 1024;
-const REQUIRED_IMAGE_CAPACITY_BYTES: u64 = 64 * 1024 * 1024;
-const REQUIRED_IMAGE_IDLE_TTL: Duration = Duration::from_secs(60);
-const DISK_CAPACITY_BYTES: u64 = 1536 * 1024 * 1024;
+const MEMORY_CAPACITY_BYTES: u64 = 24 * 1024 * 1024;
+const REQUIRED_IMAGE_CAPACITY_BYTES: u64 = 48 * 1024 * 1024;
+const REQUIRED_IMAGE_IDLE_TTL: Duration = Duration::from_secs(45);
+const DISK_CAPACITY_BYTES: u64 = 1024 * 1024 * 1024;
 const DISK_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
-const MAX_DECODE_WIDTH: u32 = 1920;
-const MAX_DECODE_HEIGHT: u32 = 1920;
-const MAX_CONCURRENT_DOWNLOADS: usize = 8;
+const MAX_DECODE_WIDTH: u32 = 1600;
+const MAX_DECODE_HEIGHT: u32 = 1600;
+const MAX_CONCURRENT_DOWNLOADS: usize = 6;
 const MAX_CONCURRENT_DISK_READS: usize = 4;
-const MAX_CONCURRENT_DECODES: usize = 3;
-const MAX_FETCH_WORKERS: usize = 16;
+const MAX_CONCURRENT_DECODES: usize = 2;
+const MAX_FETCH_WORKERS: usize = 8;
 const MAX_RETRY_ATTEMPTS: u32 = 3;
 
 struct FetchJob {
@@ -222,6 +222,17 @@ fn disk_semaphore() -> &'static Arc<Semaphore> {
 
 fn decode_semaphore() -> &'static Arc<Semaphore> {
     DECODE_SEMAPHORE.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_DECODES)))
+}
+
+/// Releases the currently visible decoded-image working set under memory
+/// pressure. Normal scrolling repopulates it from the disk/HTTP cache.
+pub fn trim_memory_cache() {
+    let required = required_image_cache();
+    required.invalidate_all();
+    required.run_pending_tasks();
+    let base = image_cache();
+    base.invalidate_all();
+    base.run_pending_tasks();
 }
 
 fn schedule_fetch(url: String) {
@@ -936,8 +947,8 @@ mod tests {
 
     #[test]
     fn decoded_cache_has_a_small_base_and_temporary_growth_window() {
-        assert_eq!(MEMORY_CAPACITY_BYTES, 32 * 1024 * 1024);
-        assert_eq!(REQUIRED_IMAGE_CAPACITY_BYTES, 64 * 1024 * 1024);
+        assert_eq!(MEMORY_CAPACITY_BYTES, 24 * 1024 * 1024);
+        assert_eq!(REQUIRED_IMAGE_CAPACITY_BYTES, 48 * 1024 * 1024);
         assert!(!REQUIRED_IMAGE_IDLE_TTL.is_zero());
     }
 

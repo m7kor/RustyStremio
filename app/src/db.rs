@@ -54,6 +54,7 @@ pub async fn init_db(database_path: &Path) -> anyhow::Result<()> {
     conn.execute_batch(
         "
         PRAGMA synchronous = NORMAL;
+        PRAGMA secure_delete = ON;
         PRAGMA foreign_keys = ON;
         PRAGMA temp_store = MEMORY;
         PRAGMA cache_size = -10000;
@@ -135,6 +136,7 @@ pub(crate) async fn initialize_schema_for_restore(
         "PRAGMA busy_timeout = {DB_BUSY_TIMEOUT_MS};
          PRAGMA foreign_keys = ON;
          PRAGMA synchronous = NORMAL;
+         PRAGMA secure_delete = ON;
          PRAGMA temp_store = MEMORY;
          PRAGMA cache_size = -8000;
 

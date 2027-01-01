@@ -200,7 +200,6 @@ export component MainWindow inherits Window {
     in-out property <string> hotkey-conflict: "";
     callback hotkey-rebind(string, string);
     callback hotkey-reset();
-    in-out property <bool> boot-screen-visible: true;
     in-out property <bool> command-palette-open: false;
     in-out property <string> command-palette-query: "";
     in-out property <[CommandPaletteItem]> command-palette-items: [];
@@ -494,6 +493,10 @@ export component MainWindow inherits Window {
     in-out property <bool> addons-community-adult-unlocked: false;
     in-out property <string> addons-search-query: "";
     in-out property <bool> addons-has-next-page: false;
+    in-out property <bool> addons-update-checking: false;
+    in-out property <int> addons-updates-available: 0;
+    in-out property <bool> addons-auto-update: false;
+    in-out property <string> addons-update-status: "";
     in-out property <length> addons-scroll-y: 0px;
     in property <bool> addon-details-open: false;
     in-out property <AddonItem> addon-details-addon;
@@ -1030,6 +1033,8 @@ export component MainWindow inherits Window {
     in-out property <bool> operations-restore-ready: false;
     in-out property <string> operations-backup-path: "";
     in-out property <string> operations-diagnostic-path: "";
+    in-out property <string> operations-speed-endpoint: "https://speed.cloudflare.com/__down?bytes=10000000";
+    in-out property <bool> operations-speed-auto-apply: true;
     in-out property <string> operations-region: "US";
     in-out property <string> operations-bandwidth-mbps: "0";
     in-out property <string> home-layout-preset: "Side Rail";
@@ -1111,6 +1116,10 @@ export component MainWindow inherits Window {
     callback share-addon(string);
     callback addon-share-social(string, string);
     callback addons-search-changed(string);
+    callback addons-check-updates();
+    callback addons-update-all();
+    callback addons-update-addon(string);
+    callback addons-toggle-auto-update(bool);
     callback addons-load-next-page();
     callback addons-community-filters-changed(string, string, string, string);
     callback addons-community-load-next(string, string, string, string, int);
@@ -1252,6 +1261,7 @@ export component MainWindow inherits Window {
     callback operations-run-stream-doctor();
     callback operations-run-performance-benchmark();
     callback operations-run-speed-test(string);
+    callback operations-toggle-speed-auto-apply(bool);
     callback operations-save-network(string, string);
     callback operations-apply-layout(string);
     callback operations-import-theme(string);
@@ -2165,6 +2175,10 @@ export component MainWindow inherits Window {
                         has-next-page: addons-has-next-page;
                         scroll-y <=> addons-scroll-y;
                         search-query <=> addons-search-query;
+                        update-checking: root.addons-update-checking;
+                        updates-available: root.addons-updates-available;
+                        auto-update: root.addons-auto-update;
+                        update-status: root.addons-update-status;
                         loading: root.debug-preview-enabled && root.debug-preview-page == 3
                             ? root.debug-preview-state == "loading"
                             : loading;
@@ -2199,6 +2213,13 @@ export component MainWindow inherits Window {
                         share-addon(url) => { share-addon(url); }
                         share-social(platform, url) => { addon-share-social(platform, url); }
                         search-changed(query) => { addons-search-changed(query); }
+                        check-updates => { addons-check-updates(); }
+                        update-all => { addons-update-all(); }
+                        update-addon(url) => { addons-update-addon(url); }
+                        toggle-auto-update(enabled) => {
+                            root.addons-auto-update = enabled;
+                            addons-toggle-auto-update(enabled);
+                        }
                         load-next-page => { addons-load-next-page(); }
                         community-filters-changed(media-type, sort, language, query) => {
                             addons-community-filters-changed(media-type, sort, language, query);
@@ -2327,6 +2348,8 @@ export component MainWindow inherits Window {
                         operations-restore-ready: root.operations-restore-ready;
                         operations-backup-path: root.operations-backup-path;
                         operations-diagnostic-path: root.operations-diagnostic-path;
+                        operations-speed-endpoint: root.operations-speed-endpoint;
+                        operations-speed-auto-apply: root.operations-speed-auto-apply;
                         operations-region: root.operations-region;
                         operations-bandwidth-mbps: root.operations-bandwidth-mbps;
                         operations-layout-preset: root.home-layout-preset;
@@ -2349,6 +2372,10 @@ export component MainWindow inherits Window {
                         operations-run-stream-doctor => { root.operations-run-stream-doctor(); }
                         operations-run-performance-benchmark => { root.operations-run-performance-benchmark(); }
                         operations-run-speed-test(url) => { root.operations-run-speed-test(url); }
+                        operations-toggle-speed-auto-apply(enabled) => {
+                            root.operations-speed-auto-apply = enabled;
+                            root.operations-toggle-speed-auto-apply(enabled);
+                        }
                         operations-save-network(reg, bw) => { root.operations-save-network(reg, bw); }
                         operations-apply-layout(preset) => { root.operations-apply-layout(preset); }
                         operations-import-theme(path) => { root.operations-import-theme(path); }
@@ -3187,6 +3214,8 @@ export component MainWindow inherits Window {
             z: 2700;
             backup-path <=> root.operations-backup-path;
             diagnostic-path <=> root.operations-diagnostic-path;
+            speed-endpoint <=> root.operations-speed-endpoint;
+            speed-auto-apply <=> root.operations-speed-auto-apply;
             region <=> root.operations-region;
             bandwidth-mbps <=> root.operations-bandwidth-mbps;
             layout-preset <=> root.home-layout-preset;
@@ -3199,6 +3228,10 @@ export component MainWindow inherits Window {
             run-stream-doctor => { root.operations-run-stream-doctor(); }
             run-performance-benchmark => { root.operations-run-performance-benchmark(); }
             run-speed-test(endpoint) => { root.operations-run-speed-test(endpoint); }
+            toggle-speed-auto-apply(enabled) => {
+                root.operations-speed-auto-apply = enabled;
+                root.operations-toggle-speed-auto-apply(enabled);
+            }
             save-network(region, bandwidth) => { root.operations-save-network(region, bandwidth); }
             apply-layout(preset) => { root.operations-apply-layout(preset); }
             import-theme(path) => { root.operations-import-theme(path); }
@@ -3564,131 +3597,6 @@ export component MainWindow inherits Window {
             }
         }
 
-    }
-
-    // Launch splash: shown from the very first frame until the profile
-    // chooser (or an error state) is ready, eliminating the dim/empty shell
-    // flash during database and profile initialization.
-    if (root.boot-screen-visible && !root.debug-preview-enabled) : boot-overlay := Rectangle {
-        x: 0px;
-        y: 0px;
-        width: 100%;
-        height: 100%;
-        z: 8000;
-        background: @linear-gradient(135deg, Theme.background 0%, Theme.secondary-background 100%);
-        clip: true;
-
-        property <float> progress: 0.08;
-        Timer {
-            interval: 40ms;
-            running: root.boot-screen-visible;
-            triggered => {
-                boot-overlay.progress = Math.min(0.92, boot-overlay.progress + 0.012);
-            }
-        }
-
-        // Soft ambient accent glow behind the mark.
-        Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2 - 36px;
-            width: 560px;
-            height: 560px;
-            border-radius: self.width / 2;
-            background: Theme.primary-accent.with-alpha(0.06);
-        }
-        Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2 - 36px;
-            width: 340px;
-            height: 340px;
-            border-radius: self.width / 2;
-            background: Theme.primary-accent.with-alpha(0.07);
-        }
-
-        Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2 - 18px;
-            width: 340px;
-            height: 236px;
-            background: transparent;
-
-            Rectangle {
-                x: (parent.width - self.width) / 2;
-                y: 0px;
-                width: 84px;
-                height: 84px;
-                border-radius: 22px;
-                background: Theme.card-background;
-                border-width: 1px;
-                border-color: Theme.card-border;
-                drop-shadow-blur: 30px;
-                drop-shadow-offset-y: 12px;
-                drop-shadow-color: Theme.primary-accent.with-alpha(0.22);
-
-                Image {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    width: 62px;
-                    height: 62px;
-                    source: @image-url("assets/images/app_icon.png");
-                    image-fit: contain;
-                }
-            }
-
-            Text {
-                x: 0px;
-                y: 106px;
-                width: parent.width;
-                height: 32px;
-                text: "RustyStremio";
-                color: Theme.text-primary;
-                font-size: 24px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            Text {
-                x: 0px;
-                y: 139px;
-                width: parent.width;
-                height: 20px;
-                text: @tr("Your cinema, ready when you are.");
-                color: Theme.text-muted;
-                font-size: 12px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-
-            Rectangle {
-                x: (parent.width - 180px) / 2;
-                y: 186px;
-                width: 180px;
-                height: 4px;
-                border-radius: 2px;
-                background: Theme.overlay;
-
-                Rectangle {
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width * max(0.08, min(1, boot-overlay.progress));
-                    height: parent.height;
-                    border-radius: 2px;
-                    background: Theme.primary-accent;
-                }
-            }
-
-            Text {
-                x: 0px;
-                y: 204px;
-                width: parent.width;
-                height: 18px;
-                text: @tr("Loading your local profiles…");
-                color: Theme.text-muted;
-                font-size: 11px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
     }
 
     if (root.debug-preview-enabled) : AppDebugMenu {

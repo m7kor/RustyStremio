@@ -4,10 +4,15 @@ use crate::{
     AddonItem, AppModel, AppModelField, MainWindow, NavigationController, NavigationIntent,
 };
 use core_env::DesktopEnv;
+use futures::StreamExt;
 use slint::ComponentHandle;
 use std::{
-    collections::HashSet,
-    sync::{Arc, Mutex, OnceLock},
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 use stremio_core::{
     constants::PROFILE_STORAGE_KEY,
@@ -21,7 +26,7 @@ use stremio_core::{
         msg::{Action, ActionCatalogWithFilters, ActionCtx, ActionLoad},
     },
     types::{
-        addon::Descriptor,
+        addon::{Descriptor, Manifest},
         api::{APIRequest, APIResult, SuccessResponse, fetch_api},
     },
 };
@@ -30,6 +35,40 @@ use url::Url;
 static LAST_SYNC_STATE: OnceLock<Mutex<Option<SyncFingerprint>>> = OnceLock::new();
 static PENDING_ADDON_ORDER: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 static ADDON_REORDER_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+static ADDON_UPDATES: OnceLock<Mutex<HashMap<String, PendingAddonUpdate>>> = OnceLock::new();
+static ADDON_CHECK_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone)]
+struct PendingAddonUpdate {
+    latest_version: String,
+    descriptor: Descriptor,
+}
+
+fn addon_updates() -> &'static Mutex<HashMap<String, PendingAddonUpdate>> {
+    ADDON_UPDATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn pending_update_for(transport_url: &str) -> Option<PendingAddonUpdate> {
+    addon_updates()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(transport_url)
+        .cloned()
+}
+
+fn is_newer_manifest_version(
+    current: &stremio_core::types::addon::Version,
+    candidate: &stremio_core::types::addon::Version,
+) -> bool {
+    candidate > current
+}
+
+fn pending_update_count() -> usize {
+    addon_updates()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .len()
+}
 const ADDON_ORDER_STORAGE_KEY: &str = "rusty-stremio-addon-order";
 const LEGACY_ADDON_ORDER_STORAGE_KEY: &str = "stremio-native-addon-order";
 
@@ -142,6 +181,7 @@ fn project_addon(
             .iter()
             .any(|value| value.eq_ignore_ascii_case(kind))
     };
+    let pending_update = pending_update_for(descriptor.transport_url.as_str());
     AddonItem {
         id: descriptor.manifest.id.as_str().into(),
         name: descriptor.manifest.name.as_str().into(),
@@ -187,6 +227,13 @@ fn project_addon(
         ),
         adult: descriptor.manifest.behavior_hints.adult,
         p2p: descriptor.manifest.behavior_hints.p2p,
+        update_available: pending_update.is_some(),
+        latest_version: pending_update
+            .as_ref()
+            .map(|update| update.latest_version.as_str())
+            .unwrap_or_default()
+            .into(),
+        update_checking: ADDON_CHECK_IN_PROGRESS.load(Ordering::Relaxed),
     }
 }
 
@@ -620,6 +667,274 @@ pub fn setup(
             );
         }
     });
+
+    ui.set_addons_auto_update(crate::config::load_config().addons_auto_update);
+    ui.set_addons_update_checking(false);
+    ui.set_addons_updates_available(pending_update_count() as i32);
+    ui.set_addons_update_status("".into());
+
+    ui.on_addons_toggle_auto_update({
+        let ui_weak = ui_weak.clone();
+        move |enabled| {
+            let mut config = crate::config::load_config();
+            config.addons_auto_update = enabled;
+            crate::config::save_config(&config);
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_addons_update_status(
+                    if enabled {
+                        "Add-on auto-update enabled."
+                    } else {
+                        "Add-on auto-update disabled."
+                    }
+                    .into(),
+                );
+            }
+        }
+    });
+
+    ui.on_addons_check_updates({
+        let runtime = runtime.clone();
+        let ui_weak = ui_weak.clone();
+        move || {
+            let runtime = runtime.clone();
+            let ui_weak = ui_weak.clone();
+            tokio::spawn(async move {
+                check_addon_updates(runtime, ui_weak, false).await;
+            });
+        }
+    });
+
+    ui.on_addons_update_all({
+        let runtime = runtime.clone();
+        let ui_weak = ui_weak.clone();
+        move || {
+            let runtime = runtime.clone();
+            let ui_weak = ui_weak.clone();
+            tokio::spawn(async move {
+                let applied = apply_pending_updates(&runtime, None);
+                let status = if applied == 0 {
+                    "No add-on updates pending. Run Check updates first.".to_owned()
+                } else {
+                    format!("Updated {applied} add-on(s).")
+                };
+                refresh_addons_ui(&runtime, &ui_weak, status);
+                if applied > 0 {
+                    crate::toast::success_weak(
+                        ui_weak.clone(),
+                        format!("Updated {applied} add-on(s)"),
+                    );
+                }
+            });
+        }
+    });
+
+    ui.on_addons_update_addon({
+        let runtime = runtime.clone();
+        let ui_weak = ui_weak.clone();
+        move |transport_url| {
+            let runtime = runtime.clone();
+            let ui_weak = ui_weak.clone();
+            let transport_url = transport_url.to_string();
+            tokio::spawn(async move {
+                let applied = apply_pending_updates(&runtime, Some(&transport_url));
+                let status = if applied == 0 {
+                    "This add-on is already up to date.".to_owned()
+                } else {
+                    "Add-on updated.".to_owned()
+                };
+                refresh_addons_ui(&runtime, &ui_weak, status);
+                if applied > 0 {
+                    crate::toast::success_weak(ui_weak.clone(), "Add-on updated");
+                }
+            });
+        }
+    });
+
+    // Detect add-on updates in the background without delaying first paint.
+    // When auto-update is enabled, outdated add-ons are upgraded in place and
+    // synced to the Stremio account just like the regular install flow.
+    {
+        let runtime = runtime.clone();
+        let ui_weak = ui_weak.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            let auto_apply = crate::config::load_config().addons_auto_update;
+            check_addon_updates(runtime, ui_weak, auto_apply).await;
+        });
+    }
+}
+
+fn apply_pending_updates(
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    only_transport_url: Option<&str>,
+) -> usize {
+    let updates: Vec<(String, PendingAddonUpdate)> = {
+        let mut map = addon_updates()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match only_transport_url {
+            Some(url) => map
+                .remove(url)
+                .map(|update| vec![(url.to_owned(), update)])
+                .unwrap_or_default(),
+            None => map.drain().collect(),
+        }
+    };
+    let count = updates.len();
+    for (_url, update) in updates {
+        runtime.dispatch(RuntimeAction {
+            field: None,
+            action: Action::Ctx(ActionCtx::UpgradeAddon(update.descriptor)),
+        });
+    }
+    count
+}
+
+async fn check_addon_updates(
+    runtime: Arc<Runtime<DesktopEnv, AppModel>>,
+    ui_weak: slint::Weak<MainWindow>,
+    auto_apply: bool,
+) {
+    if ADDON_CHECK_IN_PROGRESS.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let Some((remote_addons, installed)) = runtime.model().ok().map(|model| {
+        (
+            model.remote_addons.clone(),
+            model.ctx.profile.addons.clone(),
+        )
+    }) else {
+        ADDON_CHECK_IN_PROGRESS.store(false, Ordering::Release);
+        return;
+    };
+    if installed.is_empty() {
+        ADDON_CHECK_IN_PROGRESS.store(false, Ordering::Release);
+        refresh_addons_ui(&runtime, &ui_weak, "No add-ons installed.".to_owned());
+        return;
+    }
+    let total = installed.len();
+    let _ = slint::invoke_from_event_loop({
+        let ui_weak = ui_weak.clone();
+        move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_addons_update_checking(true);
+                ui.set_addons_update_status(format!("Checking {total} add-on(s)...").into());
+            }
+        }
+    });
+    let results = futures::stream::iter(installed.into_iter().map(|descriptor| async move {
+        let url = descriptor.transport_url.as_str().to_owned();
+        if descriptor.flags.protected {
+            return (url, Ok::<Option<PendingAddonUpdate>, ()>(None));
+        }
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(8),
+            core_env::fetch_json_uncached::<Manifest>(descriptor.transport_url.as_str()),
+        )
+        .await;
+        match outcome {
+            Ok(Ok(manifest))
+                if is_newer_manifest_version(&descriptor.manifest.version, &manifest.version) =>
+            {
+                let latest_version = manifest.version.to_string();
+                let updated = Descriptor {
+                    manifest,
+                    transport_url: descriptor.transport_url,
+                    flags: descriptor.flags,
+                };
+                (
+                    url,
+                    Ok(Some(PendingAddonUpdate {
+                        latest_version,
+                        descriptor: updated,
+                    })),
+                )
+            }
+            Ok(Ok(_)) => (url, Ok(None)),
+            Ok(Err(_)) | Err(_) => (url, Err(())),
+        }
+    }))
+    .buffer_unordered(6)
+    .collect::<Vec<_>>()
+    .await;
+    ADDON_CHECK_IN_PROGRESS.store(false, Ordering::Release);
+    let mut found = HashMap::new();
+    let mut failed = 0usize;
+    for (url, result) in results {
+        match result {
+            Ok(Some(update)) => {
+                found.insert(url, update);
+            }
+            Ok(None) => {}
+            Err(()) => failed += 1,
+        }
+    }
+    let updates = found.len();
+    *addon_updates()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = found;
+    let mut status = if updates == 0 {
+        if failed > 0 {
+            format!("All checked add-ons are up to date ({failed} unreachable).")
+        } else {
+            format!("All {total} add-ons are up to date.")
+        }
+    } else if failed > 0 {
+        format!("{updates} update(s) available ({failed} add-on(s) unreachable).")
+    } else {
+        format!("{updates} update(s) available.")
+    };
+    if auto_apply && updates > 0 {
+        let applied = apply_pending_updates(&runtime, None);
+        if applied > 0 {
+            status = format!("Auto-updated {applied} add-on(s).");
+            crate::toast::success_weak(ui_weak.clone(), format!("Updated {applied} add-on(s)"));
+        }
+    }
+    refresh_addons_ui_with(&runtime, &ui_weak, &remote_addons, status);
+}
+
+fn refresh_addons_ui(
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    ui_weak: &slint::Weak<MainWindow>,
+    status: String,
+) {
+    let remote_addons = runtime
+        .model()
+        .ok()
+        .map(|model| model.remote_addons.clone());
+    let Some(remote_addons) = remote_addons else {
+        return;
+    };
+    refresh_addons_ui_with(runtime, ui_weak, &remote_addons, status);
+}
+
+fn refresh_addons_ui_with(
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    ui_weak: &slint::Weak<MainWindow>,
+    remote_addons: &CatalogWithFilters<Descriptor>,
+    status: String,
+) {
+    let count = pending_update_count() as i32;
+    let runtime = runtime.clone();
+    let remote_addons = remote_addons.clone();
+    let ui_weak = ui_weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_addons_update_checking(false);
+            ui.set_addons_updates_available(count);
+            ui.set_addons_update_status(status.into());
+            if let Ok(model) = runtime.model() {
+                sync(
+                    &ui,
+                    &remote_addons,
+                    &model.ctx.profile.addons,
+                    &ui_weak,
+                    &runtime,
+                );
+            }
+        }
+    });
 }
 
 #[tracing::instrument(skip_all)]
@@ -687,6 +1002,21 @@ pub fn sync(
     let query = ui.get_addons_search_query().trim().to_lowercase();
     let mut fingerprint = Fingerprint::new();
     fingerprint.str(&query);
+    fingerprint.bool(ADDON_CHECK_IN_PROGRESS.load(Ordering::Relaxed));
+    {
+        let updates = addon_updates()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut sorted = updates
+            .iter()
+            .map(|(url, update)| (url.as_str(), update.latest_version.as_str()))
+            .collect::<Vec<_>>();
+        sorted.sort_unstable();
+        for (url, version) in sorted {
+            fingerprint.str(url);
+            fingerprint.str(version);
+        }
+    }
     for addon in &installed {
         hash_addon(&mut fingerprint, addon, true);
     }
@@ -769,7 +1099,8 @@ pub fn sync(
 
 #[cfg(test)]
 mod tests {
-    use super::move_item;
+    use super::{is_newer_manifest_version, move_item};
+    use stremio_core::types::addon::Version;
 
     #[test]
     fn move_item_places_the_source_at_the_requested_index() {
@@ -785,5 +1116,26 @@ mod tests {
         let mut items = vec![1, 2, 3];
 
         assert!(!move_item(&mut items, 1, 3));
+    }
+
+    #[test]
+    fn addon_update_detection_uses_semver_ordering() {
+        let installed = Version::new(1, 2, 0);
+        assert!(is_newer_manifest_version(
+            &installed,
+            &Version::new(1, 2, 1)
+        ));
+        assert!(is_newer_manifest_version(
+            &installed,
+            &Version::new(2, 0, 0)
+        ));
+        assert!(!is_newer_manifest_version(
+            &installed,
+            &Version::new(1, 2, 0)
+        ));
+        assert!(!is_newer_manifest_version(
+            &installed,
+            &Version::new(1, 1, 9)
+        ));
     }
 }
