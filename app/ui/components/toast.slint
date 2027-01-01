@@ -1,4 +1,5 @@
 import { Theme } from "../theme.slint";
+import { ButtonSurface } from "button.slint";
 
 // Transient, non-blocking feedback anchored to the bottom of the window.
 // The host owns the message lifecycle and any action closure (for Undo).
@@ -31,10 +32,10 @@ export component ToastOverlay inherits Rectangle {
         y: parent.height - self.height - 2.25 * root.unit;
         width: min(48 * root.unit, parent.width - 4 * root.unit);
         height: 4.4 * root.unit;
-        border-radius: 12px;
-        background: Theme.modal-background;
+        border-radius: Theme.border-radius;
+        background: Theme.modal-color.with-alpha(0.96);
         border-width: 1px;
-        border-color: Theme.surface-light.with-alpha(0.14);
+        border-color: Theme.card-border;
         drop-shadow-blur: 28px;
         drop-shadow-offset-y: 10px;
         drop-shadow-color: #000000a6;
@@ -45,8 +46,8 @@ export component ToastOverlay inherits Rectangle {
             y: 0px;
             width: 4px;
             height: parent.height;
-            border-top-left-radius: 12px;
-            border-bottom-left-radius: 12px;
+            border-top-left-radius: Theme.border-radius;
+            border-bottom-left-radius: Theme.border-radius;
             background: root.tone;
         }
 
@@ -97,7 +98,7 @@ export component ToastOverlay inherits Rectangle {
                 width: action-text.preferred-width + 1.6 * root.unit;
                 height: 2.55 * root.unit;
                 y: (parent.height - self.height) / 2;
-                border-radius: 8px;
+                border-radius: Theme.compact-radius;
                 background: action-area.pressed
                     ? root.tone.with-alpha(0.36)
                     : (action-area.has-hover ? root.tone.with-alpha(0.28) : root.tone.with-alpha(0.18));
@@ -119,10 +120,13 @@ export component ToastOverlay inherits Rectangle {
                     vertical-alignment: center;
                 }
 
-                action-area := TouchArea {
-                    mouse-cursor: pointer;
-                    accessible-role: button;
-                    accessible-label: root.action-label;
+                action-area := ButtonSurface {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    border-radius: Theme.compact-radius;
+                    accessible-name: root.action-label;
                     clicked => { root.action(); }
                 }
             }
@@ -149,10 +153,13 @@ export component ToastOverlay inherits Rectangle {
                     vertical-alignment: center;
                 }
 
-                dismiss-area := TouchArea {
-                    mouse-cursor: pointer;
-                    accessible-role: button;
-                    accessible-label: "Dismiss";
+                dismiss-area := ButtonSurface {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    border-radius: 6px;
+                    accessible-name: @tr("Dismiss");
                     clicked => { root.dismiss(); }
                 }
             }

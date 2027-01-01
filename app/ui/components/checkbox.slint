@@ -47,8 +47,10 @@ export component Checkbox inherits Rectangle {
         height: 1.5 * root.unit;
         border-radius: 0.3 * root.unit;
         background: root.checked ? Theme.primary-accent : Theme.overlay-color;
+        border-width: 1px;
+        border-color: root.checked ? Theme.primary-accent : Theme.divider;
 
-        animate background { duration: Theme.motion-control; easing: ease-in-out; }
+        animate background, border-color { duration: Theme.motion-control; easing: ease-in-out; }
 
         if (root.checked) : Image {
             x: 0.1 * root.unit;
@@ -83,7 +85,7 @@ export component Checkbox inherits Rectangle {
         Text {
             text: root.label;
             color: root.text-color;
-            opacity: 0.6;
+            opacity: 0.78;
             font-size: 0.9 * root.unit;
             vertical-alignment: center;
             overflow: elide;

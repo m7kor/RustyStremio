@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::{RustySubsSettings, library, subdl};
 
 const RESOLUTION_INDEX_FILE: &str = "resolutions.json";
-const RESOLUTION_INDEX_VERSION: u32 = 1;
+const RESOLUTION_INDEX_VERSION: u32 = 2;
 const CONTENT_DIR_NAME: &str = "SubDL";
 const MAX_RESOLUTION_ENTRIES: usize = 2000;
 const MAX_CONTENT_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
@@ -26,6 +26,7 @@ static LAST_CONTENT_GC: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
 
 #[derive(Clone, Debug)]
 pub(crate) struct ResolutionFingerprint {
+    profile_id: String,
     title_key: String,
     aliases_key: String,
     year: u32,
@@ -77,6 +78,7 @@ impl ResolutionFingerprint {
             0
         };
         Self {
+            profile_id: String::new(),
             title_key: library::normalize_title_key(&query.title),
             aliases_key: aliases.join("|"),
             year: query.year,
@@ -95,10 +97,16 @@ impl ResolutionFingerprint {
         }
     }
 
+    pub(crate) fn with_profile(mut self, profile_id: &str) -> Self {
+        self.profile_id = profile_id.trim().to_owned();
+        self
+    }
+
     pub(crate) fn key(&self) -> String {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"rustysubs-resolution-v1\0");
+        hasher.update(b"rustysubs-resolution-v2\0");
         for value in [
+            self.profile_id.as_str(),
             self.title_key.as_str(),
             self.aliases_key.as_str(),
             self.source_kind.as_str(),
@@ -555,6 +563,12 @@ mod tests {
         other_root.roots = vec!["D:\\Subs".to_owned()];
         let root_key = ResolutionFingerprint::new(&query, &other_root, 2700.0, 23.976).key();
         assert_ne!(first.key(), root_key);
+
+        let profile_a =
+            ResolutionFingerprint::new(&query, &other_root, 2700.0, 23.976).with_profile("a");
+        let profile_b =
+            ResolutionFingerprint::new(&query, &other_root, 2700.0, 23.976).with_profile("b");
+        assert_ne!(profile_a.key(), profile_b.key());
     }
 
     #[test]

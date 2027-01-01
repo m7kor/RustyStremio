@@ -103,8 +103,11 @@ fn rewrite_migrated_settings_paths(target: &Path, legacy: &Path) {
             continue;
         };
         let temporary = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
-        let written = std::fs::write(&temporary, serialized).is_ok();
-        if written && std::fs::rename(&temporary, &path).is_err() {
+        if std::fs::write(&temporary, serialized).is_err() {
+            let _ = std::fs::remove_file(&temporary);
+            continue;
+        }
+        if std::fs::rename(&temporary, &path).is_err() {
             let _ = std::fs::remove_file(&temporary);
         }
     }
@@ -159,7 +162,9 @@ fn migrate_legacy_data_root(legacy: &Path, target: &Path) -> Result<bool> {
 
 fn directory_contains_files(directory: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(directory) else {
-        return false;
+        // Treat an unreadable directory as non-empty so migration never
+        // removes or replaces data it could not inspect.
+        return true;
     };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -425,7 +430,7 @@ fn windows_current_user_sid() -> Option<String> {
             CloseHandle(token);
             return None;
         }
-        let user = &*(buffer.as_ptr().cast::<TOKEN_USER>());
+        let user = std::ptr::read_unaligned(buffer.as_ptr().cast::<TOKEN_USER>());
         let mut sid_string = std::ptr::null_mut();
         let converted = ConvertSidToStringSidW(user.User.Sid, &mut sid_string);
         CloseHandle(token);

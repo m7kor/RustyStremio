@@ -21,4 +21,12 @@ foreach ($relative in $requiredDocs) {
         throw "Missing vendor maintenance notes: $relative"
     }
 }
-Write-Host 'Vendor patch markers verified.'
+if (Test-Path (Join-Path $root 'vendor/stream-server')) {
+    throw 'vendor/stream-server must not be reintroduced; use the pinned Git dependency instead.'
+}
+$cargoToml = Join-Path $root 'Cargo.toml'
+$pinnedStreamServer = 'stream-server = { git = "https://github.com/m7kor/stream-server", rev = "f28f66f93a60364bb5a25a985fc0de7dd0516fd3"'
+if (-not (Select-String -Path $cargoToml -SimpleMatch $pinnedStreamServer -Quiet)) {
+    throw 'Cargo.toml must keep stream-server pinned to m7kor/stream-server rev f28f66f93a60364bb5a25a985fc0de7dd0516fd3.'
+}
+Write-Host 'Vendor patch markers and stream-server pin verified.'

@@ -22,9 +22,12 @@ const MAINTENANCE_WRITE_INTERVAL: usize = 64;
 const CATALOG_MAX_RETRIES: usize = 3;
 const ADDON_MAX_RETRIES: usize = 2;
 const CATALOG_RETRY_BASE_DELAY_MS: u64 = 250;
+const ACCESS_TOUCH_MIN_INTERVAL_SECONDS: i64 = 5 * 60;
+const ACCESS_TOUCH_TRACKER_CAPACITY: usize = 4096;
 
 static REVALIDATING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static IN_FLIGHT: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+static ACCESS_TOUCHES: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
 static WRITES_SINCE_MAINTENANCE: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -188,6 +191,12 @@ where
             Ok(response) => response,
             Err(error) => return fallback_to_stale(&request, error).await,
         };
+        if response_invalidates_cache(response.status) {
+            if let Err(error) = delete_entry(&request.cache_key).await {
+                tracing::debug!(%error, "HTTP cache entry deletion after terminal status failed");
+            }
+            return Err(EnvError::Fetch(http_status_message(response.status)));
+        }
         if !(200..300).contains(&response.status) {
             let error = EnvError::Fetch(http_status_message(response.status));
             return fallback_to_stale(&request, error).await;
@@ -278,10 +287,12 @@ fn release_in_flight(cache_key: &str, lock: &Arc<tokio::sync::Mutex<()>>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Check strong count while holding the map lock: lookup clones the Arc
     // under this same lock, so a concurrent waiter can never be orphaned.
+    // The count is 2 when only the map entry and the caller's local
+    // `key_lock` reference remain; a third reference means a waiter cloned it.
     if map
         .get(cache_key)
         .is_some_and(|existing| Arc::ptr_eq(existing, lock))
-        && Arc::strong_count(lock) == 1
+        && Arc::strong_count(lock) == 2
     {
         map.remove(cache_key);
     }
@@ -310,7 +321,7 @@ where
         };
         let now = chrono::Utc::now().timestamp();
 
-        if response.no_store || response.vary_star || matches!(response.status, 404 | 410) {
+        if response.no_store || response.vary_star || response_invalidates_cache(response.status) {
             if let Err(error) = delete_entry(&request.cache_key).await {
                 tracing::debug!(%error, "HTTP cache removal after cache-control failed");
             }
@@ -379,7 +390,7 @@ async fn send_request_with_retry(
                     return Err(EnvError::Fetch(http_status_message(response.status)));
                 }
                 retries += 1;
-                log_catalog_retry(request, retries, Some(response.status), None);
+                log_catalog_retry(request, retries, max_retries, Some(response.status), None);
                 tokio::time::sleep(
                     response
                         .retry_after
@@ -403,7 +414,7 @@ async fn send_request_with_retry(
                     started.elapsed().as_millis() as u64,
                 );
                 retries += 1;
-                log_catalog_retry(request, retries, None, Some(&error));
+                log_catalog_retry(request, retries, max_retries, None, Some(&error));
             }
             Err(error) => {
                 crate::addon_health::record_addon_outcome(
@@ -419,8 +430,12 @@ async fn send_request_with_retry(
     }
 }
 
-fn is_transient_http_status(status: u16) -> bool {
+pub(crate) fn is_transient_http_status(status: u16) -> bool {
     matches!(status, 408 | 429 | 500..=599)
+}
+
+fn response_invalidates_cache(status: u16) -> bool {
+    matches!(status, 404 | 410)
 }
 
 fn catalog_retry_delay(retry: usize) -> std::time::Duration {
@@ -428,7 +443,7 @@ fn catalog_retry_delay(retry: usize) -> std::time::Duration {
     std::time::Duration::from_millis(CATALOG_RETRY_BASE_DELAY_MS * multiplier)
 }
 
-fn http_status_message(status: u16) -> String {
+pub(crate) fn http_status_message(status: u16) -> String {
     reqwest::StatusCode::from_u16(status)
         .ok()
         .and_then(|parsed_status| {
@@ -442,13 +457,14 @@ fn http_status_message(status: u16) -> String {
 fn log_catalog_retry(
     request: &CacheRequest,
     retry: usize,
+    max_retries: usize,
     status: Option<u16>,
     error: Option<&EnvError>,
 ) {
     tracing::warn!(
         url = %sanitized_url_for_log(&request.url),
         retry,
-        max_retries = CATALOG_MAX_RETRIES,
+        max_retries,
         status,
         error = error.map(ToString::to_string),
         "addon request failed; retrying"
@@ -650,7 +666,32 @@ async fn write_response(
     Ok(())
 }
 
+fn access_touch_due(last_touch: Option<i64>, now: i64, min_interval_seconds: i64) -> bool {
+    last_touch.is_none_or(|last| now.saturating_sub(last) >= min_interval_seconds)
+}
+
 fn schedule_access_touch(cache_key: String, now: i64) {
+    {
+        let mut touches = ACCESS_TOUCHES
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !access_touch_due(
+            touches.get(&cache_key).copied(),
+            now,
+            ACCESS_TOUCH_MIN_INTERVAL_SECONDS,
+        ) {
+            return;
+        }
+        if touches.len() >= ACCESS_TOUCH_TRACKER_CAPACITY {
+            let cutoff = now.saturating_sub(ACCESS_TOUCH_MIN_INTERVAL_SECONDS);
+            touches.retain(|_, last| *last > cutoff);
+            if touches.len() >= ACCESS_TOUCH_TRACKER_CAPACITY {
+                touches.clear();
+            }
+        }
+        touches.insert(cache_key.clone(), now);
+    }
     spawn_on_runtime(async move {
         let Ok(conn) = get_db_conn().await else {
             return;
@@ -868,9 +909,10 @@ impl Drop for RevalidationGuard {
 #[cfg(test)]
 mod tests {
     use super::{
-        CATALOG_MAX_RETRIES, CacheRequest, HttpCacheEntry, ResourceKind, cache_key,
-        catalog_retry_delay, http_status_message, is_transient_http_status,
-        send_request_with_retry,
+        ACCESS_TOUCH_MIN_INTERVAL_SECONDS, CATALOG_MAX_RETRIES, CacheRequest, HttpCacheEntry,
+        IN_FLIGHT, ResourceKind, access_touch_due, cache_key, catalog_retry_delay,
+        http_status_message, in_flight_lock, is_transient_http_status, release_in_flight,
+        response_invalidates_cache, send_request_with_retry,
     };
     use base64::Engine as _;
     use http::Request;
@@ -1038,6 +1080,64 @@ mod tests {
         assert_eq!(first.len(), 64);
         assert_ne!(first, second);
         assert!(!first.contains("example.com"));
+    }
+
+    #[test]
+    fn access_timestamp_updates_are_coalesced_per_key() {
+        let now = 10_000;
+        assert!(access_touch_due(
+            None,
+            now,
+            ACCESS_TOUCH_MIN_INTERVAL_SECONDS
+        ));
+        assert!(!access_touch_due(
+            Some(now - ACCESS_TOUCH_MIN_INTERVAL_SECONDS + 1),
+            now,
+            ACCESS_TOUCH_MIN_INTERVAL_SECONDS
+        ));
+        assert!(access_touch_due(
+            Some(now - ACCESS_TOUCH_MIN_INTERVAL_SECONDS),
+            now,
+            ACCESS_TOUCH_MIN_INTERVAL_SECONDS
+        ));
+    }
+
+    #[test]
+    fn terminal_not_found_statuses_invalidate_cached_entries() {
+        assert!(response_invalidates_cache(404));
+        assert!(response_invalidates_cache(410));
+        assert!(!response_invalidates_cache(500));
+        assert!(!response_invalidates_cache(200));
+    }
+
+    #[test]
+    fn in_flight_locks_stay_while_waiters_hold_them_and_are_removed_after_release() {
+        let key = "in-flight-cleanup-unit-test";
+        let first = in_flight_lock(key);
+        let second = in_flight_lock(key);
+
+        release_in_flight(key, &first);
+        assert!(
+            IN_FLIGHT
+                .get()
+                .expect("in-flight map")
+                .lock()
+                .expect("in-flight map lock")
+                .contains_key(key),
+            "a clone held by a waiter must keep the lock map entry alive"
+        );
+
+        drop(first);
+        release_in_flight(key, &second);
+        assert!(
+            !IN_FLIGHT
+                .get()
+                .expect("in-flight map")
+                .lock()
+                .expect("in-flight map lock")
+                .contains_key(key),
+            "the last caller must remove its map entry"
+        );
     }
 
     #[test]

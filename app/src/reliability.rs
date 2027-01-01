@@ -17,6 +17,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 pub(crate) const SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+const JOURNAL_ROTATION_SAMPLE_INTERVAL: u32 = 120; // check the journal size about once an hour
 const MAX_RETAINED_SAMPLES: usize = 480; // 4 hours at 30 s; disk journal is rotated separately
 const GROWTH_WARMUP: Duration = Duration::from_secs(60);
 const GROWTH_STREAK_REQUIRED: u32 = 4;
@@ -137,6 +138,7 @@ struct InnerState {
     unclean_shutdowns: u32,
     growth_streak: u32,
     growth_warned: bool,
+    samples_since_rotation_check: u32,
     sampler: Sampler,
     task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -204,11 +206,11 @@ fn append_json_line(path: &Path, value: &impl Serialize) {
     }
 }
 
-fn rotate_if_needed(path: &Path) {
+fn rotate_if_exceeds(path: &Path, max_bytes: u64) {
     let Ok(metadata) = std::fs::metadata(path) else {
         return;
     };
-    if metadata.len() <= MAX_LOG_BYTES {
+    if metadata.len() <= max_bytes {
         return;
     }
     let rotated = path.with_extension("jsonl.1");
@@ -220,6 +222,10 @@ fn rotate_if_needed(path: &Path) {
     }
 }
 
+fn rotate_if_needed(path: &Path) {
+    rotate_if_exceeds(path, MAX_LOG_BYTES);
+}
+
 fn write_marker(marker: &SessionMarker) -> anyhow::Result<()> {
     let dir = reliability_dir();
     std::fs::create_dir_all(&dir)?;
@@ -227,9 +233,6 @@ fn write_marker(marker: &SessionMarker) -> anyhow::Result<()> {
     let temporary = dir.join(format!(".session-{}.tmp", uuid::Uuid::new_v4().simple()));
     let bytes = serde_json::to_vec_pretty(marker)?;
     std::fs::write(&temporary, bytes)?;
-    if path.exists() {
-        let _ = std::fs::remove_file(&path);
-    }
     if let Err(error) = std::fs::rename(&temporary, &path) {
         let _ = std::fs::remove_file(&temporary);
         return Err(error.into());
@@ -319,6 +322,7 @@ pub fn start(startup_ms: u64) {
         unclean_shutdowns,
         growth_streak: 0,
         growth_warned: false,
+        samples_since_rotation_check: 0,
         sampler,
         task: Some(tokio::spawn(monitor_loop())),
     });
@@ -336,50 +340,64 @@ async fn monitor_loop() {
 }
 
 fn record_sample() {
-    let mut state = lock_monitor();
-    let Some(inner) = state.inner.as_mut() else {
-        return;
-    };
-    let metrics = inner.sampler.sample();
-    let sample = ReliabilitySample {
-        timestamp: unix_timestamp(),
-        elapsed_secs: inner.started_instant.elapsed().as_secs(),
-        working_set_bytes: metrics.working_set_bytes,
-        private_bytes: metrics.private_bytes,
-        virtual_bytes: metrics.virtual_bytes,
-        cpu_percent: metrics.cpu_percent,
-        cpu_time_ms: metrics.cpu_time_ms,
-        threads: metrics.threads,
-        handles: metrics.handles,
-    };
-    inner.peak_working_set = inner.peak_working_set.max(sample.working_set_bytes);
-    inner.peak_cpu_percent = inner.peak_cpu_percent.max(sample.cpu_percent);
-    if inner.samples.len() >= MAX_RETAINED_SAMPLES {
-        inner.samples.remove(0);
-    }
-    inner.samples.push(sample.clone());
-    let warning = evaluate_growth(
-        inner.baseline_working_set,
-        sample.working_set_bytes,
-        inner.started_instant.elapsed() >= GROWTH_WARMUP,
-        &mut inner.growth_streak,
-        &mut inner.growth_warned,
-    );
-    if let Some(warning) = warning {
-        if !inner.warnings.contains(&warning) {
-            inner.warnings.push(warning.clone());
+    let (sample, trim_warning, rotate_journal) = {
+        let mut state = lock_monitor();
+        let Some(inner) = state.inner.as_mut() else {
+            return;
+        };
+        inner.samples_since_rotation_check = inner.samples_since_rotation_check.saturating_add(1);
+        let rotate_journal = inner.samples_since_rotation_check >= JOURNAL_ROTATION_SAMPLE_INTERVAL;
+        if rotate_journal {
+            inner.samples_since_rotation_check = 0;
         }
-        // Relieve decoded poster pressure automatically before logging the
-        // growth warning; the cache restores visible cards on demand.
+        let metrics = inner.sampler.sample();
+        let sample = ReliabilitySample {
+            timestamp: unix_timestamp(),
+            elapsed_secs: inner.started_instant.elapsed().as_secs(),
+            working_set_bytes: metrics.working_set_bytes,
+            private_bytes: metrics.private_bytes,
+            virtual_bytes: metrics.virtual_bytes,
+            cpu_percent: metrics.cpu_percent,
+            cpu_time_ms: metrics.cpu_time_ms,
+            threads: metrics.threads,
+            handles: metrics.handles,
+        };
+        inner.peak_working_set = inner.peak_working_set.max(sample.working_set_bytes);
+        inner.peak_cpu_percent = inner.peak_cpu_percent.max(sample.cpu_percent);
+        if inner.samples.len() >= MAX_RETAINED_SAMPLES {
+            inner.samples.remove(0);
+        }
+        inner.samples.push(sample.clone());
+        let warning = evaluate_growth(
+            inner.baseline_working_set,
+            sample.working_set_bytes,
+            inner.started_instant.elapsed() >= GROWTH_WARMUP,
+            &mut inner.growth_streak,
+            &mut inner.growth_warned,
+        );
+        let trim_warning = warning.map(|warning| {
+            if !inner.warnings.contains(&warning) {
+                inner.warnings.push(warning.clone());
+            }
+            (warning, inner.baseline_working_set)
+        });
+        (sample, trim_warning, rotate_journal)
+    };
+    if let Some((warning, baseline_bytes)) = trim_warning {
+        // Trim outside the monitor lock so telemetry reads/writes do not block
+        // while cached image buffers are invalidated.
         crate::image_cache::trim_memory_cache();
         tracing::warn!(
             working_set_bytes = sample.working_set_bytes,
-            baseline_bytes = inner.baseline_working_set,
+            baseline_bytes,
             "{warning}"
         );
     }
-    drop(state);
-    append_json_line(&samples_path(), &sample);
+    let path = samples_path();
+    append_json_line(&path, &sample);
+    if rotate_journal {
+        rotate_if_needed(&path);
+    }
 }
 
 /// Pure leak/growth heuristic: sustained growth over both an absolute floor
@@ -630,6 +648,34 @@ mod tests {
             let _ = evaluate_growth(baseline, above, true, &mut streak, &mut warned);
         }
         assert!(warned);
+    }
+
+    #[test]
+    fn oversized_reliability_journal_rotates_to_a_single_backup() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustystremio-reliability-rotate-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("samples.jsonl");
+        std::fs::write(&path, b"0123456789").expect("write journal");
+        rotate_if_exceeds(&path, 4);
+        assert!(!path.exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("samples.jsonl.1")).expect("rotated"),
+            "0123456789"
+        );
+        std::fs::write(&path, b"abcdef").expect("second journal");
+        rotate_if_exceeds(&path, 4);
+        assert!(!path.exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("samples.jsonl.1")).expect("rotated"),
+            "abcdef"
+        );
+        std::fs::write(&path, b"ok").expect("small journal");
+        rotate_if_exceeds(&path, 4);
+        assert!(path.exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

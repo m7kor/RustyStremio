@@ -77,20 +77,17 @@ async fn load_settings_for(profile_id: &str) -> RustySubsSettings {
     }
 }
 
-async fn save_settings_for(profile_id: &str, settings: &RustySubsSettings) {
-    let Ok(profile_id) = crate::profiles::ProfileId::parse(profile_id.to_owned()) else {
-        return;
-    };
+async fn save_settings_for(profile_id: &str, settings: &RustySubsSettings) -> Result<(), String> {
+    let profile_id = crate::profiles::ProfileId::parse(profile_id.to_owned())
+        .map_err(|error| error.to_string())?;
     let clean = sanitize_settings(settings.clone());
-    match serde_json::to_string(&clean) {
-        Ok(json) => {
-            if let Err(error) = crate::profiles::set_setting(&profile_id, SETTINGS_KEY, &json).await
-            {
-                tracing::warn!(%error, "failed to persist RustySubs settings");
-            }
-        }
-        Err(error) => tracing::warn!(%error, "failed to serialize RustySubs settings"),
-    }
+    let json = serde_json::to_string(&clean).map_err(|error| error.to_string())?;
+    crate::profiles::set_setting(&profile_id, SETTINGS_KEY, &json)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "failed to persist RustySubs settings");
+            error.to_string()
+        })
 }
 
 fn display_path(path: &Path) -> String {
@@ -201,7 +198,8 @@ fn update_player_status(ui: &slint::Weak<MainWindow>, text: impl Into<String>) {
     let ui = ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui.upgrade() {
-            ui.set_player_rustysubs_status(text.into());
+            ui.set_player_rustysubs_status(text.clone().into());
+            ui.set_rustysubs_status(text.into());
         }
     });
 }
@@ -241,22 +239,129 @@ struct PlaybackSubtitleQuery {
     query: library::MediaQuery,
     download_duration: f64,
     fps: f32,
+    imdb_id: Option<String>,
+}
+
+fn year_tokens(text: &str) -> Vec<u32> {
+    let bytes = text.as_bytes();
+    let mut years = Vec::new();
+    let mut index = 0usize;
+    while index + 4 <= bytes.len() {
+        if bytes[index..index + 4].iter().all(u8::is_ascii_digit) {
+            let before_ok = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
+            let after_ok = index + 4 == bytes.len() || !bytes[index + 4].is_ascii_alphanumeric();
+            if before_ok
+                && after_ok
+                && let Ok(year) = text[index..index + 4].parse::<u32>()
+                && (1900..=2100).contains(&year)
+            {
+                years.push(year);
+            }
+            index += 4;
+        } else {
+            index += 1;
+        }
+    }
+    years
 }
 
 fn extract_year_from_text(text: &str) -> u32 {
+    year_tokens(text).into_iter().next().unwrap_or(0)
+}
+
+fn extract_release_year_from_source(text: &str) -> u32 {
+    year_tokens(text).into_iter().last().unwrap_or(0)
+}
+
+fn extract_imdb_id(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
-    for index in 0..bytes.len().saturating_sub(3) {
-        if bytes[index].is_ascii_digit()
-            && bytes[index + 1].is_ascii_digit()
-            && bytes[index + 2].is_ascii_digit()
-            && bytes[index + 3].is_ascii_digit()
-            && let Ok(year) = text[index..index + 4].parse::<u32>()
-            && (1900..=2100).contains(&year)
+    for index in 0..bytes.len().saturating_sub(7) {
+        if (bytes[index] == b't' || bytes[index] == b'T')
+            && (bytes[index + 1] == b't' || bytes[index + 1] == b'T')
+            && (index == 0 || !bytes[index - 1].is_ascii_alphanumeric())
         {
-            return year;
+            let digits_start = index + 2;
+            let mut end = digits_start;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end - digits_start >= 7 {
+                return Some(text[index..end].to_ascii_lowercase());
+            }
         }
     }
-    0
+    None
+}
+
+fn regex_title_cut() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)(?:\bS\d{1,2}E\d{1,4}\b|\bS\d{1,2}\b|\bSeason[ ._-]*\d{1,2}\b|\b\d{1,2}x\d{1,4}\b|\bEpisode[ ._-]*\d{1,4}\b|\s-\s0*\d{1,4}(?:\s|$)|\b(?:480p|576p|720p|1080p|1080i|2160p|4K|WEB[- .]?DL|WEBRip|Blu[- .]?Ray|BRRip|BDRip|HDTV|DVDRip|REMUX|x264|x265|H\.?264|H\.?265|HEVC|AVC|10bit|8bit|HDR|DV)\b)",
+        )
+        .expect("title cut regex")
+    })
+}
+
+fn title_from_source_name(source_name: &str) -> Option<String> {
+    let mut text = source_name.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let parsed_segment = url::Url::parse(text)
+        .ok()
+        .filter(|parsed| matches!(parsed.scheme(), "http" | "https" | "file"))
+        .and_then(|parsed| {
+            parsed
+                .path_segments()
+                .and_then(|mut segments| segments.next_back())
+                .filter(|segment| !segment.is_empty())
+                .map(ToOwned::to_owned)
+        });
+    if let Some(segment) = parsed_segment.as_deref() {
+        text = segment;
+    }
+    static LEADING_BRACKET: OnceLock<regex::Regex> = OnceLock::new();
+    let leading = LEADING_BRACKET.get_or_init(|| {
+        regex::Regex::new(r"^(?:\s*[\[\(\{][^\]\)\}]*[\]\)\}])+").expect("leading tags regex")
+    });
+    let without_leading = leading.replace(text, "");
+    static EXTENSION: OnceLock<regex::Regex> = OnceLock::new();
+    let extension = EXTENSION.get_or_init(|| {
+        regex::Regex::new(r"(?i)\.(?:mkv|mp4|avi|mov|wmv|webm|m4v|ts|m2ts|srt|ass|ssa|vtt)$")
+            .expect("extension regex")
+    });
+    let stem = extension.replace(without_leading.trim(), "");
+    let spaced = stem.replace(['_', '.'], " ");
+    let cut_at = regex_title_cut()
+        .find(&spaced)
+        .map(|found| found.start())
+        .unwrap_or(spaced.len());
+    let mut title = spaced[..cut_at].to_owned();
+    static TRAILING_YEAR: OnceLock<regex::Regex> = OnceLock::new();
+    let trailing_year = TRAILING_YEAR.get_or_init(|| {
+        regex::Regex::new(r"(?i)(?:^|[ ._-])(?:19|20)\d{2}\s*$").expect("trailing year regex")
+    });
+    if let Some(found) = trailing_year.find(&title) {
+        title.truncate(found.start());
+    }
+    let title = title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(|character: char| {
+            character.is_whitespace()
+                || matches!(
+                    character,
+                    '-' | '_' | '.' | '(' | ')' | '[' | ']' | '{' | '}'
+                )
+        })
+        .to_owned();
+    let chars = title.chars().count();
+    if !(2..=80).contains(&chars) || !title.chars().any(char::is_alphabetic) {
+        return None;
+    }
+    Some(title)
 }
 
 fn parse_episode_from_id(id: &str) -> (u32, u32) {
@@ -431,33 +536,31 @@ fn playback_subtitle_query(
     let year = preview
         .released
         .map(|date| date.format("%Y").to_string().parse::<u32>().unwrap_or(0))
+        .filter(|year| *year > 0)
         .or_else(|| preview.release_info.as_deref().map(extract_year_from_text))
-        .unwrap_or_else(|| extract_year_from_text(&source_name));
+        .filter(|year| *year > 0)
+        .unwrap_or_else(|| extract_release_year_from_source(&source_name));
     let fps = regex_fps()
         .captures(&source_name)
         .and_then(|caps| caps.get(1).and_then(|m| m.as_str().parse::<f32>().ok()))
         .unwrap_or(0.0);
+    let imdb_id = extract_imdb_id(selected_id)
+        .or_else(|| extract_imdb_id(&preview.id))
+        .or_else(|| video_id.as_deref().and_then(extract_imdb_id));
     let mut aliases = Vec::new();
     for key in [Some(selected_id), Some(preview.id.as_str())]
         .into_iter()
         .flatten()
     {
-        if let Some(library_item) = model.ctx.library.items.get(key)
-            && !library_item.name.eq_ignore_ascii_case(&preview.name)
-            && !aliases
-                .iter()
-                .any(|alias: &String| alias.eq_ignore_ascii_case(&library_item.name))
-        {
-            aliases.push(library_item.name.clone());
+        if let Some(library_item) = model.ctx.library.items.get(key) {
+            push_title_alias(&mut aliases, &preview.name, &library_item.name);
         }
     }
-    if let Some(library_item) = player.library_item.as_ref()
-        && !library_item.name.eq_ignore_ascii_case(&preview.name)
-        && !aliases
-            .iter()
-            .any(|alias| alias.eq_ignore_ascii_case(&library_item.name))
-    {
-        aliases.push(library_item.name.clone());
+    if let Some(library_item) = player.library_item.as_ref() {
+        push_title_alias(&mut aliases, &preview.name, &library_item.name);
+    }
+    if let Some(source_title) = title_from_source_name(&source_name) {
+        push_title_alias(&mut aliases, &preview.name, &source_title);
     }
     Some(PlaybackSubtitleQuery {
         query: library::MediaQuery {
@@ -475,7 +578,22 @@ fn playback_subtitle_query(
             0.0
         },
         fps,
+        imdb_id,
     })
+}
+
+fn push_title_alias(aliases: &mut Vec<String>, primary: &str, alias: &str) {
+    let alias = alias.trim();
+    let key = library::normalize_title_key(alias);
+    if key.len() < 2
+        || alias.eq_ignore_ascii_case(primary)
+        || aliases
+            .iter()
+            .any(|existing| library::normalize_title_key(existing) == key)
+    {
+        return;
+    }
+    aliases.push(alias.to_owned());
 }
 
 fn regex_fps() -> &'static regex::Regex {
@@ -502,6 +620,7 @@ fn to_subdl_query(playback: &PlaybackSubtitleQuery) -> subdl::SubdlQuery {
             .unwrap_or_default()
             .to_owned(),
         source_name: playback.query.source_name.clone(),
+        imdb_id: playback.imdb_id.clone(),
     }
 }
 
@@ -646,6 +765,15 @@ fn clear_key_input(ui_weak: &slint::Weak<MainWindow>) {
     });
 }
 
+fn set_scanning(ui_weak: &slint::Weak<MainWindow>, scanning: bool) {
+    let ui_weak = ui_weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_rustysubs_scanning(scanning);
+        }
+    });
+}
+
 pub(crate) fn install(ui: &MainWindow) {
     let ui_weak = ui.as_weak();
     ui.on_rustysubs_refresh({
@@ -654,10 +782,12 @@ pub(crate) fn install(ui: &MainWindow) {
             let ui_weak = ui_weak.clone();
             tokio::spawn(async move {
                 let Some(profile_id) = active_profile_id().await else {
+                    set_status(&ui_weak, "Profile is not ready yet.");
                     return;
                 };
                 let connected = subdl_key_for(&profile_id).await.is_some();
                 let (settings, index) = load_or_scan_library().await;
+                let count = index.as_ref().map(|index| index.items.len()).unwrap_or(0);
                 let voice = load_voice_sync_for_active_profile().await;
                 let ui_voice = ui_weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
@@ -665,7 +795,19 @@ pub(crate) fn install(ui: &MainWindow) {
                         ui.set_rustysubs_voice_sync(voice);
                     }
                 });
-                project_state(&ui_weak, settings, connected, index, None);
+                let summary = if !connected && settings.roots.is_empty() {
+                    "Get started: add a subtitle folder or connect SubDL.".to_owned()
+                } else if !connected {
+                    format!(
+                        "Local library ready: {count} Arabic subtitles indexed. Connect SubDL for automatic downloads."
+                    )
+                } else if count == 0 {
+                    "SubDL connected. Add folders or press F4 during playback to fetch Arabic subtitles."
+                        .to_owned()
+                } else {
+                    format!("Ready · SubDL connected · {count} local Arabic subtitles indexed.")
+                };
+                project_state(&ui_weak, settings, connected, index, Some(summary));
             });
         }
     });
@@ -681,6 +823,7 @@ pub(crate) fn install(ui: &MainWindow) {
         let ui_weak = ui_weak.clone();
         tokio::spawn(async move {
             let Some(profile_id) = active_profile_id().await else {
+                set_status(&ui_weak, "Profile is not ready yet.");
                 return;
             };
             match subdl::validate_key(&key).await {
@@ -688,19 +831,25 @@ pub(crate) fn install(ui: &MainWindow) {
                     Ok(()) => {
                         clear_key_input(&ui_weak);
                         pipeline::clear_failures();
-                        set_status(&ui_weak, "SubDL connected. Arabic subtitles are ready.");
                         crate::toast::success_weak(ui_weak.clone(), "SubDL connected");
                         let (settings, index) = load_or_scan_library().await;
-                        project_state(&ui_weak, settings, true, index, None);
+                        project_state(
+                            &ui_weak,
+                            settings,
+                            true,
+                            index,
+                            Some("SubDL connected. Arabic subtitles are ready.".to_owned()),
+                        );
                     }
-                    Err(_) => {
-                        clear_key_input(&ui_weak);
-                        set_status(&ui_weak, "Could not save the SubDL key in the OS vault.");
+                    Err(error) => {
+                        set_status(
+                            &ui_weak,
+                            format!("Could not save the SubDL key in the OS vault: {error}"),
+                        );
                     }
                 },
                 Err(error) => {
-                    clear_key_input(&ui_weak);
-                    set_status(&ui_weak, format!("{error}"));
+                    set_status(&ui_weak, error.to_string());
                 }
             }
         });
@@ -711,16 +860,24 @@ pub(crate) fn install(ui: &MainWindow) {
         let ui_weak = ui_weak.clone();
         tokio::spawn(async move {
             let Some(profile_id) = active_profile_id().await else {
+                set_status(&ui_weak, "Profile is not ready yet.");
                 return;
             };
             match remove_subdl_key(&profile_id).await {
                 Ok(()) => {
                     pipeline::clear_failures();
-                    set_status(&ui_weak, "SubDL key removed from this device.");
                     let (settings, index) = load_or_scan_library().await;
-                    project_state(&ui_weak, settings, false, index, None);
+                    project_state(
+                        &ui_weak,
+                        settings,
+                        false,
+                        index,
+                        Some("SubDL key removed from this device.".to_owned()),
+                    );
                 }
-                Err(_) => set_status(&ui_weak, "Could not remove the SubDL key."),
+                Err(error) => {
+                    set_status(&ui_weak, format!("Could not remove the SubDL key: {error}"))
+                }
             }
         });
     });
@@ -733,13 +890,38 @@ pub(crate) fn install(ui: &MainWindow) {
                 return;
             };
             let mut settings = load_settings_for(&profile_id).await;
+            let previous = settings.auto_download;
             settings.auto_download = enabled;
-            save_settings_for(&profile_id, &settings).await;
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    ui.set_rustysubs_auto_download(enabled);
+            match save_settings_for(&profile_id, &settings).await {
+                Ok(()) => {
+                    let ui_weak_update = ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_weak_update.upgrade() {
+                            ui.set_rustysubs_auto_download(enabled);
+                        }
+                    });
+                    set_status(
+                        &ui_weak,
+                        if enabled {
+                            "Auto-download enabled. Press F4 during playback to fetch immediately."
+                        } else {
+                            "Auto-download disabled. Press F4 to fetch manually."
+                        },
+                    );
                 }
-            });
+                Err(error) => {
+                    let ui_weak_update = ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_weak_update.upgrade() {
+                            ui.set_rustysubs_auto_download(previous);
+                        }
+                    });
+                    set_status(
+                        &ui_weak,
+                        format!("Could not save RustySubs settings: {error}"),
+                    );
+                }
+            }
         });
     });
 
@@ -751,13 +933,38 @@ pub(crate) fn install(ui: &MainWindow) {
                 return;
             };
             let mut settings = load_settings_for(&profile_id).await;
+            let previous = settings.prefer_local;
             settings.prefer_local = enabled;
-            save_settings_for(&profile_id, &settings).await;
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    ui.set_rustysubs_prefer_local(enabled);
+            match save_settings_for(&profile_id, &settings).await {
+                Ok(()) => {
+                    let ui_weak_update = ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_weak_update.upgrade() {
+                            ui.set_rustysubs_prefer_local(enabled);
+                        }
+                    });
+                    set_status(
+                        &ui_weak,
+                        if enabled {
+                            "Local library checked before SubDL."
+                        } else {
+                            "SubDL checked before the local library."
+                        },
+                    );
                 }
-            });
+                Err(error) => {
+                    let ui_weak_update = ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_weak_update.upgrade() {
+                            ui.set_rustysubs_prefer_local(previous);
+                        }
+                    });
+                    set_status(
+                        &ui_weak,
+                        format!("Could not save RustySubs settings: {error}"),
+                    );
+                }
+            }
         });
     });
 
@@ -769,13 +976,38 @@ pub(crate) fn install(ui: &MainWindow) {
                 return;
             };
             let mut settings = load_settings_for(&profile_id).await;
+            let previous = settings.save_to_library;
             settings.save_to_library = enabled;
-            save_settings_for(&profile_id, &settings).await;
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    ui.set_rustysubs_save_to_library(enabled);
+            match save_settings_for(&profile_id, &settings).await {
+                Ok(()) => {
+                    let ui_weak_update = ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_weak_update.upgrade() {
+                            ui.set_rustysubs_save_to_library(enabled);
+                        }
+                    });
+                    set_status(
+                        &ui_weak,
+                        if enabled {
+                            "Downloads will also be saved into the first library folder under Movies/Shows."
+                        } else {
+                            "Downloads will only be kept in the subtitle cache."
+                        },
+                    );
                 }
-            });
+                Err(error) => {
+                    let ui_weak_update = ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_weak_update.upgrade() {
+                            ui.set_rustysubs_save_to_library(previous);
+                        }
+                    });
+                    set_status(
+                        &ui_weak,
+                        format!("Could not save RustySubs settings: {error}"),
+                    );
+                }
+            }
         });
     });
 
@@ -786,12 +1018,21 @@ pub(crate) fn install(ui: &MainWindow) {
             let mut sync = crate::subtitle_sync::load_sync_for_active_profile().await;
             sync.voice_sync = enabled;
             crate::subtitle_sync::save_sync_for_active_profile(sync).await;
+            let ui_weak_update = ui_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak.upgrade() {
+                if let Some(ui) = ui_weak_update.upgrade() {
                     ui.set_rustysubs_voice_sync(enabled);
                     ui.set_player_subtitle_voice_sync(enabled);
                 }
             });
+            set_status(
+                &ui_weak,
+                if enabled {
+                    "Voice sync enabled for automatic subtitle timing."
+                } else {
+                    "Voice sync disabled. Cue-based and embedded sync still run."
+                },
+            );
         });
     });
 
@@ -807,23 +1048,38 @@ pub(crate) fn install(ui: &MainWindow) {
                 return;
             };
             let Some(profile_id) = active_profile_id().await else {
+                set_status(&ui_weak, "Profile is not ready yet.");
                 return;
             };
             let mut settings = load_settings_for(&profile_id).await;
+            let before = settings.roots.len();
             settings
                 .roots
                 .push(directory.to_string_lossy().into_owned());
             settings = sanitize_settings(settings);
-            save_settings_for(&profile_id, &settings).await;
+            if settings.roots.len() == before {
+                set_status(&ui_weak, "That folder is already in your subtitle library.");
+                return;
+            }
+            if let Err(error) = save_settings_for(&profile_id, &settings).await {
+                set_status(
+                    &ui_weak,
+                    format!("Could not save the folder in RustySubs: {error}"),
+                );
+                return;
+            }
             cache::invalidate_provider(&data_cache_dir(), "Local library");
             let connected = subdl_key_for(&profile_id).await.is_some();
             let (_, index) = scan_active_library().await;
+            let count = index.as_ref().map(|index| index.items.len()).unwrap_or(0);
             project_state(
                 &ui_weak,
                 settings,
                 connected,
                 index,
-                Some("Folder added and scanned.".to_owned()),
+                Some(format!(
+                    "Folder added and scanned: {count} Arabic subtitles indexed."
+                )),
             );
         });
     });
@@ -834,20 +1090,28 @@ pub(crate) fn install(ui: &MainWindow) {
         let ui_weak = ui_weak.clone();
         tokio::spawn(async move {
             let Some(profile_id) = active_profile_id().await else {
+                set_status(&ui_weak, "Profile is not ready yet.");
                 return;
             };
             let mut settings = load_settings_for(&profile_id).await;
             settings.roots.retain(|root| root != &path);
-            save_settings_for(&profile_id, &settings).await;
+            if let Err(error) = save_settings_for(&profile_id, &settings).await {
+                set_status(
+                    &ui_weak,
+                    format!("Could not save the folder change: {error}"),
+                );
+                return;
+            }
             cache::invalidate_provider(&data_cache_dir(), "Local library");
             let connected = subdl_key_for(&profile_id).await.is_some();
             let (_, index) = scan_active_library().await;
+            let count = index.as_ref().map(|index| index.items.len()).unwrap_or(0);
             project_state(
                 &ui_weak,
                 settings,
                 connected,
                 index,
-                Some("Folder removed.".to_owned()),
+                Some(format!("Folder removed: {count} Arabic subtitles indexed.")),
             );
         });
     });
@@ -855,38 +1119,26 @@ pub(crate) fn install(ui: &MainWindow) {
     let ui_weak = ui.as_weak();
     ui.on_rustysubs_scan(move || {
         let ui_weak = ui_weak.clone();
-        {
-            let ui_weak = ui_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    ui.set_rustysubs_scanning(true);
-                    ui.set_rustysubs_status("Scanning subtitle folders...".into());
-                }
-            });
-        }
+        set_scanning(&ui_weak, true);
+        set_status(&ui_weak, "Scanning subtitle folders...");
         tokio::spawn(async move {
             let Some(profile_id) = active_profile_id().await else {
+                set_scanning(&ui_weak, false);
+                set_status(&ui_weak, "Profile is not ready yet.");
                 return;
             };
             let connected = subdl_key_for(&profile_id).await.is_some();
             cache::invalidate_provider(&data_cache_dir(), "Local library");
             let (settings, index) = scan_active_library().await;
-            let count = index.as_ref().map(|index| index.items.len()).unwrap_or(0);
-            {
-                let ui_weak = ui_weak.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_weak.upgrade() {
-                        ui.set_rustysubs_scanning(false);
-                    }
-                });
-            }
-            project_state(
-                &ui_weak,
-                settings,
-                connected,
-                index,
-                Some(format!("Library ready: {count} subtitles indexed.")),
-            );
+            set_scanning(&ui_weak, false);
+            let status = match index.as_ref() {
+                Some(index) => format!(
+                    "Library ready: {} Arabic subtitles indexed.",
+                    index.items.len()
+                ),
+                None => "Library scan failed or was interrupted.".to_owned(),
+            };
+            project_state(&ui_weak, settings, connected, index, Some(status));
         });
     });
 
@@ -914,12 +1166,21 @@ pub(crate) fn install(ui: &MainWindow) {
                 tokio::task::spawn_blocking(move || cache::clear_download_cache(&cache_root)).await;
             pipeline::clear_failures();
             let Some(profile_id) = active_profile_id().await else {
+                set_status(&ui_weak, "Subtitle cache cleared.");
                 return;
             };
             let connected = subdl_key_for(&profile_id).await.is_some();
             let (settings, index) = load_or_scan_library().await;
-            set_status(&ui_weak, "Subtitle cache cleared.");
-            project_state(&ui_weak, settings, connected, index, None);
+            project_state(
+                &ui_weak,
+                settings,
+                connected,
+                index,
+                Some(
+                    "Subtitle cache cleared. Downloads will be fetched again when needed."
+                        .to_owned(),
+                ),
+            );
         });
     });
 }
@@ -1050,12 +1311,39 @@ async fn find_local_match(
 
 fn normalize_track_path(value: &str) -> String {
     let stripped = crate::mpv_subtitles::strip_windows_verbatim_prefix(value);
-    let normalized = stripped.replace('\\', "/");
+    let resolved = if stripped.to_ascii_lowercase().starts_with("file:") {
+        url::Url::parse(&stripped)
+            .ok()
+            .and_then(|parsed| parsed.to_file_path().ok())
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or(stripped)
+    } else {
+        stripped
+    };
+    let normalized = resolved.replace('\\', "/");
     if cfg!(windows) {
         normalized.to_ascii_lowercase()
     } else {
         normalized
     }
+}
+
+fn external_track_id_for_url(
+    state: &playback_mpv::PlaybackState,
+    subtitle_url: &str,
+) -> Option<String> {
+    let target = normalize_track_path(subtitle_url);
+    state
+        .subtitle_tracks
+        .iter()
+        .find(|track| {
+            track.external
+                && track
+                    .source_url
+                    .as_deref()
+                    .is_some_and(|source| normalize_track_path(source) == target)
+        })
+        .map(|track| track.id.clone())
 }
 
 async fn wait_for_subtitle_selection(
@@ -1066,7 +1354,7 @@ async fn wait_for_subtitle_selection(
     subtitle_url: &str,
 ) -> bool {
     let target = normalize_track_path(subtitle_url);
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(1600);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
     loop {
         if !playback_is_current(session, generation, media_url) {
             return false;
@@ -1114,7 +1402,29 @@ pub(crate) async fn maybe_provision_for_playback(
     let Some(controller) = controller.get().cloned() else {
         return;
     };
-    provision_for_playback(session, state_slot, controller, core, ui, false).await;
+    let generation = {
+        let guard = crate::mpv_session::lock_session(&session);
+        guard.playback_generation
+    };
+    provision_for_playback(
+        session.clone(),
+        state_slot.clone(),
+        controller.clone(),
+        core.clone(),
+        ui.clone(),
+        false,
+    )
+    .await;
+    let _ = crate::mpv_integration::schedule_subtitle_auto_sync_when_ready(
+        session,
+        state_slot,
+        controller,
+        core,
+        ui,
+        generation,
+        Duration::from_millis(2500),
+    )
+    .await;
 }
 
 pub(crate) async fn fetch_subtitles_now(
@@ -1124,7 +1434,31 @@ pub(crate) async fn fetch_subtitles_now(
     core: Arc<Runtime<DesktopEnv, AppModel>>,
     ui: slint::Weak<MainWindow>,
 ) {
-    provision_for_playback(session, state_slot, controller, core, ui, true).await;
+    let generation = {
+        let guard = crate::mpv_session::lock_session(&session);
+        guard.playback_generation
+    };
+    let selected = provision_for_playback(
+        session.clone(),
+        state_slot.clone(),
+        controller.clone(),
+        core.clone(),
+        ui.clone(),
+        true,
+    )
+    .await;
+    if selected {
+        let _ = crate::mpv_integration::schedule_subtitle_auto_sync_when_ready(
+            session,
+            state_slot,
+            controller,
+            core,
+            ui,
+            generation,
+            Duration::from_millis(2000),
+        )
+        .await;
+    }
 }
 
 async fn provision_for_playback(
@@ -1134,13 +1468,17 @@ async fn provision_for_playback(
     core: Arc<Runtime<DesktopEnv, AppModel>>,
     ui: slint::Weak<MainWindow>,
     manual: bool,
-) {
+) -> bool {
     let (generation, media_url) = {
         let guard = crate::mpv_session::lock_session(&session);
         (guard.playback_generation, guard.url.clone())
     };
     let Some(media_url) = media_url else {
-        return;
+        if manual {
+            pipeline::record_skipped("Manual fetch with no active playback");
+            publish_attempt(&ui, "RustySubs: start a movie or episode first.");
+        }
+        return false;
     };
     if manual {
         update_player_status(&ui, "RustySubs: fetching Arabic subtitle (F4)...");
@@ -1152,36 +1490,55 @@ async fn provision_for_playback(
     // Metadata can still be resolving when a local/library file opens; retry
     // briefly while the same playback generation remains active.
     let mut playback_query = None;
-    for attempt in 0..8 {
+    for attempt in 0..12 {
+        if !playback_is_current(&session, generation, &media_url) {
+            return false;
+        }
         if let Some(query) =
             playback_subtitle_query(&core, &media_url, filename_hint.as_deref(), duration_secs)
         {
             playback_query = Some(query);
             break;
         }
-        if attempt == 7 {
+        if attempt == 11 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
-        if !playback_is_current(&session, generation, &media_url) {
-            return;
-        }
     }
     let Some(playback_query) = playback_query else {
         tracing::debug!("RustySubs: metadata unavailable for subtitle provisioning");
         pipeline::record_failure("Metadata", "metadata unavailable for playback");
-        update_player_status(&ui, "RustySubs: metadata unavailable.");
-        update_diagnostics_ui(&ui);
-        return;
+        publish_attempt(
+            &ui,
+            "RustySubs: metadata unavailable. Open a movie or episode from the catalog.",
+        );
+        return false;
     };
     let Some(profile_id) = active_profile_id().await else {
-        return;
+        if manual {
+            publish_attempt(&ui, "RustySubs: profile is not ready yet.");
+        }
+        return false;
     };
     let settings = load_settings_for(&profile_id).await;
     if !manual && !settings.prefer_local && !settings.auto_download {
         pipeline::record_skipped("RustySubs disabled for this profile");
-        publish_attempt(&ui, "RustySubs: disabled");
-        return;
+        publish_attempt(&ui, "RustySubs: disabled in settings.");
+        return false;
+    }
+    if !manual {
+        let active_arabic = {
+            let snapshot = crate::mpv_session::read_state(&state_slot);
+            crate::mpv_subtitles::active_arabic_subtitle_label(&snapshot)
+        };
+        if let Some(label) = active_arabic {
+            pipeline::record_skipped(&format!("Arabic subtitle already active: {label}"));
+            publish_attempt(
+                &ui,
+                format!("RustySubs: Arabic subtitle already active ({label})."),
+            );
+            return false;
+        }
     }
 
     let fingerprint = cache::ResolutionFingerprint::new(
@@ -1189,7 +1546,8 @@ async fn provision_for_playback(
         &settings,
         playback_query.download_duration,
         playback_query.fps,
-    );
+    )
+    .with_profile(&profile_id);
     let failure_key = format!("{}:{}", profile_id, fingerprint.key());
     let cache_root = data_cache_dir();
     let library_root = library_cache_root(&cache_root, &profile_id);
@@ -1198,10 +1556,11 @@ async fn provision_for_playback(
 
     let mut resolved = lookup_cached_resolution(cache_root.clone(), fingerprint.clone()).await;
     let mut from_cache = resolved.is_some();
+    let mut saved_library_path: Option<PathBuf> = None;
     if resolved.is_none() {
         let _flight = pipeline::acquire_single_flight(&fingerprint.key()).await;
         if !playback_is_current(&session, generation, &media_url) {
-            return;
+            return false;
         }
         resolved = lookup_cached_resolution(cache_root.clone(), fingerprint.clone()).await;
         from_cache = resolved.is_some();
@@ -1228,14 +1587,18 @@ async fn provision_for_playback(
                 let error = class.message();
                 pipeline::record_failure("SubDL", &format!("{error} (recent failure)"));
                 publish_attempt(&ui, format!("RustySubs: {error}"));
-                return;
+                return false;
             }
             match subdl_key_for(&profile_id).await {
                 Some(api_key) => {
                     update_player_status(&ui, "RustySubs: searching SubDL...");
                     let download_query = to_subdl_query(&playback_query);
                     let save_root = if settings.save_to_library {
-                        settings.roots.first().map(PathBuf::from)
+                        settings
+                            .roots
+                            .iter()
+                            .map(PathBuf::from)
+                            .find(|path| path.is_dir())
                     } else {
                         None
                     };
@@ -1248,19 +1611,25 @@ async fn provision_for_playback(
                             !playback_is_current(&cancel_session, generation, &cancel_media_url)
                         },
                     );
+                    let mut saved_to_library = None;
                     let search_result = async {
                         let download = search.await?;
                         let stats = formats::inspect_subtitle_bytes(&download.bytes)
                             .ok()
                             .map(|inspected| inspected.stats)
                             .unwrap_or_default();
-                        if let Some(root) = save_root {
-                            let _ = library::save_download_to_library(
-                                &root,
+                        if let Some(root) = save_root.as_deref() {
+                            match library::save_download_to_library(
+                                root,
                                 &playback_query.query,
                                 &download.bytes,
                                 &download.format,
-                            );
+                            ) {
+                                Some(path) => saved_to_library = Some(path),
+                                None => tracing::warn!(
+                                    "RustySubs could not save downloaded subtitle to library folder"
+                                ),
+                            }
                         }
                         let label = format!("RustySubs · {}", download.label);
                         Ok::<cache::ResolvedSubtitle, subdl::SubdlError>(cache::ResolvedSubtitle {
@@ -1275,11 +1644,14 @@ async fn provision_for_playback(
                     }
                     .await;
                     if !playback_is_current(&session, generation, &media_url) {
-                        return;
+                        return false;
                     }
                     match search_result {
                         Ok(found) => {
                             pipeline::clear_failures();
+                            if let Some(path) = saved_to_library.as_ref() {
+                                tracing::info!(path = %display_path(path), "RustySubs saved subtitle to library");
+                            }
                             remember_resolution(
                                 cache_root.clone(),
                                 fingerprint.clone(),
@@ -1288,6 +1660,7 @@ async fn provision_for_playback(
                             )
                             .await;
                             resolved = Some(found);
+                            saved_library_path = saved_to_library;
                         }
                         Err(error) => {
                             let error_text = error.to_string();
@@ -1309,14 +1682,14 @@ async fn provision_for_playback(
                             tracing::warn!(error = %error_text, "RustySubs SubDL provisioning failed");
                             pipeline::record_failure("SubDL", &error_text);
                             publish_attempt(&ui, format!("RustySubs: {error_text}"));
-                            return;
+                            return false;
                         }
                     }
                 }
                 None => {
                     pipeline::record_failure("SubDL", "API key not connected");
                     publish_attempt(&ui, "RustySubs: add a SubDL key in RustySubs settings.");
-                    return;
+                    return false;
                 }
             }
         }
@@ -1325,15 +1698,18 @@ async fn provision_for_playback(
     let Some(resolved) = resolved else {
         if !settings.auto_download {
             pipeline::record_failure("Local library", "no matching Arabic subtitle");
-            publish_attempt(&ui, "RustySubs: no matching local Arabic subtitle.");
+            publish_attempt(
+                &ui,
+                "RustySubs: no matching local Arabic subtitle. Press F4 to try SubDL or add a folder.",
+            );
         } else {
             pipeline::record_failure("RustySubs", "no matching Arabic subtitle");
-            update_diagnostics_ui(&ui);
+            publish_attempt(&ui, "RustySubs: no matching Arabic subtitle found.");
         }
-        return;
+        return false;
     };
     if !playback_is_current(&session, generation, &media_url) {
-        return;
+        return false;
     }
 
     let store_root = cache_root;
@@ -1348,7 +1724,7 @@ async fn provision_for_playback(
     let Some((_content_hash, cache_path)) = stored else {
         pipeline::record_failure("Cache", "could not store subtitle file");
         publish_attempt(&ui, "RustySubs: could not store subtitle file.");
-        return;
+        return false;
     };
 
     tracing::info!(
@@ -1366,11 +1742,16 @@ async fn provision_for_playback(
         from_cache,
     );
     let loaded_status = format!(
-        "RustySubs: loaded {} · {} cues · {:.0}% Arabic{}",
+        "RustySubs: loaded {} · {} cues · {:.0}% Arabic{}{}",
         resolved.label,
         resolved.cues,
         resolved.arabic_ratio.clamp(0.0, 1.0) * 100.0,
-        if from_cache { " (cached)" } else { "" }
+        if from_cache { " (cached)" } else { "" },
+        if saved_library_path.is_some() {
+            " · saved to library"
+        } else {
+            ""
+        }
     );
     publish_attempt(&ui, loaded_status);
 
@@ -1392,45 +1773,83 @@ async fn provision_for_playback(
         }
     };
     if !should_send {
-        return;
+        return false;
     }
-    if manual && already_loaded {
-        publish_attempt(&ui, "RustySubs: subtitle already loaded (F4)");
-        return;
+    let player_controller = controller;
+    if already_loaded {
+        if manual {
+            let existing_track = {
+                let snapshot = crate::mpv_session::read_state(&state_slot);
+                external_track_id_for_url(&snapshot, &subtitle.url)
+            };
+            if let Some(track_id) = existing_track {
+                if let Err(error) = player_controller.send(
+                    playback_mpv::PlaybackCommand::SetSubtitleTrack(Some(track_id)),
+                ) {
+                    let detail = format!("could not select existing subtitle: {error}");
+                    pipeline::record_failure("Playback", &detail);
+                    publish_attempt(&ui, format!("RustySubs: {detail}."));
+                    return false;
+                }
+                let selected = wait_for_subtitle_selection(
+                    &state_slot,
+                    &session,
+                    generation,
+                    &media_url,
+                    &subtitle.url,
+                )
+                .await;
+                if !playback_is_current(&session, generation, &media_url) {
+                    return false;
+                }
+                publish_attempt(
+                    &ui,
+                    if selected {
+                        "RustySubs: selected existing Arabic subtitle (F4)"
+                    } else {
+                        "RustySubs: could not confirm subtitle selection (F4)"
+                    },
+                );
+                return selected;
+            }
+            publish_attempt(&ui, "RustySubs: subtitle already loaded (F4)");
+        }
+        return false;
     }
     crate::mpv_subtitles::record_subtitle_origins(std::slice::from_ref(&subtitle));
-    let player_controller = controller;
-    crate::mpv_session::log_command(player_controller.send(
-        playback_mpv::PlaybackCommand::AddSubtitle {
-            url: subtitle.url.clone(),
-            title: subtitle.title.clone(),
-            language: subtitle.language.clone(),
-            select: true,
-            request_id: None,
-        },
-    ));
+    if let Err(error) = player_controller.send(playback_mpv::PlaybackCommand::AddSubtitle {
+        url: subtitle.url.clone(),
+        title: subtitle.title.clone(),
+        language: subtitle.language.clone(),
+        select: true,
+        request_id: None,
+    }) {
+        {
+            let mut guard = crate::mpv_session::lock_session(&session);
+            if guard.playback_generation == generation {
+                guard.loaded_subtitle_urls.remove(&subtitle.url);
+            }
+        }
+        let detail = format!("could not add subtitle to player: {error}");
+        pipeline::record_failure("Playback", &detail);
+        publish_attempt(&ui, format!("RustySubs: {detail}."));
+        return false;
+    }
     let selected =
         wait_for_subtitle_selection(&state_slot, &session, generation, &media_url, &subtitle.url)
             .await;
+    if !playback_is_current(&session, generation, &media_url) {
+        return false;
+    }
     if !selected {
         tracing::debug!("RustySubs: timed out waiting for mpv subtitle track selection");
-    }
-    if !playback_is_current(&session, generation, &media_url) {
-        return;
-    }
-    let auto_sync = crate::mpv_session::lock_session(&session)
-        .subtitle_sync
-        .auto_sync;
-    if auto_sync {
-        crate::mpv_integration::schedule_subtitle_auto_sync(
-            session,
-            state_slot,
-            player_controller,
-            core,
-            ui,
-            false,
+        publish_attempt(
+            &ui,
+            "RustySubs: subtitle added but not selected yet. Choose it from Subtitles if needed.",
         );
+        return false;
     }
+    true
 }
 
 #[cfg(test)]
@@ -1445,6 +1864,46 @@ mod tests {
         assert_eq!(extract_year_from_text("Show.Name.2024.1080p"), 2024);
         assert_eq!(extract_year_from_text("Show Name (2008)"), 2008);
         assert_eq!(extract_year_from_text("no year here"), 0);
+        assert_eq!(extract_year_from_text("Movie.1920x1080.x264"), 0);
+        assert_eq!(extract_year_from_text("Blade.Runner.2049.2017.1080p"), 2049);
+        assert_eq!(
+            extract_release_year_from_source("Blade.Runner.2049.2017.1080p"),
+            2017
+        );
+        assert_eq!(
+            extract_release_year_from_source("1917.2019.1080p.WEB-DL"),
+            2019
+        );
+    }
+
+    #[test]
+    fn extracts_imdb_ids_and_source_title_aliases() {
+        assert_eq!(
+            extract_imdb_id("tt0903747:2:5").as_deref(),
+            Some("tt0903747")
+        );
+        assert_eq!(
+            extract_imdb_id("series-tt1234567").as_deref(),
+            Some("tt1234567")
+        );
+        assert_eq!(extract_imdb_id("not-an-id"), None);
+        assert_eq!(
+            title_from_source_name("Show.Name.S02E05.1080p.WEB-DL.mkv").as_deref(),
+            Some("Show Name")
+        );
+        assert_eq!(
+            title_from_source_name("Blade.Runner.2049.2017.1080p.BluRay.mkv").as_deref(),
+            Some("Blade Runner 2049")
+        );
+        assert_eq!(
+            title_from_source_name("1917.2019.1080p.WEB-DL").as_deref(),
+            Some("1917")
+        );
+        assert_eq!(
+            title_from_source_name("[SubsPlease] Attack on Titan - 05 (1080p).mkv").as_deref(),
+            Some("Attack on Titan")
+        );
+        assert_eq!(title_from_source_name("1080p.mkv"), None);
     }
 
     #[test]

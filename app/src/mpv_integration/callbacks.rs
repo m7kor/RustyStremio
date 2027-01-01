@@ -595,10 +595,10 @@ impl NativePlaybackBridge {
                 };
                 dispatch_shader_update(&controller, &ui_weak, update);
 
-                let mut cfg = crate::config::load_config();
-                cfg.active_shader_preset = preset as u8;
-                cfg.shaders_enabled = preset != crate::shaders::ShaderPreset::Off;
-                crate::config::save_config(&cfg);
+                crate::config::update_config(|cfg| {
+                    cfg.active_shader_preset = preset as u8;
+                    cfg.shaders_enabled = preset != crate::shaders::ShaderPreset::Off;
+                });
             }
         });
 

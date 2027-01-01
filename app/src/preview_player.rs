@@ -6,7 +6,10 @@
 //! trailer the pointer already left are dropped instead of flashing into the
 //! popup of the next card.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicBool, Ordering},
+};
 
 use playback_mpv::{
     PreviewController, PreviewEvent, PreviewFrame, PreviewSource, PreviewUnavailableReason,
@@ -19,10 +22,17 @@ use crate::{MainWindow, playback::TrailerPreview};
 /// bumper or black, which reads as a broken preview in a card this small.
 const TRAILER_START_SECONDS: f64 = 3.0;
 
+struct PendingFrame {
+    frame: PreviewFrame,
+    projection: UiProjection,
+}
+
 #[derive(Clone)]
 pub struct PreviewPlayer {
     state: Arc<Mutex<PreviewState>>,
     controller: Arc<Mutex<Option<PreviewController>>>,
+    pending_frame: Arc<Mutex<Option<PendingFrame>>>,
+    frame_dispatch_scheduled: Arc<AtomicBool>,
     ui: slint::Weak<MainWindow>,
 }
 
@@ -31,6 +41,8 @@ impl PreviewPlayer {
         Self {
             state: Arc::new(Mutex::new(PreviewState::new(enabled))),
             controller: Arc::new(Mutex::new(None)),
+            pending_frame: Arc::new(Mutex::new(None)),
+            frame_dispatch_scheduled: Arc::new(AtomicBool::new(false)),
             ui,
         }
     }
@@ -90,6 +102,7 @@ impl PreviewPlayer {
             (source, state.projection())
         };
 
+        *lock_pending(&self.pending_frame) = None;
         apply_metadata(ui, trailer);
         apply_projection(ui, &projection);
         ui.set_hover_preview_frame(slint::Image::default());
@@ -114,6 +127,7 @@ impl PreviewPlayer {
             state.status = String::new();
             state.projection()
         };
+        *lock_pending(&self.pending_frame) = None;
         if let Some(controller) = self.controller() {
             log_worker_command(controller.stop());
         }
@@ -180,29 +194,54 @@ impl PreviewPlayer {
     }
 
     fn handle_frame(&self, frame: PreviewFrame) {
-        let Some(projection) = self.update_if_current(frame.generation, |state| {
+        let generation = frame.generation;
+        let Some(projection) = self.update_if_current(generation, |state| {
             state.loading = false;
             state.has_frame = true;
         }) else {
             return;
         };
+        // Keep only the newest undelivered frame. If the Slint loop is busy,
+        // intermediate frames are overwritten instead of queueing a copy of
+        // every frame behind the UI thread.
+        {
+            let mut pending = lock_pending(&self.pending_frame);
+            *pending = Some(PendingFrame { frame, projection });
+        }
+        self.schedule_frame_dispatch();
+    }
+
+    fn schedule_frame_dispatch(&self) {
+        if self.frame_dispatch_scheduled.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let ui = self.ui.clone();
         let state = self.state.clone();
-        let _ = slint::invoke_from_event_loop(move || {
-            if lock_state(&state).generation != frame.generation {
+        let pending_slot = self.pending_frame.clone();
+        let scheduled = self.frame_dispatch_scheduled.clone();
+        let result = slint::invoke_from_event_loop(move || {
+            scheduled.store(false, Ordering::Release);
+            let Some(pending) = lock_pending(&pending_slot).take() else {
+                return;
+            };
+            if lock_state(&state).generation != pending.frame.generation {
                 return;
             }
             let Some(ui) = ui.upgrade() else {
                 return;
             };
             let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-                frame.rgba.as_ref(),
-                frame.width,
-                frame.height,
+                pending.frame.rgba.as_ref(),
+                pending.frame.width,
+                pending.frame.height,
             );
             ui.set_hover_preview_frame(slint::Image::from_rgba8(buffer));
-            apply_projection(&ui, &projection);
+            apply_projection(&ui, &pending.projection);
         });
+        if result.is_err() {
+            self.frame_dispatch_scheduled
+                .store(false, Ordering::Release);
+        }
     }
 
     /// Mutates the session state only while `generation` is still the live one.
@@ -315,6 +354,9 @@ fn apply_metadata(ui: &MainWindow, trailer: &TrailerPreview) {
             .map(|genre| slint::SharedString::from(genre.as_str()))
             .collect::<Vec<_>>(),
     )));
+    crate::models::set_hover_preview_poster_url(
+        trailer.poster.as_ref().map(url::Url::as_str).unwrap_or(""),
+    );
     ui.set_hover_preview_poster(crate::image_cache::get_poster_image(
         &trailer.poster,
         &ui_weak,
@@ -338,6 +380,12 @@ fn lock_controller(
     controller: &Mutex<Option<PreviewController>>,
 ) -> MutexGuard<'_, Option<PreviewController>> {
     controller
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn lock_pending(pending: &Mutex<Option<PendingFrame>>) -> MutexGuard<'_, Option<PendingFrame>> {
+    pending
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

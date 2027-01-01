@@ -151,7 +151,7 @@ impl HotkeyConfig {
             HotkeyBinding {
                 action: HotkeyAction::ToggleFullscreen,
                 context: HotkeyContext::Global,
-                chord: KeyChord::new("f"),
+                chord: KeyChord::new("f11"),
                 behavior: HotkeyBehavior::Press,
             },
             HotkeyBinding {
@@ -308,14 +308,75 @@ fn merge_missing_defaults(mut config: HotkeyConfig) -> HotkeyConfig {
     config
 }
 
+fn is_legacy_default_fullscreen(binding: &HotkeyBinding) -> bool {
+    binding.action == HotkeyAction::ToggleFullscreen
+        && binding.chord.key.eq_ignore_ascii_case("f")
+        && !binding.chord.ctrl
+        && !binding.chord.alt
+        && !binding.chord.shift
+        && !binding.chord.meta
+}
+
+/// Moves the unmodified legacy plain-F fullscreen default to F11 while leaving
+/// custom bindings alone. Returns true when the config was changed.
+fn migrate_legacy_fullscreen_chord(config: &mut HotkeyConfig) -> bool {
+    let Some(index) = config
+        .bindings
+        .iter()
+        .position(is_legacy_default_fullscreen)
+    else {
+        return false;
+    };
+    let mut candidate = config.clone();
+    let context = candidate.bindings[index].context;
+    let migrated = KeyChord::new("f11");
+    let conflict = candidate
+        .bindings
+        .iter()
+        .enumerate()
+        .any(|(other_index, other)| {
+            other_index != index && other.context == context && other.chord == migrated
+        });
+    if conflict {
+        return false;
+    }
+    candidate.bindings[index].chord = migrated;
+    if candidate.validate().is_err() {
+        return false;
+    }
+    *config = candidate;
+    true
+}
+
+fn prepare_loaded_config(mut config: HotkeyConfig) -> (HotkeyConfig, bool) {
+    let mut dirty = false;
+    if config.version != HotkeyConfig::VERSION {
+        config.version = HotkeyConfig::VERSION;
+        dirty = true;
+    }
+    if migrate_legacy_fullscreen_chord(&mut config) {
+        dirty = true;
+    }
+    let before = config.bindings.len();
+    let config = merge_missing_defaults(config);
+    if config.bindings.len() != before {
+        dirty = true;
+    }
+    (config, dirty)
+}
+
 fn load_config() -> HotkeyConfig {
     let path = config_path();
     let config = fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<HotkeyConfig>(&bytes).ok());
     match config {
-        Some(config) if config.version == HotkeyConfig::VERSION && config.validate().is_ok() => {
-            merge_missing_defaults(config)
+        Some(config) if config.validate().is_ok() => {
+            let (config, dirty) = prepare_loaded_config(config);
+            if dirty && let Err(error) = save_config(&config) {
+                tracing::warn!(path = %path.display(), %error, "failed to persist migrated hotkey configuration");
+            }
+            config
         }
         Some(_) => {
             tracing::warn!(path = %path.display(), "invalid hotkey configuration; using defaults");
@@ -1427,6 +1488,119 @@ mod tests {
                 .bindings
                 .iter()
                 .any(|binding| binding.action == HotkeyAction::SkipSegment)
+        );
+    }
+
+    #[test]
+    fn fullscreen_defaults_to_global_f11_without_plain_f() {
+        let config = HotkeyConfig::defaults();
+        let fullscreen = config
+            .bindings
+            .iter()
+            .find(|binding| binding.action == HotkeyAction::ToggleFullscreen)
+            .expect("default fullscreen binding");
+        assert_eq!(fullscreen.context, HotkeyContext::Global);
+        assert_eq!(fullscreen.chord, KeyChord::new("f11"));
+        assert_eq!(format_chord(&fullscreen.chord), "F11");
+        assert_eq!(config.validate(), Ok(()));
+        assert!(
+            !config
+                .bindings
+                .iter()
+                .any(|binding| binding.chord.key.eq_ignore_ascii_case("f")
+                    && !binding.chord.ctrl
+                    && !binding.chord.alt
+                    && !binding.chord.shift
+                    && !binding.chord.meta)
+        );
+    }
+
+    #[test]
+    fn legacy_plain_f_fullscreen_is_migrated_to_f11() {
+        let mut legacy = HotkeyConfig::defaults();
+        legacy
+            .rebind(HotkeyAction::ToggleFullscreen, KeyChord::new("f"))
+            .expect("legacy f binding");
+        assert!(migrate_legacy_fullscreen_chord(&mut legacy));
+        let fullscreen = legacy
+            .bindings
+            .iter()
+            .find(|binding| binding.action == HotkeyAction::ToggleFullscreen)
+            .expect("migrated fullscreen binding");
+        assert_eq!(fullscreen.chord, KeyChord::new("f11"));
+        assert!(!migrate_legacy_fullscreen_chord(&mut legacy));
+    }
+
+    #[test]
+    fn migration_keeps_custom_bindings_and_custom_fullscreen_chords() {
+        let mut modified = HotkeyConfig::defaults();
+        modified
+            .rebind(HotkeyAction::ToggleFullscreen, KeyChord::new("f"))
+            .expect("legacy f binding");
+        modified
+            .rebind(HotkeyAction::TogglePause, KeyChord::new("j"))
+            .expect("custom pause binding");
+        assert!(migrate_legacy_fullscreen_chord(&mut modified));
+        assert_eq!(
+            modified
+                .bindings
+                .iter()
+                .find(|binding| binding.action == HotkeyAction::TogglePause)
+                .map(|binding| binding.chord.clone()),
+            Some(KeyChord::new("j"))
+        );
+
+        let mut custom = HotkeyConfig::defaults();
+        custom
+            .rebind(HotkeyAction::ToggleFullscreen, KeyChord::ctrl("f"))
+            .expect("custom ctrl+f binding");
+        let before = custom.clone();
+        assert!(!migrate_legacy_fullscreen_chord(&mut custom));
+        assert_eq!(custom, before);
+    }
+
+    #[test]
+    fn migration_skips_plain_f_when_f11_conflicts() {
+        let mut config = HotkeyConfig::defaults();
+        config
+            .rebind(HotkeyAction::ToggleFullscreen, KeyChord::new("f"))
+            .expect("legacy f binding");
+        config
+            .rebind(HotkeyAction::ToggleMute, KeyChord::new("f11"))
+            .expect("f11 binding on another action");
+        let before = config.clone();
+        assert!(!migrate_legacy_fullscreen_chord(&mut config));
+        assert_eq!(config, before);
+        assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn loading_old_versions_keeps_custom_bindings() {
+        let mut legacy = HotkeyConfig::defaults();
+        legacy.version = 0;
+        legacy
+            .rebind(HotkeyAction::ToggleFullscreen, KeyChord::new("f"))
+            .expect("legacy f binding");
+        legacy
+            .rebind(HotkeyAction::TogglePause, KeyChord::new("j"))
+            .expect("custom pause binding");
+        let (prepared, dirty) = prepare_loaded_config(legacy);
+        assert!(dirty);
+        assert_eq!(prepared.version, HotkeyConfig::VERSION);
+        assert_eq!(prepared.validate(), Ok(()));
+        assert!(
+            prepared
+                .bindings
+                .iter()
+                .any(|binding| binding.action == HotkeyAction::TogglePause
+                    && binding.chord == KeyChord::new("j"))
+        );
+        assert!(
+            prepared
+                .bindings
+                .iter()
+                .any(|binding| binding.action == HotkeyAction::ToggleFullscreen
+                    && binding.chord == KeyChord::new("f11"))
         );
     }
 }

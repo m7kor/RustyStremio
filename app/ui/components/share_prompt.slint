@@ -9,8 +9,12 @@ component SocialShareButton inherits ButtonSurface {
 
     height: 3.5 * root.unit;
     border-radius: Theme.border-radius;
-    background: root.social-color;
+    background: root.has-hover || root.has-focus
+        ? root.social-color.brighter(12%)
+        : root.social-color;
     border-color: Theme.primary-foreground;
+
+    animate background { duration: Theme.motion-fast; }
 
     Image {
         x: (parent.width - self.width) / 2;
@@ -73,6 +77,8 @@ export component SharePrompt inherits Rectangle {
         height: 4 * root.unit;
         border-radius: Theme.border-radius;
         background: Theme.overlay-color;
+        border-width: 1px;
+        border-color: Theme.card-border;
         clip: true;
 
         StremioTextInput {
@@ -82,6 +88,7 @@ export component SharePrompt inherits Rectangle {
             height: parent.height;
             text: root.url;
             read-only: true;
+            accessible-name: @tr("Share URL");
             content-left: root.unit;
             content-right: root.unit;
             font-size: 1.1 * root.unit;
@@ -97,9 +104,12 @@ export component SharePrompt inherits Rectangle {
             border-bottom-left-radius: 0px;
             border-top-right-radius: Theme.border-radius;
             border-bottom-right-radius: Theme.border-radius;
-            background: self.has-hover ? transparent : Theme.secondary-accent;
-            border-width: self.has-hover || self.has-focus ? Theme.focus-outline-size : 0px;
-            border-color: self.has-hover ? Theme.secondary-accent : Theme.primary-foreground;
+            background: self.has-hover || self.has-focus
+                ? Theme.primary-accent.brighter(10%)
+                : Theme.primary-accent;
+            border-width: self.has-focus ? Theme.focus-outline-size : 0px;
+            border-color: Theme.focus;
+            animate background { duration: Theme.motion-fast; }
             accessible-name: @tr("Copy to clipboard");
             clicked => { root.copy-requested(root.url); }
 

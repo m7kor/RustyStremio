@@ -11,48 +11,49 @@ use crate::{MainWindow, Theme, config};
 
 pub fn install(ui: &MainWindow) {
     ui.on_update_theme_color(|key, value| {
-        let mut current = config::load_config();
-        if !assign(&mut current.theme, key.as_str(), value) {
-            return;
-        }
-        config::save_config(&current);
+        let key = key.to_string();
+        config::update_config(|current| {
+            assign(&mut current.theme, &key, value);
+        });
     });
 
     ui.on_update_theme_gradient(|key, start, end| {
-        if key.as_str() != "background" && key.as_str() != "secondary_background" {
+        let key = key.to_string();
+        if key != "background" && key != "secondary_background" {
             return;
         }
-        let mut current = config::load_config();
-        current.theme.background = hex(start);
-        current.theme.secondary_background = hex(end);
-        config::save_config(&current);
+        config::update_config(|current| {
+            current.theme.background = hex(start);
+            current.theme.secondary_background = hex(end);
+        });
     });
 
     ui.on_persist_theme_font(|value| {
-        let mut current = config::load_config();
         if value.is_empty() {
             return;
         }
-        current.theme.font_family = value.to_string();
-        config::save_config(&current);
+        let value = value.to_string();
+        config::update_config(|current| {
+            current.theme.font_family = value;
+        });
     });
 
     ui.on_persist_theme_ui_scale(|value| {
-        let mut current = config::load_config();
-        current.theme.ui_scale = value.clamp(12, 20) as f32;
-        config::save_config(&current);
+        config::update_config(|current| {
+            current.theme.ui_scale = value.clamp(12, 20) as f32;
+        });
     });
 
     ui.on_persist_theme_radius(|value| {
-        let mut current = config::load_config();
-        current.theme.border_radius = value.clamp(0, 24) as f32;
-        config::save_config(&current);
+        config::update_config(|current| {
+            current.theme.border_radius = value.clamp(0, 24) as f32;
+        });
     });
 
     ui.on_persist_theme_glow(|value| {
-        let mut current = config::load_config();
-        current.theme.outer_glow_blur = value.clamp(0, 40) as f32;
-        config::save_config(&current);
+        config::update_config(|current| {
+            current.theme.outer_glow_blur = value.clamp(0, 40) as f32;
+        });
     });
 
     let handle_preset = ui.as_weak();
@@ -71,10 +72,8 @@ pub fn install(ui: &MainWindow) {
             let Some(ui) = handle_preset.upgrade() else {
                 return;
             };
-            let mut current = config::load_config();
             let theme_global = ui.global::<Theme>();
             let active_idx = theme_global.get_active_preset_idx();
-            current.theme.active_preset_idx = active_idx;
             if let Ok(index) = usize::try_from(active_idx)
                 && let Some(preset) = crate::theme_presets::PRESETS.get(index)
             {
@@ -87,20 +86,22 @@ pub fn install(ui: &MainWindow) {
                 theme_global.set_wallpaper(crate::wallpapers::image(slug).unwrap_or_default());
                 ui.set_active_theme_name(preset.name.into());
             }
-            apply_preset_tokens(
-                &mut current.theme,
-                accent,
-                background,
-                secondary,
-                card,
-                border,
-                text,
-                success,
-                warning,
-                danger,
-                info,
-            );
-            config::save_config(&current);
+            config::update_config(|current| {
+                current.theme.active_preset_idx = active_idx;
+                apply_preset_tokens(
+                    &mut current.theme,
+                    accent,
+                    background,
+                    secondary,
+                    card,
+                    border,
+                    text,
+                    success,
+                    warning,
+                    danger,
+                    info,
+                );
+            });
         },
     );
 
@@ -115,17 +116,18 @@ pub fn install(ui: &MainWindow) {
     let handle = ui.as_weak();
     ui.on_reset_theme_defaults(move || {
         let Some(ui) = handle.upgrade() else { return };
-        let mut current = config::load_config();
         // The saved palettes belong to the colour picker, not to the theme, so
         // resetting the look doesn't throw away swatches the user collected.
-        let defaults = config::ThemeConfig {
-            saved_colors: current.theme.saved_colors.clone(),
-            saved_gradients: current.theme.saved_gradients.clone(),
-            ..config::ThemeConfig::default()
-        };
-        current.theme = defaults;
-        config::save_config(&current);
-        crate::apply_theme(&ui, &current);
+        let updated = config::update_config(|current| {
+            let defaults = config::ThemeConfig {
+                saved_colors: current.theme.saved_colors.clone(),
+                saved_gradients: current.theme.saved_gradients.clone(),
+                ..config::ThemeConfig::default()
+            };
+            current.theme = defaults;
+            current.clone()
+        });
+        crate::apply_theme(&ui, &updated);
     });
 }
 
@@ -143,24 +145,25 @@ pub fn apply_quick_theme(ui: &MainWindow, name: &str) -> bool {
     else {
         return false;
     };
-    let mut current = config::load_config();
-    current.theme.active_preset_idx = index;
     let color = |value| config::parse_color(value).unwrap_or_default();
-    apply_preset_tokens(
-        &mut current.theme,
-        color(preset.accent),
-        color(preset.background),
-        color(preset.secondary),
-        color(preset.card),
-        color(preset.border),
-        color(preset.text),
-        color(preset.success),
-        color(preset.warning),
-        color(preset.danger),
-        color(preset.info),
-    );
-    config::save_config(&current);
-    crate::apply_theme(ui, &current);
+    let updated = config::update_config(|current| {
+        current.theme.active_preset_idx = index;
+        apply_preset_tokens(
+            &mut current.theme,
+            color(preset.accent),
+            color(preset.background),
+            color(preset.secondary),
+            color(preset.card),
+            color(preset.border),
+            color(preset.text),
+            color(preset.success),
+            color(preset.warning),
+            color(preset.danger),
+            color(preset.info),
+        );
+        current.clone()
+    });
+    crate::apply_theme(ui, &updated);
     true
 }
 

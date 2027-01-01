@@ -1,5 +1,7 @@
 use crate::models::details::{load_meta_details_for_video, open_details_route};
-use crate::models::{Fingerprint, SyncFingerprint, sync_fingerprint_changed};
+use crate::models::{
+    Fingerprint, SyncFingerprint, clear_sync_fingerprint, sync_fingerprint_changed,
+};
 use crate::{
     AppModel, CalendarCell, CalendarMediaItem, CalendarRow, MainWindow, NavigationController,
 };
@@ -32,6 +34,11 @@ const MONTH_NAMES: [&str; 12] = [
 
 static LAST_SYNC_STATE: OnceLock<Mutex<Option<SyncFingerprint>>> = OnceLock::new();
 static LAST_SOURCE_STATE: OnceLock<Mutex<Option<SyncFingerprint>>> = OnceLock::new();
+
+pub(crate) fn clear_sync_state() {
+    clear_sync_fingerprint(&LAST_SYNC_STATE);
+    clear_sync_fingerprint(&LAST_SOURCE_STATE);
+}
 
 fn month_name(month: u32) -> &'static str {
     month

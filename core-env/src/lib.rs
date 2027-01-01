@@ -167,6 +167,9 @@ fn get_http_client() -> &'static reqwest::Client {
             .default_headers(headers)
             .timeout(std::time::Duration::from_secs(15))
             .connect_timeout(std::time::Duration::from_secs(10))
+            .pool_idle_timeout(std::time::Duration::from_secs(60))
+            .pool_max_idle_per_host(8)
+            .tcp_keepalive(std::time::Duration::from_secs(30))
             .build()
             .unwrap_or_else(|error| {
                 tracing::warn!(%error, "failed to build configured HTTP client; using defaults");
@@ -181,6 +184,9 @@ fn get_loopback_http_client() -> &'static reqwest::Client {
             .user_agent("Stremio-Native/1")
             .timeout(std::time::Duration::from_secs(15))
             .connect_timeout(std::time::Duration::from_secs(10))
+            .pool_idle_timeout(std::time::Duration::from_secs(60))
+            .pool_max_idle_per_host(8)
+            .tcp_keepalive(std::time::Duration::from_secs(30))
             .build()
             .unwrap_or_else(|error| {
                 tracing::warn!(%error, "failed to build loopback HTTP client; using defaults");
@@ -819,36 +825,100 @@ pub async fn fetch_json_uncached<OUT>(url_str: &str) -> Result<OUT, EnvError>
 where
     for<'de> OUT: Deserialize<'de>,
 {
+    const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+    const MAX_RETRIES: usize = 2;
+    const RETRY_BASE_DELAY_MS: u64 = 250;
+
     let client = if is_loopback_url(url_str) {
         get_loopback_http_client()
     } else {
         get_http_client()
     };
     let log_url = sanitized_url_for_log(url_str);
-    let started = std::time::Instant::now();
-    let response = client
-        .get(url_str)
-        .header(reqwest::header::CACHE_CONTROL, "no-cache")
-        .header(reqwest::header::PRAGMA, "no-cache")
-        .send()
-        .await
-        .map_err(|error| {
-            let error = error.without_url();
-            addon_health::record_addon_outcome(url_str, None, started.elapsed().as_millis() as u64);
-            tracing::debug!(url = %log_url, error = %error, "uncached fetch failed");
-            EnvError::Fetch(error.to_string())
-        })?;
-    let elapsed = started.elapsed().as_millis();
-    let status = response.status();
-    addon_health::record_addon_outcome(url_str, Some(status.as_u16()), elapsed as u64);
-    if !status.is_success() {
-        return Err(EnvError::Fetch(format!("HTTP {status}")));
+    let mut retries = 0;
+    loop {
+        let started = std::time::Instant::now();
+        let sent = client
+            .get(url_str)
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
+            .header(reqwest::header::PRAGMA, "no-cache")
+            .send()
+            .await;
+        let mut response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                let error = error.without_url();
+                addon_health::record_addon_outcome(
+                    url_str,
+                    None,
+                    started.elapsed().as_millis() as u64,
+                );
+                if retries < MAX_RETRIES {
+                    retries += 1;
+                    tracing::debug!(
+                        url = %log_url,
+                        retry = retries,
+                        error = %error,
+                        "uncached fetch failed; retrying"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        RETRY_BASE_DELAY_MS * (1_u64 << (retries - 1).min(2)),
+                    ))
+                    .await;
+                    continue;
+                }
+                tracing::debug!(url = %log_url, error = %error, "uncached fetch failed");
+                return Err(EnvError::Fetch(error.to_string()));
+            }
+        };
+        let elapsed = started.elapsed().as_millis();
+        let status = response.status();
+        addon_health::record_addon_outcome(url_str, Some(status.as_u16()), elapsed as u64);
+        if status.is_success() {
+            if response
+                .content_length()
+                .is_some_and(|length| length > MAX_BODY_BYTES as u64)
+            {
+                return Err(EnvError::Fetch(
+                    "HTTP response exceeded maximum allowed size".to_owned(),
+                ));
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|error| {
+                let error = error.without_url();
+                tracing::debug!(url = %log_url, error = %error, "uncached response read failed");
+                EnvError::Fetch(error.to_string())
+            })? {
+                if body.len().saturating_add(chunk.len()) > MAX_BODY_BYTES {
+                    return Err(EnvError::Fetch(
+                        "HTTP response exceeded maximum allowed size".to_owned(),
+                    ));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            return serde_json::from_slice::<OUT>(&body).map_err(|error| {
+                tracing::debug!(url = %log_url, error = %error, "uncached JSON decode failed");
+                EnvError::Serde(error.to_string())
+            });
+        }
+        if http_cache::is_transient_http_status(status.as_u16()) && retries < MAX_RETRIES {
+            retries += 1;
+            tracing::debug!(
+                url = %log_url,
+                status = %status,
+                retry = retries,
+                "uncached fetch returned a transient status; retrying"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(
+                RETRY_BASE_DELAY_MS * (1_u64 << (retries - 1).min(2)),
+            ))
+            .await;
+            continue;
+        }
+        return Err(EnvError::Fetch(http_cache::http_status_message(
+            status.as_u16(),
+        )));
     }
-    response.json::<OUT>().await.map_err(|error| {
-        let error = error.without_url();
-        tracing::debug!(url = %log_url, error = %error, "uncached JSON decode failed");
-        EnvError::Serde(error.to_string())
-    })
 }
 
 impl Env for DesktopEnv {
@@ -1009,7 +1079,10 @@ impl Env for DesktopEnv {
 mod tests {
     #[cfg(feature = "in-process")]
     use super::cached_router_for_generation;
-    use super::{SequentialFuture, run_sequential, sanitized_url_for_log, submit_sequential};
+    use super::{
+        SequentialFuture, fetch_json_uncached, run_sequential, sanitized_url_for_log,
+        submit_sequential,
+    };
     use std::{
         sync::{Arc, Mutex, mpsc},
         time::Duration,
@@ -1151,6 +1224,39 @@ mod tests {
 
         future.await;
         assert!(ran.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn uncached_manifest_fetch_retries_transient_http_status() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test server");
+        let address = listener.local_addr().expect("test server address");
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut stream, _) = listener.accept().await.expect("accept request");
+                let mut request = [0_u8; 1024];
+                let _ = stream.read(&mut request).await.expect("read request");
+                let response = if attempt == 0 {
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
+                };
+                stream
+                    .write_all(response.as_bytes())
+                    .await
+                    .expect("write response");
+            }
+        });
+
+        let value: serde_json::Value =
+            fetch_json_uncached(&format!("http://{address}/manifest.json"))
+                .await
+                .expect("transient failure is retried");
+        server.await.expect("test server");
+        assert_eq!(value, serde_json::json!({"ok": true}));
     }
 
     #[test]

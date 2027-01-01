@@ -33,6 +33,7 @@ const BENCHMARK_REGRESSION_RATIO: f64 = 0.15;
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct NetworkMetrics {
     pub download_mbps: f64,
+    /// Time to first byte (request start through response headers).
     pub latency_ms: u64,
     pub bytes_received: u64,
     pub endpoint_host: String,
@@ -147,63 +148,79 @@ fn load_history() -> Vec<PerformanceRecord> {
         .collect()
 }
 
-fn write_history(records: &[PerformanceRecord]) -> std::io::Result<()> {
-    let path = history_path();
-    if let Some(parent) = path.parent() {
+fn write_history_to(path: &std::path::Path, records: &[PerformanceRecord]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         std::fs::create_dir_all(parent)?;
     }
     let temporary = path.with_extension(format!("jsonl.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let mut file = std::fs::File::create(&temporary)?;
-    for record in records {
-        serde_json::to_writer(&mut file, record)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        file.write_all(b"\n")?;
-    }
-    file.flush()?;
-    if path.exists() {
-        let _ = std::fs::remove_file(&path);
-    }
-    match std::fs::rename(&temporary, &path) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let _ = std::fs::remove_file(&temporary);
-            Err(error)
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&temporary)?;
+        for record in records {
+            serde_json::to_writer(&mut file, record)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+            file.write_all(b"\n")?;
         }
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+        // Rename replaces an existing history file atomically on both Unix
+        // and Windows, so a crash before the rename keeps the old history.
+        std::fs::rename(&temporary, path)
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    write_result
+}
+
+fn write_history(records: &[PerformanceRecord]) -> std::io::Result<()> {
+    write_history_to(&history_path(), records)
+}
+
+fn compact_history(history: &mut Vec<PerformanceRecord>) -> bool {
+    if history.len() <= MAX_HISTORY_RECORDS {
+        return false;
+    }
+    let keep_from = history.len().saturating_sub(MAX_HISTORY_RECORDS / 2);
+    history.drain(..keep_from);
+    true
+}
+
+fn append_record_file(record: &PerformanceRecord) {
+    let path = history_path();
+    if let Some(parent) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        tracing::debug!(%error, "could not create Performance Lab directory");
+        return;
+    }
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        Ok(mut file) => {
+            if let Err(error) = serde_json::to_writer(&mut file, record)
+                .map_err(std::io::Error::other)
+                .and_then(|()| file.write_all(b"\n"))
+            {
+                tracing::debug!(%error, "could not append Performance Lab record");
+            }
+        }
+        Err(error) => tracing::debug!(%error, "could not open Performance Lab history"),
     }
 }
 
-fn append_record(record: &PerformanceRecord) {
-    let mut history = load_history();
+fn append_record_with_history(mut history: Vec<PerformanceRecord>, record: &PerformanceRecord) {
     history.push(record.clone());
-    if history.len() > MAX_HISTORY_RECORDS {
-        let keep_from = history.len().saturating_sub(MAX_HISTORY_RECORDS / 2);
-        history.drain(..keep_from);
+    if compact_history(&mut history) {
         if let Err(error) = write_history(&history) {
             tracing::debug!(%error, "could not compact Performance Lab history");
         }
     } else {
-        let path = history_path();
-        if let Some(parent) = path.parent()
-            && let Err(error) = std::fs::create_dir_all(parent)
-        {
-            tracing::debug!(%error, "could not create Performance Lab directory");
-            return;
-        }
-        match std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                if let Err(error) = serde_json::to_writer(&mut file, record)
-                    .map_err(std::io::Error::other)
-                    .and_then(|()| file.write_all(b"\n"))
-                {
-                    tracing::debug!(%error, "could not append Performance Lab record");
-                }
-            }
-            Err(error) => tracing::debug!(%error, "could not open Performance Lab history"),
-        }
+        append_record_file(record);
     }
 }
 
@@ -388,7 +405,7 @@ fn record_with_regression(mut record: PerformanceRecord) -> Vec<RegressionAlert>
         let mut state = lock_lab();
         state.regressions = alerts.clone();
     }
-    append_record(&record);
+    append_record_with_history(history, &record);
     alerts
 }
 
@@ -690,5 +707,55 @@ mod tests {
     fn geometric_score_is_monotonic() {
         assert!(geometric_score(2.0, 2.0, 2.0) > geometric_score(1.0, 1.0, 1.0));
         assert!(geometric_score(0.0, 0.0, 0.0).is_finite());
+    }
+
+    #[test]
+    fn history_compaction_keeps_the_newest_half() {
+        let mut history = (0..=MAX_HISTORY_RECORDS)
+            .map(|index| {
+                let mut item = record("session");
+                item.recorded_at = index as i64;
+                item
+            })
+            .collect::<Vec<_>>();
+        assert!(compact_history(&mut history));
+        assert_eq!(history.len(), MAX_HISTORY_RECORDS / 2);
+        assert_eq!(
+            history.last().map(|item| item.recorded_at),
+            Some(MAX_HISTORY_RECORDS as i64)
+        );
+        let mut short = vec![record("session")];
+        assert!(!compact_history(&mut short));
+        assert_eq!(short.len(), 1);
+    }
+
+    #[test]
+    fn history_writes_replace_atomically_without_leaving_temp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustystremio-performance-lab-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("lab.jsonl");
+        let first = vec![record("startup")];
+        write_history_to(&path, &first).expect("write initial history");
+        let second = vec![record("benchmark"), record("session")];
+        write_history_to(&path, &second).expect("replace history");
+
+        let loaded = std::fs::read_to_string(&path).expect("read history");
+        assert_eq!(loaded.lines().count(), 2);
+        assert!(loaded.contains("\"kind\":\"benchmark\""));
+        let entries: Vec<String> = std::fs::read_dir(&dir)
+            .expect("read temp dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(entries, vec!["lab.jsonl".to_owned()]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -145,6 +145,17 @@ export component DetailsPage inherits Rectangle {
     changed in-stream-view => { root.in-stream-view-changed(root.in-stream-view); }
 
     in property <length> unit: Theme.root-font-size;
+    private property <bool> skeleton-visible: false;
+    private property <bool> has-preview: root.item-title != "";
+    private property <bool> show-skeleton: root.loading && !root.has-preview && root.skeleton-visible;
+    private property <bool> show-content: !root.loading || root.has-preview;
+    Timer {
+        interval: 180ms;
+        running: root.loading && !root.has-preview && !root.skeleton-visible;
+        triggered => { root.skeleton-visible = true; }
+    }
+    changed loading => { if (!root.loading) { root.skeleton-visible = false; } }
+    changed item-title => { if (root.item-title != "") { root.skeleton-visible = false; } }
     property <length> drawer-width: 33.5 * root.unit;
     in-out property <bool> stream-filter-open: false;
     in-out property <bool> ranking-filter-open: false;
@@ -167,13 +178,17 @@ export component DetailsPage inherits Rectangle {
         source: root.background-image;
         image-fit: cover;
         horizontal-alignment: right;
-        opacity: 0.3;
+        opacity: 0.34;
     }
 
+    // Readability scrim: heavier on the text column, lighter over artwork.
     Rectangle {
         width: parent.width;
         height: parent.height;
-        background: Theme.background.with-alpha(0.18);
+        background: @linear-gradient(90deg,
+            Theme.background.with-alpha(0.94) 0%,
+            Theme.background.with-alpha(0.78) 48%,
+            Theme.modal-background.with-alpha(0.42) 100%);
     }
 
     // Navigation must remain available while metadata or streams are loading.
@@ -185,12 +200,13 @@ export component DetailsPage inherits Rectangle {
         unit: root.unit;
         icon-source: @image-url("../assets/images/icons/chevron-back.svg");
         accessible-name: @tr("BACK" => "Back");
-        surface-color: transparent;
+        surface-color: Theme.modal-color.with-alpha(0.55);
+        hover-color: Theme.overlay-hover;
         z: 10;
         clicked => { root.close(); }
     }
 
-    if (root.loading) : Rectangle {
+    if (root.show-skeleton) : Rectangle {
         MetaPreviewPlaceholder {
             x: 4 * root.unit;
             y: 8 * root.unit;
@@ -205,7 +221,7 @@ export component DetailsPage inherits Rectangle {
             width: root.drawer-width;
             height: parent.height - 6 * root.unit;
             border-radius: Theme.border-radius;
-            background: Theme.drawer-background;
+            background: Theme.modal-color.with-alpha(0.86);
 
             VerticalLayout {
                 padding-top: 1.5 * root.unit;
@@ -228,7 +244,7 @@ export component DetailsPage inherits Rectangle {
         }
     }
 
-    if (!root.loading) : Rectangle {
+    if (root.show-content) : Rectangle {
         x: 0px;
         width: parent.width - root.drawer-width;
         height: parent.height;
@@ -274,6 +290,8 @@ export component DetailsPage inherits Rectangle {
         width: parent.width - root.drawer-width - 8 * root.unit;
         height: 2.5 * root.unit;
         border-radius: 1.25 * root.unit;
+        border-width: self.has-focus ? Theme.focus-outline-size : 1px;
+        border-color: self.has-focus ? Theme.focus : Theme.card-border;
         background: self.has-hover ? Theme.overlay-hover : Theme.overlay-color;
         accessible-name: root.enrichment-summary;
         clicked => {
@@ -297,14 +315,16 @@ export component DetailsPage inherits Rectangle {
     // the web panel is a fixed-width column pinned to the full height of the
     // content row, never sized to its own content. It sits flush against the
     // right edge, so only the left corners are rounded.
-    if (!root.loading) : Rectangle {
+    if (root.show-content) : Rectangle {
         x: parent.width - root.drawer-width;
         y: 6 * root.unit;
         width: root.drawer-width;
         height: parent.height - 6 * root.unit;
         border-top-left-radius: Theme.border-radius;
         border-bottom-left-radius: Theme.border-radius;
-        background: Theme.modal-color.with-alpha(0.76);
+        background: Theme.modal-color.with-alpha(0.86);
+        border-width: 1px;
+        border-color: Theme.card-border;
         clip: true;
 
         // Subtle glass edge separator between hero artwork and drawer panel.
@@ -313,7 +333,7 @@ export component DetailsPage inherits Rectangle {
             y: 0px;
             width: 1px;
             height: parent.height;
-            background: Theme.surface-light.with-alpha(0.08);
+            background: Theme.divider;
             z: 2;
         }
 
@@ -412,6 +432,8 @@ export component DetailsPage inherits Rectangle {
 
                     q-area := TouchArea {
                         mouse-cursor: pointer;
+                        accessible-role: button;
+                        accessible-label: quality;
                         clicked => { root.active-quality-filter = quality; }
                     }
                 }
@@ -784,9 +806,18 @@ export component DetailsPage inherits Rectangle {
                     horizontal-alignment: center;
                 }
                 Rectangle {
-                    height: 0.3 * root.unit;
+                    height: 0.28 * root.unit;
                     border-radius: self.height / 2;
-                    background: Theme.accent;
+                    background: Theme.overlay-color;
+
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: max(2.5 * root.unit, parent.width * 0.3);
+                        height: parent.height;
+                        border-radius: parent.border-radius;
+                        background: Theme.accent;
+                    }
                 }
             }
         }
@@ -796,7 +827,7 @@ export component DetailsPage inherits Rectangle {
     // so it has to span the page to clamp correctly. It also must not be a child
     // of the drawer's VerticalLayout: an overlay still claims a layout slot
     // there, which is what left a blank band under the list.
-    if (!root.loading) : ContextMenuSurface {
+    if (root.show-content) : ContextMenuSurface {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -857,7 +888,39 @@ export component DetailsPage inherits Rectangle {
         }
     }
 
-    if (!root.loading) : HorizontalLayout {
+    if (root.loading && root.has-preview) : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 2px;
+        background: Theme.primary-accent;
+        opacity: 0.85;
+        z: 650;
+    }
+
+    if (root.loading && root.has-preview) : Rectangle {
+        x: 5 * root.unit;
+        y: 1.5 * root.unit;
+        width: loading-label.preferred-width + 1.6 * root.unit;
+        height: 2 * root.unit;
+        border-radius: self.height / 2;
+        background: Theme.overlay-color;
+        z: 651;
+
+        loading-label := Text {
+            x: 0.8 * root.unit;
+            y: 0px;
+            width: parent.width - 1.6 * root.unit;
+            height: parent.height;
+            text: @tr("DETAIL_LOADING" => "Loading details...");
+            color: Theme.text-secondary;
+            font-size: 0.78 * root.unit;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    if (root.show-content) : HorizontalLayout {
         x: parent.width - 11 * root.unit;
         y: root.unit;
         height: 3.5 * root.unit;

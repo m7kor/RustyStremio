@@ -322,6 +322,12 @@ pub(super) fn apply_player_episode_selector(
     projection: PlayerEpisodeSelectorProjection,
 ) {
     let next_episode_thumbnail_url = url::Url::parse(&projection.next_episode_thumbnail_url).ok();
+    crate::models::set_player_next_episode_poster_url(
+        next_episode_thumbnail_url
+            .as_ref()
+            .map(url::Url::as_str)
+            .unwrap_or(""),
+    );
     let next_episode_poster =
         crate::image_cache::get_poster_image(&next_episode_thumbnail_url, ui_weak);
     let series_logo_url = url::Url::parse(&projection.series_logo_url).ok();
@@ -379,6 +385,7 @@ pub(super) fn clear_player_episode_selector(ui: &MainWindow) {
     ui.set_player_active_episode_idx(0);
     ui.set_player_has_next_episode(false);
     ui.set_player_next_episode_title("".into());
+    crate::models::set_player_next_episode_poster_url("");
     ui.set_player_next_episode_poster(slint::Image::default());
     ui.set_player_series_name("".into());
     ui.set_player_next_series_name("".into());

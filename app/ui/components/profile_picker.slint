@@ -183,6 +183,7 @@ export component ProfilePicker inherits Rectangle {
             for profile[index] in root.profiles : profile-card := ButtonSurface {
                 width: root.picker-card-width;
                 height: 15.2 * root.unit;
+                border-radius: 1.1 * root.unit;
                 background: transparent;
                 accessible-name: profile.name;
                 clicked => { root.activate-profile(index); }
@@ -239,7 +240,7 @@ export component ProfilePicker inherits Rectangle {
                         text: profile.name;
                         color: root.ink;
                         font-size: 1.08 * root.unit;
-                        font-weight: 500;
+                        font-weight: root.selected-id == profile.id ? 650 : 500;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                         overflow: elide;
@@ -250,6 +251,7 @@ export component ProfilePicker inherits Rectangle {
             add-card := ButtonSurface {
                 width: root.picker-card-width;
                 height: 15.2 * root.unit;
+                border-radius: 1.1 * root.unit;
                 background: transparent;
                 accessible-name: @tr("Add");
                 clicked => { root.add-requested(); }
@@ -324,7 +326,11 @@ export component ProfilePicker inherits Rectangle {
 
         ButtonSurface {
             height: parent.height;
-            background: transparent;
+            border-radius: 0.65 * root.unit;
+            background: #0000004d;
+            border-width: self.has-focus ? Theme.focus-outline-size : 1px;
+            border-color: self.has-focus ? Theme.focus : #ffffff14;
+            opacity: root.profiles.length > 0 ? 1 : 0.4;
             accessible-name: @tr("Edit profile");
             clicked => {
                 if (root.profiles.length > 0) {
@@ -332,7 +338,8 @@ export component ProfilePicker inherits Rectangle {
                 }
             }
             HorizontalLayout {
-                padding-right: 0.4 * root.unit;
+                padding-left: 0.65 * root.unit;
+                padding-right: 0.65 * root.unit;
                 spacing: 0.55 * root.unit;
                 alignment: center;
 
@@ -363,7 +370,11 @@ export component ProfilePicker inherits Rectangle {
 
         ButtonSurface {
             height: parent.height;
-            background: transparent;
+            border-radius: 0.65 * root.unit;
+            background: #0000004d;
+            border-width: self.has-focus ? Theme.focus-outline-size : 1px;
+            border-color: self.has-focus ? Theme.focus : #ffffff14;
+            opacity: root.profiles.length > 0 ? 1 : 0.4;
             accessible-name: @tr("Remove");
             clicked => {
                 if (root.profiles.length > 0) {
@@ -371,7 +382,8 @@ export component ProfilePicker inherits Rectangle {
                 }
             }
             HorizontalLayout {
-                padding-right: 0.4 * root.unit;
+                padding-left: 0.65 * root.unit;
+                padding-right: 0.65 * root.unit;
                 spacing: 0.55 * root.unit;
                 alignment: center;
 
@@ -419,7 +431,7 @@ export component ProfilePicker inherits Rectangle {
             height: 100%;
             border-radius: self.width / 2;
             background: power-button.has-hover ? #ffffff14 : transparent;
-            accessible-name: @tr("Quit Stremio");
+            accessible-name: @tr("Quit RustyStremio");
             clicked => { root.quit-requested(); }
 
             Image {
@@ -440,15 +452,21 @@ export component ProfilePicker inherits Rectangle {
         y: parent.height - 3.9 * root.unit;
         width: 9.4 * root.unit;
         height: 2.6 * root.unit;
-        background: transparent;
+        border-radius: 0.65 * root.unit;
+        background: #0000004d;
+        border-width: self.has-focus ? Theme.focus-outline-size : 1px;
+        border-color: self.has-focus ? Theme.focus : #ffffff14;
+        opacity: root.profiles.length > 0 ? 1 : 0.4;
         accessible-name: @tr("Select");
         clicked => { root.activate-profile(root.selected-index); }
 
         HorizontalLayout {
             width: 100%;
             height: 100%;
+            padding-left: 0.65 * root.unit;
+            padding-right: 0.65 * root.unit;
             spacing: 0.55 * root.unit;
-            alignment: end;
+            alignment: center;
 
             Rectangle {
                 width: 4.15 * root.unit;

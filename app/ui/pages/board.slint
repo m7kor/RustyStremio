@@ -26,51 +26,79 @@ component StreamingServerWarning inherits Rectangle {
     callback reload;
     callback open-settings;
 
-    height: 5 * root.unit;
+    height: 4.75 * root.unit;
     border-radius: Theme.border-radius;
-    background: Theme.warning;
-    border-width: 0px;
+    background: Theme.modal-color.with-alpha(0.94);
+    border-width: 1px;
+    border-color: Theme.warning.with-alpha(0.42);
 
     HorizontalLayout {
-        padding-left: root.unit;
-        padding-right: root.unit;
-        spacing: root.unit;
+        padding-left: 1.25 * root.unit;
+        padding-right: 1 * root.unit;
+        spacing: 0.85 * root.unit;
         alignment: center;
+
+        Rectangle {
+            width: 2.6 * root.unit;
+            height: 2.6 * root.unit;
+            border-radius: self.width / 2;
+            background: Theme.warning.with-alpha(0.16);
+
+            Image {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 1.35 * root.unit;
+                height: 1.35 * root.unit;
+                source: @image-url("../assets/images/icons/warning.svg");
+                colorize: Theme.warning;
+                image-fit: contain;
+            }
+        }
 
         Text {
             horizontal-stretch: 1;
             text: @tr("SETTINGS_SERVER_UNAVAILABLE" => "Streaming server is not available.");
             color: Theme.primary-foreground;
-            font-size: 0.95 * root.unit;
+            font-size: 0.92 * root.unit;
+            font-weight: 600;
             vertical-alignment: center;
             overflow: elide;
         }
 
         PillButton {
-            width: 7 * root.unit;
-            height: 3 * root.unit;
+            width: 6.5 * root.unit;
+            height: 2.75 * root.unit;
             unit: root.unit;
             label: @tr("Install");
-            surface-color: Theme.background.with-alpha(0.28);
-            hover-color: Theme.background.with-alpha(0.45);
+            label-font-size: 0.82 * root.unit;
+            label-font-weight: 650;
+            surface-color: Theme.warning.with-alpha(0.2);
+            hover-color: Theme.warning.with-alpha(0.32);
+            foreground-color: Theme.primary-foreground;
+            hover-foreground-color: Theme.primary-foreground;
+            show-hover-outline: false;
             clicked => { root.dismiss(); }
         }
         PillButton {
-            width: 7 * root.unit;
-            height: 3 * root.unit;
+            width: 6.5 * root.unit;
+            height: 2.75 * root.unit;
             unit: root.unit;
             label: @tr("Later");
-            surface-color: Theme.background.with-alpha(0.28);
-            hover-color: Theme.background.with-alpha(0.45);
+            label-font-size: 0.82 * root.unit;
+            label-font-weight: 650;
+            surface-color: Theme.overlay;
+            hover-color: Theme.overlay-hover;
             clicked => { root.reload(); }
         }
         PillButton {
-            width: 13 * root.unit;
-            height: 3 * root.unit;
+            width: 12.5 * root.unit;
+            height: 2.75 * root.unit;
             unit: root.unit;
             label: @tr("Don't show again");
-            surface-color: Theme.background.with-alpha(0.28);
-            hover-color: Theme.background.with-alpha(0.45);
+            label-font-size: 0.82 * root.unit;
+            label-font-weight: 650;
+            surface-color: Theme.overlay;
+            hover-color: Theme.overlay-hover;
             clicked => { root.open-settings(); }
         }
     }
@@ -101,10 +129,18 @@ export component BoardPage inherits Rectangle {
     in property <length> unit: Theme.root-font-size;
     property <length> card-width: 12 * root.unit;
     property <length> card-height: (root.card-width - 2 * root.unit) * Theme.poster-shape-ratio + 6 * root.unit;
+    private property <bool> skeleton-visible: false;
+    Timer {
+        interval: 180ms;
+        running: root.loading && root.sections.length == 0 && !root.skeleton-visible;
+        triggered => { root.skeleton-visible = true; }
+    }
+    changed loading => { if (!root.loading) { root.skeleton-visible = false; } }
+    changed sections => { if (root.sections.length > 0) { root.skeleton-visible = false; } }
 
     background: transparent;
 
-    if (root.loading && root.sections.length == 0) : ListView {
+    if (root.loading && root.sections.length == 0 && root.skeleton-visible) : ListView {
         x: root.unit;
         width: max(0px, root.width - 2 * root.unit);
         horizontal-scrollbar-policy: ScrollBarPolicy.always-off;

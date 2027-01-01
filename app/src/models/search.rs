@@ -1,8 +1,8 @@
 use crate::models::details::{load_meta_details_for_video, open_details_route};
 use crate::models::{
-    CatalogScope, Fingerprint, SyncFingerprint, catalog_name_index, fingerprint_catalog_projection,
-    project_catalog_section, queue_visible_catalog, spawn_catalog_visibility_loader,
-    sync_fingerprint_changed,
+    CatalogScope, Fingerprint, SyncFingerprint, catalog_name_index, clear_sync_fingerprint,
+    fingerprint_catalog_projection, project_catalog_section, queue_visible_catalog,
+    spawn_catalog_visibility_loader, sync_fingerprint_changed,
 };
 use crate::{
     AppModel, AppModelField, MainWindow, NavigationController, NavigationIntent, SearchSuggestion,
@@ -29,6 +29,11 @@ use stremio_core::{
 static LAST_LOCAL_SYNC_STATE: OnceLock<Mutex<Option<SyncFingerprint>>> = OnceLock::new();
 static LAST_RESULTS_SYNC_STATE: OnceLock<Mutex<Option<SyncFingerprint>>> = OnceLock::new();
 const LOCAL_SEARCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
+
+pub(crate) fn clear_sync_state() {
+    clear_sync_fingerprint(&LAST_LOCAL_SYNC_STATE);
+    clear_sync_fingerprint(&LAST_RESULTS_SYNC_STATE);
+}
 
 pub fn setup(
     ui: &MainWindow,

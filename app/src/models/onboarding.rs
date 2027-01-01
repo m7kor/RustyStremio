@@ -95,9 +95,9 @@ pub fn setup(ui: &MainWindow, config: &AppConfig) {
     // Bind onboarding completed callback
     ui.on_onboarding_completed({
         move || {
-            let mut cfg = crate::config::load_config();
-            cfg.onboarding_completed = true;
-            crate::config::save_config(&cfg);
+            crate::config::update_config(|cfg| {
+                cfg.onboarding_completed = true;
+            });
             tracing::info!("Onboarding completed and saved to configuration.");
         }
     });

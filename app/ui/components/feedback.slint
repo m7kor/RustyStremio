@@ -27,29 +27,46 @@ export component SearchHint inherits Rectangle {
 
     width: 9 * root.unit;
     height: 11 * root.unit;
-    background: transparent;
+    border-radius: Theme.border-radius;
+    background: Theme.card-background.with-alpha(0.65);
+    border-width: 1px;
+    border-color: Theme.card-border;
 
     VerticalLayout {
+        width: 100%;
+        height: 100%;
+        padding-left: 0.75 * root.unit;
+        padding-right: 0.75 * root.unit;
         alignment: center;
-        spacing: 1.5 * root.unit;
+        spacing: 1.15 * root.unit;
 
         HorizontalLayout {
             alignment: center;
-            Image {
-                width: 4 * root.unit;
-                height: 4 * root.unit;
-                source: root.icon-source;
-                colorize: Theme.text-primary;
-                opacity: 0.4;
-                image-fit: contain;
+
+            Rectangle {
+                width: 5.2 * root.unit;
+                height: 5.2 * root.unit;
+                border-radius: self.width / 2;
+                background: Theme.overlay-color;
+
+                Image {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 2.6 * root.unit;
+                    height: 2.6 * root.unit;
+                    source: root.icon-source;
+                    colorize: Theme.text-primary;
+                    opacity: 0.78;
+                    image-fit: contain;
+                }
             }
         }
         Text {
             width: parent.width;
             text: root.label;
-            color: Theme.text-primary;
-            opacity: 0.4;
-            font-size: 1.2 * root.unit;
+            color: Theme.text-secondary;
+            font-size: 1.05 * root.unit;
+            font-weight: 500;
             horizontal-alignment: center;
             vertical-alignment: center;
             wrap: word-wrap;
@@ -69,31 +86,45 @@ export component EmptyState inherits Rectangle {
 
     VerticalLayout {
         alignment: center;
-        spacing: root.unit;
+        spacing: 0.9 * root.unit;
         padding: 2 * root.unit;
 
         HorizontalLayout {
             alignment: center;
-            Image {
-                width: 10 * root.unit;
-                height: 10 * root.unit;
-                source: root.icon-source;
-                colorize: Theme.text-primary;
-                opacity: 0.3;
-                image-fit: contain;
+
+            Rectangle {
+                width: 7 * root.unit;
+                height: 7 * root.unit;
+                border-radius: 1.6 * root.unit;
+                background: Theme.overlay-color;
+                border-width: 1px;
+                border-color: Theme.card-border;
+
+                Image {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 3.6 * root.unit;
+                    height: 3.6 * root.unit;
+                    source: root.icon-source;
+                    colorize: Theme.text-primary;
+                    opacity: 0.55;
+                    image-fit: contain;
+                }
             }
         }
         Text {
             text: root.title;
-            color: Theme.text-secondary;
-            font-size: 1.6 * root.unit;
+            color: Theme.text-primary;
+            opacity: 0.9;
+            font-size: 1.55 * root.unit;
+            font-weight: 600;
             horizontal-alignment: center;
             wrap: word-wrap;
         }
         if (root.message != "") : Text {
             text: root.message;
-            color: Theme.text-muted;
-            font-size: root.unit;
+            color: Theme.text-secondary;
+            font-size: 0.95 * root.unit;
             horizontal-alignment: center;
             wrap: word-wrap;
         }

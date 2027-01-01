@@ -542,6 +542,60 @@ pub(super) async fn fetch_sidecar_subtitles(stream_url: &str) -> Vec<ExternalSub
 /// Returns the URL of the external subtitle track that is actually selected
 /// in libmpv right now. Never guesses from the catalog: auto-sync must not
 /// download random remote subtitles before the user (or RustySubs) selects one.
+/// Returns a short label when the currently selected subtitle track is already
+/// Arabic, so RustySubs auto-provisioning can avoid downloading over a track
+/// the player already selected (for example an embedded or torrent sidecar
+/// Arabic subtitle). Manual F4 fetch ignores this and always resolves again.
+pub(super) fn active_arabic_subtitle_label(state: &PlaybackState) -> Option<String> {
+    let active_id = state.active_subtitle_track.as_deref()?;
+    let track = state
+        .subtitle_tracks
+        .iter()
+        .find(|track| track.id == active_id)?;
+    let lang = track
+        .language
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let title = track.title.as_deref().unwrap_or_default().trim();
+    let arabic_lang = matches!(
+        lang.as_str(),
+        "ar" | "ara"
+            | "arabic"
+            | "ar-sa"
+            | "ar-eg"
+            | "ar-ae"
+            | "ar-sy"
+            | "ar-lb"
+            | "ar-iq"
+            | "ar-ma"
+            | "ar-tn"
+            | "ar-dz"
+            | "ar-jo"
+    ) || lang.contains("arab");
+    let arabic_title = title.to_ascii_lowercase().contains("arabic")
+        || title.contains("عربي")
+        || title.chars().any(|character| {
+            ('\u{0600}'..='\u{06FF}').contains(&character)
+                || ('\u{0750}'..='\u{077F}').contains(&character)
+                || ('\u{08A0}'..='\u{08FF}').contains(&character)
+                || ('\u{FB50}'..='\u{FDFF}').contains(&character)
+                || ('\u{FE70}'..='\u{FEFF}').contains(&character)
+        });
+    if !arabic_lang && !arabic_title {
+        return None;
+    }
+    if !title.is_empty() {
+        let label: String = title.chars().take(60).collect();
+        return Some(label);
+    }
+    if !lang.is_empty() {
+        return Some(lang.to_ascii_uppercase());
+    }
+    Some("Arabic subtitle".to_owned())
+}
+
 pub(super) fn selected_external_subtitle_url(state: &PlaybackState) -> Option<String> {
     state
         .active_subtitle_track
@@ -622,6 +676,46 @@ mod tests {
         assert_eq!(parsed[0].url, "http://127.0.0.1:54321/abc/5/subtitles.ass");
         assert_eq!(parsed[0].origin, TORRENT_SIDECAR_ORIGIN);
         assert_eq!(parsed[0].language.as_deref(), Some("ara"));
+    }
+
+    #[test]
+    fn detects_active_arabic_subtitle_tracks() {
+        let track =
+            |id: &str, language: Option<&str>, title: Option<&str>| playback_mpv::SubtitleTrack {
+                id: id.to_owned(),
+                title: title.map(ToOwned::to_owned),
+                language: language.map(ToOwned::to_owned),
+                codec: Some("subrip".to_owned()),
+                selected: true,
+                external: false,
+                source_url: None,
+            };
+        let state = PlaybackState {
+            subtitle_tracks: std::sync::Arc::from([
+                track("1", Some("eng"), Some("English")),
+                track("2", Some("ara"), Some("RustySubs · SubDL · AR")),
+            ]),
+            active_subtitle_track: Some("1".to_owned()),
+            ..PlaybackState::default()
+        };
+        assert_eq!(active_arabic_subtitle_label(&state), None);
+        let state = PlaybackState {
+            active_subtitle_track: Some("2".to_owned()),
+            ..state
+        };
+        assert_eq!(
+            active_arabic_subtitle_label(&state).as_deref(),
+            Some("RustySubs · SubDL · AR")
+        );
+        let title_only = PlaybackState {
+            subtitle_tracks: std::sync::Arc::from([track("3", None, Some("عربي"))]),
+            active_subtitle_track: Some("3".to_owned()),
+            ..PlaybackState::default()
+        };
+        assert_eq!(
+            active_arabic_subtitle_label(&title_only).as_deref(),
+            Some("عربي")
+        );
     }
 
     #[test]

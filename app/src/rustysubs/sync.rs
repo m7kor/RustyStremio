@@ -87,7 +87,7 @@ async fn extract_speech_marks(media_url: &str, start_secs: f64) -> Result<Vec<f6
     if is_remote {
         command
             .arg("-protocol_whitelist")
-            .arg("http,tcp")
+            .arg("http,tcp,tls,crypto")
             .arg("-rw_timeout")
             .arg("6000000");
     }
@@ -444,6 +444,15 @@ mod tests {
         );
         assert!(estimate.confidence > 0.3);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validates_voice_sync_media_sources() {
+        assert!(normalized_media_source("").is_err());
+        assert!(normalized_media_source("https://example.com/movie.mp4").is_err());
+        assert!(normalized_media_source("http://127.0.0.1:11470/abc/0").is_ok());
+        assert!(normalized_media_source("http://localhost:8080/stream").is_ok());
+        assert!(normalized_media_source("rtmp://127.0.0.1/live").is_err());
     }
 
     #[test]

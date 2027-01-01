@@ -13,6 +13,7 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const CACHE_ENTRY_OVERHEAD: usize = 256;
 const PAGE_SIZE: u32 = 25;
 const RISING_SEARCH_LIMIT: u32 = 100;
+const FILTER_DEBOUNCE: Duration = Duration::from_millis(150);
 const DIRECTORY_URL: &str = "https://stremio-addons.net";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -168,6 +169,9 @@ impl CommunityAddonClient {
         }
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(8))
+            .pool_idle_timeout(Duration::from_secs(60))
+            .pool_max_idle_per_host(4)
+            .tcp_keepalive(Duration::from_secs(30))
             .user_agent("Stremio-Native/1")
             .build()
             .map_err(|_| CommunityAddonError::Unavailable)?;
@@ -428,13 +432,24 @@ pub fn setup(ui: &crate::MainWindow) {
                 ui.set_addons_community_available(false);
             }
             let revision = request_revision.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-            tokio::spawn(fetch_and_project(
-                ui_weak.clone(),
-                filters,
-                false,
-                request_revision.clone(),
-                revision,
-            ));
+            let revision_for_task = request_revision.clone();
+            let ui_weak_for_task = ui_weak.clone();
+            tokio::spawn(async move {
+                // Typing or tabbing through filters can fire several changes in
+                // quick succession; only the latest one should hit the network.
+                tokio::time::sleep(FILTER_DEBOUNCE).await;
+                if revision_for_task.load(std::sync::atomic::Ordering::Acquire) != revision {
+                    return;
+                }
+                fetch_and_project(
+                    ui_weak_for_task,
+                    filters,
+                    false,
+                    revision_for_task,
+                    revision,
+                )
+                .await;
+            });
         }
     });
     ui.on_addons_community_load_next({

@@ -679,31 +679,6 @@ async fn remove_torrent_if_new(
     remove_torrent(server_url, info_hash_hex).await;
 }
 
-async fn fetch_image_buffer(
-    client: &reqwest::Client,
-    url: &str,
-) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
-    let resp = client
-        .get(url)
-        .timeout(Duration::from_secs(8))
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?;
-    let bytes = resp.bytes().await.ok()?;
-    tokio::task::spawn_blocking(move || {
-        let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
-        Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-            img.as_raw(),
-            img.width(),
-            img.height(),
-        ))
-    })
-    .await
-    .ok()?
-}
-
 async fn fetch_cinemeta_match(
     client: &reqwest::Client,
     cleaned_title: &str,
@@ -802,6 +777,10 @@ async fn fetch_cinemeta_match(
 fn reset_page_ui(ui: &MainWindow, title: &str, hash_short: &str) {
     ui.set_torrent_details_title(title.into());
     ui.set_torrent_details_raw_name(title.into());
+    crate::models::set_torrent_details_logo_url("");
+    crate::models::set_torrent_details_background_url("");
+    crate::models::clear_torrent_episode_thumbnail_urls();
+    crate::models::set_player_next_episode_poster_url("");
     ui.set_torrent_details_logo(Image::default());
     ui.set_torrent_details_background(Image::default());
     ui.set_torrent_details_description("".into());
@@ -828,7 +807,10 @@ fn reset_page_ui(ui: &MainWindow, title: &str, hash_short: &str) {
     )));
 }
 
-fn filtered_ui_episodes(state: &TorrentPageSession) -> Vec<TorrentEpisodeItem> {
+fn filtered_ui_episodes(
+    state: &TorrentPageSession,
+    ui_weak: &slint::Weak<MainWindow>,
+) -> Vec<TorrentEpisodeItem> {
     let query = state.search_query.trim().to_ascii_lowercase();
     let has_seasons = !state.seasons.is_empty();
     state
@@ -844,20 +826,28 @@ fn filtered_ui_episodes(state: &TorrentPageSession) -> Vec<TorrentEpisodeItem> {
             }
             true
         })
-        .map(|entry| TorrentEpisodeItem {
-            index: entry.file_idx as i32,
-            id: entry.id.clone().into(),
-            title: entry.display_title.clone().into(),
-            released: entry.released.clone().into(),
-            size_label: entry.size_label.clone().into(),
-            thumbnail: entry
-                .thumbnail
-                .clone()
-                .map(Image::from_rgba8)
-                .unwrap_or_default(),
-            season: entry.season.unwrap_or(0) as i32,
-            episode_num: entry.episode.unwrap_or(0) as i32,
-            progress: entry.progress,
+        .map(|entry| {
+            let thumbnail = if let Some(buffer) = entry.thumbnail.clone() {
+                Image::from_rgba8(buffer)
+            } else if let Some(url) = entry.thumbnail_url.as_deref() {
+                let parsed = Url::parse(url).ok();
+                let normalized = parsed.as_ref().map(Url::as_str).unwrap_or("");
+                crate::models::set_torrent_episode_thumbnail_url(&entry.id, normalized);
+                crate::image_cache::get_poster_image(&parsed, ui_weak)
+            } else {
+                Image::default()
+            };
+            TorrentEpisodeItem {
+                index: entry.file_idx as i32,
+                id: entry.id.clone().into(),
+                title: entry.display_title.clone().into(),
+                released: entry.released.clone().into(),
+                size_label: entry.size_label.clone().into(),
+                thumbnail,
+                season: entry.season.unwrap_or(0) as i32,
+                episode_num: entry.episode.unwrap_or(0) as i32,
+                progress: entry.progress,
+            }
         })
         .collect()
 }
@@ -889,18 +879,25 @@ fn update_entries_progress(
 }
 
 fn project_episode_progress(ui: &MainWindow, state: &TorrentPageSession) {
-    let items = filtered_ui_episodes(state);
+    let ui_weak = ui.as_weak();
+    let items = filtered_ui_episodes(state, &ui_weak);
     let current = ui.get_torrent_details_episodes();
     if current.row_count() == items.len()
         && let Some(vec_model) = current
             .as_any()
             .downcast_ref::<VecModel<TorrentEpisodeItem>>()
     {
-        for (idx, next) in items.into_iter().enumerate() {
+        for (idx, mut next) in items.into_iter().enumerate() {
             let needs_update = vec_model.row_data(idx).is_none_or(|prev| {
                 prev.id != next.id || (prev.progress - next.progress).abs() > 1e-4
             });
             if needs_update {
+                if next.thumbnail.size().width == 0
+                    && let Some(prev) = vec_model.row_data(idx)
+                    && prev.thumbnail.size().width > 0
+                {
+                    next.thumbnail = prev.thumbnail;
+                }
                 vec_model.set_row_data(idx, next);
             }
         }
@@ -910,7 +907,8 @@ fn project_episode_progress(ui: &MainWindow, state: &TorrentPageSession) {
 }
 
 fn project_episodes(ui: &MainWindow, state: &TorrentPageSession) {
-    let items = filtered_ui_episodes(state);
+    let ui_weak = ui.as_weak();
+    let items = filtered_ui_episodes(state, &ui_weak);
     ui.set_torrent_details_episodes(ModelRc::new(VecModel::from(items)));
     ui.set_torrent_details_seasons(ModelRc::new(VecModel::from(state.seasons.clone())));
     ui.set_torrent_details_active_season(state.active_season);
@@ -927,26 +925,33 @@ fn project_player_playlist(ui: &MainWindow, state: &TorrentPageSession, active_f
     let active = &state.entries[pos];
     let next = state.entries.get(pos + 1);
     let is_series = !state.seasons.is_empty() || state.entries.len() > 1;
+    let ui_weak = ui.as_weak();
     let player_eps = state
         .entries
         .iter()
-        .map(|entry| EpisodeItem {
-            id: entry.id.clone().into(),
-            title: entry.display_title.clone().into(),
-            released: entry.released.clone().into(),
-            thumbnail_url: entry.thumbnail_url.clone().unwrap_or_default().into(),
-            thumbnail: entry
-                .thumbnail
-                .clone()
-                .map(Image::from_rgba8)
-                .unwrap_or_default(),
-            season: entry.season.unwrap_or(1) as i32,
-            episode_num: entry.episode.unwrap_or(0) as i32,
-            is_upcoming: false,
-            is_watched: false,
-            is_scheduled: false,
-            progress: entry.progress,
-            can_play: true,
+        .map(|entry| {
+            let thumbnail_url = entry
+                .thumbnail_url
+                .as_deref()
+                .and_then(|url| Url::parse(url).ok());
+            EpisodeItem {
+                id: entry.id.clone().into(),
+                title: entry.display_title.clone().into(),
+                released: entry.released.clone().into(),
+                thumbnail_url: thumbnail_url
+                    .as_ref()
+                    .map(Url::as_str)
+                    .unwrap_or_default()
+                    .into(),
+                thumbnail: crate::image_cache::get_poster_image(&thumbnail_url, &ui_weak),
+                season: entry.season.unwrap_or(1) as i32,
+                episode_num: entry.episode.unwrap_or(0) as i32,
+                is_upcoming: false,
+                is_watched: false,
+                is_scheduled: false,
+                progress: entry.progress,
+                can_play: true,
+            }
         })
         .collect::<Vec<_>>();
 
@@ -962,11 +967,19 @@ fn project_player_playlist(ui: &MainWindow, state: &TorrentPageSession, active_f
             .unwrap_or_default()
             .into(),
     );
-    ui.set_player_next_episode_poster(
-        next.and_then(|e| e.thumbnail.clone())
-            .map(Image::from_rgba8)
-            .unwrap_or_default(),
+    let next_episode_poster_url = next
+        .and_then(|entry| entry.thumbnail_url.as_deref())
+        .and_then(|url| Url::parse(url).ok());
+    crate::models::set_player_next_episode_poster_url(
+        next_episode_poster_url
+            .as_ref()
+            .map(Url::as_str)
+            .unwrap_or(""),
     );
+    ui.set_player_next_episode_poster(crate::image_cache::get_poster_image(
+        &next_episode_poster_url,
+        &ui_weak,
+    ));
 }
 
 fn build_player_selected(
@@ -1190,7 +1203,7 @@ pub fn setup(
         move || {
             let first_idx = {
                 let state = lock_state();
-                filtered_ui_episodes(&state)
+                filtered_ui_episodes(&state, &ui_weak)
                     .first()
                     .map(|e| e.index as usize)
                     .or_else(|| state.entries.first().map(|e| e.file_idx))
@@ -1773,14 +1786,8 @@ async fn await_and_populate(
 
     // Best-effort Cinemeta enrichment in background (never blocks torrent listing)
     if let Some(meta) = fetch_cinemeta_match(&client, &cleaned_title, year, prefer_series).await {
-        let bg_image = match meta.background_url.as_deref() {
-            Some(url) if !url.is_empty() => fetch_image_buffer(&client, url).await,
-            _ => None,
-        };
-        let logo_image = match meta.logo_url.as_deref() {
-            Some(url) if !url.is_empty() => fetch_image_buffer(&client, url).await,
-            _ => None,
-        };
+        let bg_image_url = meta.background_url.clone().filter(|url| !url.is_empty());
+        let logo_image_url = meta.logo_url.clone().filter(|url| !url.is_empty());
 
         let title = meta.name.clone();
         let description = meta.description.clone().unwrap_or_default();
@@ -1830,12 +1837,25 @@ async fn await_and_populate(
                 ui.set_torrent_details_cast(ModelRc::new(VecModel::from(
                     cast.into_iter().map(Into::into).collect::<Vec<_>>(),
                 )));
-                if let Some(bg) = bg_image {
-                    ui.set_torrent_details_background(Image::from_rgba8(bg));
-                }
-                if let Some(logo) = logo_image {
-                    ui.set_torrent_details_logo(Image::from_rgba8(logo));
-                }
+                let bg_parsed = bg_image_url.as_deref().and_then(|url| Url::parse(url).ok());
+                crate::models::set_torrent_details_background_url(
+                    bg_parsed.as_ref().map(Url::as_str).unwrap_or(""),
+                );
+                let logo_parsed = logo_image_url
+                    .as_deref()
+                    .and_then(|url| Url::parse(url).ok());
+                crate::models::set_torrent_details_logo_url(
+                    logo_parsed.as_ref().map(Url::as_str).unwrap_or(""),
+                );
+                let ui_weak_images = ui.as_weak();
+                ui.set_torrent_details_background(crate::image_cache::get_poster_image(
+                    &bg_parsed,
+                    &ui_weak_images,
+                ));
+                ui.set_torrent_details_logo(crate::image_cache::get_poster_image(
+                    &logo_parsed,
+                    &ui_weak_images,
+                ));
                 project_episodes(&ui, &state);
             }
         });

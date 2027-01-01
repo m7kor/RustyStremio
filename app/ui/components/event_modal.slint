@@ -17,11 +17,27 @@ export component EventModal inherits Rectangle {
     callback action-requested(string, string);
 
     visible: root.open;
-    background: transparent;
+    background: root.open ? Theme.scrim : transparent;
+    forward-focus: event-focus;
 
     close-layer := TouchArea {
         enabled: root.open;
         clicked => { root.close-requested(root.event-id); }
+    }
+
+    event-focus := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: 0px;
+        height: 0px;
+        enabled: root.open;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close-requested(root.event-id);
+                return accept;
+            }
+            reject
+        }
     }
 
     dialog := Rectangle {
@@ -31,6 +47,8 @@ export component EventModal inherits Rectangle {
         height: min(37 * root.unit, parent.height * 0.84);
         background: Theme.modal-color;
         border-radius: Theme.border-radius;
+        border-width: 1px;
+        border-color: Theme.card-border;
         drop-shadow-blur: Theme.outer-glow-blur;
         drop-shadow-color: Theme.outer-glow-color;
         clip: true;
@@ -43,6 +61,7 @@ export component EventModal inherits Rectangle {
             width: 3 * root.unit;
             height: 3 * root.unit;
             border-radius: self.height / 2;
+            background: close-button.has-hover || close-button.has-focus ? Theme.overlay-color : transparent;
             accessible-name: @tr("BUTTON_CLOSE" => "Close");
             clicked => { root.close-requested(root.event-id); }
             Image {
@@ -52,7 +71,7 @@ export component EventModal inherits Rectangle {
                 height: 1.5 * root.unit;
                 source: @image-url("../assets/images/icons/close.svg");
                 colorize: Theme.primary-foreground;
-                opacity: close-button.has-hover ? 1 : 0.55;
+                opacity: close-button.has-hover || close-button.has-focus ? 1 : 0.55;
                 image-fit: contain;
             }
         }
@@ -76,8 +95,8 @@ export component EventModal inherits Rectangle {
                 width: 100%;
                 text: root.title;
                 color: Theme.primary-foreground;
-                font-size: 1.325 * root.unit;
-                font-weight: 600;
+                font-size: 1.3 * root.unit;
+                font-weight: 700;
                 horizontal-alignment: center;
                 wrap: word-wrap;
             }
@@ -85,9 +104,8 @@ export component EventModal inherits Rectangle {
             Text {
                 width: 100%;
                 text: root.message;
-                color: Theme.primary-foreground;
-                opacity: 0.5;
-                font-size: root.unit;
+                color: Theme.text-secondary;
+                font-size: 0.95 * root.unit;
                 horizontal-alignment: center;
                 wrap: word-wrap;
             }
@@ -113,10 +131,13 @@ export component EventModal inherits Rectangle {
             if (root.addon-manifest-url != "" || root.external-url != "") : ButtonSurface {
                 height: 3.5 * root.unit;
                 min-width: 10 * root.unit;
+                preferred-width: 13 * root.unit;
                 border-radius: self.height / 2;
-                background: self.has-hover ? transparent : Theme.primary-foreground;
-                border-width: 2px;
-                border-color: Theme.primary-foreground;
+                background: self.has-hover || self.has-focus
+                    ? Theme.primary-accent.brighter(10%)
+                    : Theme.primary-accent;
+                border-width: self.has-focus ? Theme.focus-outline-size : 0px;
+                border-color: Theme.focus;
                 accessible-name: root.addon-manifest-url != "" ? @tr("INSTALL_ADDON") : @tr("LEARN_MORE");
                 clicked => {
                     root.action-requested(
@@ -124,9 +145,10 @@ export component EventModal inherits Rectangle {
                         root.addon-manifest-url != "" ? root.addon-manifest-url : root.external-url
                     );
                 }
+                animate background { duration: Theme.motion-fast; }
                 Text {
                     text: root.addon-manifest-url != "" ? @tr("INSTALL_ADDON") : @tr("LEARN_MORE");
-                    color: Theme.primary-accent;
+                    color: Theme.primary-foreground;
                     font-size: root.unit;
                     font-weight: 700;
                     horizontal-alignment: center;

@@ -10,6 +10,7 @@ export component Slider inherits Rectangle {
     in property <float> minimum: 0;
     in property <float> maximum: 100;
     in property <float> step: 1;
+    in property <string> accessible-name: "";
     in property <bool> enabled: true;
     in property <bool> audio-boost: false;
     in property <length> track-size: 0.4 * root.unit;
@@ -45,6 +46,7 @@ export component Slider inherits Rectangle {
     opacity: root.enabled ? 1 : 0.5;
     clip: false;
     accessible-role: slider;
+    accessible-label: root.accessible-name;
     accessible-enabled: root.enabled;
     accessible-orientation: Orientation.horizontal;
     accessible-value: root.value;
@@ -176,6 +178,19 @@ export component Slider inherits Rectangle {
             duration: Theme.motion-fast;
             easing: ease-out;
         }
+    }
+
+    if (root.has-focus) : Rectangle {
+        x: root.track-inset + root.track-width * root.value-position
+            - (root.current-thumb-size + 8px) / 2;
+        y: (parent.height - (root.current-thumb-size + 8px)) / 2;
+        width: root.current-thumb-size + 8px;
+        height: root.current-thumb-size + 8px;
+        border-radius: self.width / 2;
+        border-width: Theme.focus-outline-size;
+        border-color: Theme.focus;
+        background: transparent;
+        accessible-role: none;
     }
 
     slider-area := TouchArea {

@@ -13,7 +13,7 @@ pub mod settings;
 
 use crate::{
     AddonItem, AppModel, AppModelField, BoardSection, CalendarMediaItem, EpisodeItem, MainWindow,
-    MediaCardItem, SearchSuggestion,
+    MediaCardItem, SearchSuggestion, StreamLink, TorrentEpisodeItem,
 };
 use core_env::DesktopEnv;
 use slint::{ComponentHandle, Model, ModelRc};
@@ -21,6 +21,7 @@ use std::{
     collections::HashMap,
     ops::Range,
     sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 use stremio_core::{
     models::{
@@ -36,7 +37,102 @@ use stremio_core::{
 
 const CATALOG_PREVIEW_SIZE: usize = 10;
 const CATALOG_PRELOAD_ROWS: usize = 5;
-const CATALOG_VISIBILITY_QUEUE_CAPACITY: usize = 32;
+const MISSING_IMAGE_RETRY_COOLDOWN: Duration = Duration::from_secs(15);
+const MISSING_IMAGE_TRACKER_CAPACITY: usize = 512;
+static MISSING_IMAGE_REQUESTS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+
+fn missing_image_retry_allowed(last_request: Option<Instant>, now: Instant) -> bool {
+    last_request
+        .is_none_or(|last| now.saturating_duration_since(last) >= MISSING_IMAGE_RETRY_COOLDOWN)
+}
+
+fn request_missing_image_with_cooldown(url: &str, now: Instant) {
+    let mut requests = MISSING_IMAGE_REQUESTS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !missing_image_retry_allowed(requests.get(url).copied(), now) {
+        return;
+    }
+    if requests.len() >= MISSING_IMAGE_TRACKER_CAPACITY {
+        requests
+            .retain(|_, last| now.saturating_duration_since(*last) < MISSING_IMAGE_RETRY_COOLDOWN);
+        if requests.len() >= MISSING_IMAGE_TRACKER_CAPACITY {
+            requests.clear();
+        }
+    }
+    requests.insert(url.to_owned(), now);
+    drop(requests);
+    crate::image_cache::request_image(url);
+}
+
+static EVENT_MODAL_ARTWORK_URL: OnceLock<Mutex<String>> = OnceLock::new();
+static AVATAR_IMAGE_URL: OnceLock<Mutex<String>> = OnceLock::new();
+static HOVER_PREVIEW_POSTER_URL: OnceLock<Mutex<String>> = OnceLock::new();
+static PLAYER_NEXT_EPISODE_POSTER_URL: OnceLock<Mutex<String>> = OnceLock::new();
+static TORRENT_DETAILS_LOGO_URL: OnceLock<Mutex<String>> = OnceLock::new();
+static TORRENT_DETAILS_BACKGROUND_URL: OnceLock<Mutex<String>> = OnceLock::new();
+static TORRENT_EPISODE_THUMBNAIL_URLS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+fn set_recorded_url(cell: &OnceLock<Mutex<String>>, url: &str) {
+    *cell
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = url.to_owned();
+}
+
+fn recorded_url(cell: &OnceLock<Mutex<String>>) -> String {
+    cell.get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+pub(crate) fn set_event_modal_artwork_url(url: &str) {
+    set_recorded_url(&EVENT_MODAL_ARTWORK_URL, url);
+}
+
+pub(crate) fn set_avatar_image_url(url: &str) {
+    set_recorded_url(&AVATAR_IMAGE_URL, url);
+}
+
+pub(crate) fn set_hover_preview_poster_url(url: &str) {
+    set_recorded_url(&HOVER_PREVIEW_POSTER_URL, url);
+}
+
+pub(crate) fn set_player_next_episode_poster_url(url: &str) {
+    set_recorded_url(&PLAYER_NEXT_EPISODE_POSTER_URL, url);
+}
+
+pub(crate) fn set_torrent_details_logo_url(url: &str) {
+    set_recorded_url(&TORRENT_DETAILS_LOGO_URL, url);
+}
+
+pub(crate) fn set_torrent_details_background_url(url: &str) {
+    set_recorded_url(&TORRENT_DETAILS_BACKGROUND_URL, url);
+}
+
+fn torrent_episode_thumbnail_urls() -> &'static Mutex<HashMap<String, String>> {
+    TORRENT_EPISODE_THUMBNAIL_URLS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn set_torrent_episode_thumbnail_url(id: &str, url: &str) {
+    let mut urls = torrent_episode_thumbnail_urls()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if url.is_empty() {
+        urls.remove(id);
+    } else {
+        urls.insert(id.to_owned(), url.to_owned());
+    }
+}
+
+pub(crate) fn clear_torrent_episode_thumbnail_urls() {
+    torrent_episode_thumbnail_urls()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CatalogScope {
@@ -306,9 +402,8 @@ pub(crate) fn catalog_name_index(addons: &[Descriptor]) -> HashMap<(&str, &str, 
 pub(crate) fn spawn_catalog_visibility_loader(
     runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
     scope: CatalogScope,
-) -> tokio::sync::mpsc::Sender<usize> {
-    let (sender, mut receiver) =
-        tokio::sync::mpsc::channel::<usize>(CATALOG_VISIBILITY_QUEUE_CAPACITY);
+) -> tokio::sync::mpsc::UnboundedSender<usize> {
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<usize>();
     let runtime = Arc::clone(runtime);
     tokio::spawn(async move {
         while let Some(first_index) = receiver.recv().await {
@@ -339,14 +434,16 @@ pub(crate) fn spawn_catalog_visibility_loader(
     sender
 }
 
-pub(crate) fn queue_visible_catalog(sender: &tokio::sync::mpsc::Sender<usize>, index: i32) {
+pub(crate) fn queue_visible_catalog(
+    sender: &tokio::sync::mpsc::UnboundedSender<usize>,
+    index: i32,
+) {
     let Ok(index) = usize::try_from(index) else {
         return;
     };
-    // A full queue already contains more visible rows than a viewport can
-    // display. Dropping another index keeps the UI callback non-blocking; the
-    // worker coalesces the queued indices into a preload window.
-    let _ = sender.try_send(index);
+    // Unbounded send is non-blocking and never drops a visible row request,
+    // even when a large board dispatches many delegate indices at once.
+    let _ = sender.send(index);
 }
 
 fn visible_catalog_load_range(
@@ -620,6 +717,19 @@ pub(crate) fn refresh_cached_media_images(ui: &MainWindow, urls: &[String]) -> u
         .iter()
         .filter_map(|url| cached_image(url).map(|image| (url.as_str(), image)))
         .collect::<HashMap<_, _>>();
+    let missing_urls = urls
+        .iter()
+        .filter(|url| !images.contains_key(url.as_str()))
+        .collect::<Vec<_>>();
+    if images.is_empty() {
+        // Every URL in this batch was evicted before the UI turn. Re-requesting
+        // is still useful, but there is no reason to scan every card model.
+        let now = Instant::now();
+        for url in missing_urls {
+            request_missing_image_with_cooldown(url, now);
+        }
+        return 0;
+    }
     let mut updated = 0;
 
     updated += patch_cards(&ui.get_board_continue_watching(), &images);
@@ -643,6 +753,12 @@ pub(crate) fn refresh_cached_media_images(ui: &MainWindow, urls: &[String]) -> u
             updated += patch_cards(&row.cols, &images);
         }
     }
+    let local_library = ui.get_local_library_rows();
+    for index in 0..local_library.row_count() {
+        if let Some(row) = local_library.row_data(index) {
+            updated += patch_cards(&row.cols, &images);
+        }
+    }
 
     let search = ui.get_search_sections();
     for index in 0..search.row_count() {
@@ -653,16 +769,57 @@ pub(crate) fn refresh_cached_media_images(ui: &MainWindow, urls: &[String]) -> u
 
     updated += patch_search_suggestions(&ui.get_search_suggestions(), &images);
     updated += patch_addons(&ui.get_addons_list(), &images);
+    updated += patch_addons(&ui.get_addons_community_list(), &images);
     updated += patch_episode_items(&ui.get_detail_episodes(), &images);
     updated += patch_episode_items(&ui.get_player_episodes(), &images);
+    updated += patch_stream_links(&ui.get_stream_links(), &images);
 
     let mut addon_details = ui.get_addon_details_addon();
+    let mut addon_details_changed = false;
     if let Some(logo) = images.get(addon_details.logo_url.as_str()) {
         addon_details.logo = logo.clone();
+        addon_details_changed = true;
+    }
+    if let Some(background) = images.get(addon_details.background_url.as_str()) {
+        addon_details.background_image = background.clone();
+        addon_details_changed = true;
+    }
+    if addon_details_changed {
         ui.set_addon_details_addon(addon_details);
         updated += 1;
     }
 
+    let avatar_url = recorded_url(&AVATAR_IMAGE_URL);
+    if let Some(avatar) = images.get(avatar_url.as_str()) {
+        ui.set_avatar_image(avatar.clone());
+        updated += 1;
+    }
+    let event_modal_artwork_url = recorded_url(&EVENT_MODAL_ARTWORK_URL);
+    if let Some(artwork) = images.get(event_modal_artwork_url.as_str()) {
+        ui.set_event_modal_artwork(artwork.clone());
+        updated += 1;
+    }
+    let hover_preview_poster_url = recorded_url(&HOVER_PREVIEW_POSTER_URL);
+    if let Some(poster) = images.get(hover_preview_poster_url.as_str()) {
+        ui.set_hover_preview_poster(poster.clone());
+        updated += 1;
+    }
+    let player_next_episode_poster_url = recorded_url(&PLAYER_NEXT_EPISODE_POSTER_URL);
+    if let Some(poster) = images.get(player_next_episode_poster_url.as_str()) {
+        ui.set_player_next_episode_poster(poster.clone());
+        updated += 1;
+    }
+    let torrent_details_logo_url = recorded_url(&TORRENT_DETAILS_LOGO_URL);
+    if let Some(logo) = images.get(torrent_details_logo_url.as_str()) {
+        ui.set_torrent_details_logo(logo.clone());
+        updated += 1;
+    }
+    let torrent_details_background_url = recorded_url(&TORRENT_DETAILS_BACKGROUND_URL);
+    if let Some(background) = images.get(torrent_details_background_url.as_str()) {
+        ui.set_torrent_details_background(background.clone());
+        updated += 1;
+    }
+    updated += patch_torrent_episode_thumbnails(&ui.get_torrent_details_episodes(), &images);
     let detail_poster_url = ui.get_detail_poster_url();
     if let Some(poster) = images.get(detail_poster_url.as_str()) {
         ui.set_detail_poster(poster.clone());
@@ -707,11 +864,20 @@ pub(crate) fn refresh_cached_media_images(ui: &MainWindow, urls: &[String]) -> u
         }
     }
 
+    // If a decoded image was evicted before this UI turn, ask for it again so
+    // the owning card's placeholder can recover instead of staying blank. The
+    // per-URL cooldown prevents a decode/refresh loop when a refresh batch is
+    // larger than the memory cache and cannot stay resident.
+    let now = Instant::now();
+    for url in missing_urls {
+        request_missing_image_with_cooldown(url, now);
+    }
+
     updated
 }
 
 fn cached_image(url: &str) -> Option<slint::Image> {
-    let image = crate::image_cache::get_cached_image_url(url);
+    let image = crate::image_cache::take_updated_image(url)?;
     (image.size().width > 0).then_some(image)
 }
 
@@ -756,12 +922,19 @@ fn patch_addons(model: &ModelRc<AddonItem>, images: &HashMap<&str, slint::Image>
         let Some(mut addon) = model.row_data(index) else {
             continue;
         };
-        let Some(logo) = images.get(addon.logo_url.as_str()) else {
-            continue;
-        };
-        addon.logo = logo.clone();
-        model.set_row_data(index, addon);
-        updated += 1;
+        let mut changed = false;
+        if let Some(logo) = images.get(addon.logo_url.as_str()) {
+            addon.logo = logo.clone();
+            changed = true;
+        }
+        if let Some(background) = images.get(addon.background_url.as_str()) {
+            addon.background_image = background.clone();
+            changed = true;
+        }
+        if changed {
+            model.set_row_data(index, addon);
+            updated += 1;
+        }
     }
     updated
 }
@@ -804,10 +977,79 @@ fn patch_episode_items(
     updated
 }
 
+fn patch_torrent_episode_thumbnails(
+    model: &ModelRc<TorrentEpisodeItem>,
+    images: &HashMap<&str, slint::Image>,
+) -> usize {
+    if model.row_count() == 0 {
+        return 0;
+    }
+    let urls = torrent_episode_thumbnail_urls()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    if urls.is_empty() {
+        return 0;
+    }
+    let mut updated = 0;
+    for index in 0..model.row_count() {
+        let Some(mut item) = model.row_data(index) else {
+            continue;
+        };
+        let Some(url) = urls.get(item.id.as_str()) else {
+            continue;
+        };
+        let Some(thumbnail) = images.get(url.as_str()) else {
+            continue;
+        };
+        item.thumbnail = thumbnail.clone();
+        model.set_row_data(index, item);
+        updated += 1;
+    }
+    updated
+}
+
+fn patch_stream_links(model: &ModelRc<StreamLink>, images: &HashMap<&str, slint::Image>) -> usize {
+    let mut updated = 0;
+    for index in 0..model.row_count() {
+        let Some(mut link) = model.row_data(index) else {
+            continue;
+        };
+        let raw_url = link.thumbnail_url.as_str();
+        if raw_url.is_empty() {
+            continue;
+        }
+        let normalized = url::Url::parse(raw_url).ok();
+        let key = normalized.as_ref().map(url::Url::as_str).unwrap_or(raw_url);
+        let Some(thumbnail) = images.get(key) else {
+            continue;
+        };
+        link.thumbnail = thumbnail.clone();
+        model.set_row_data(index, link);
+        updated += 1;
+    }
+    updated
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
     use stremio_core::types::library::LibraryItemState;
+
+    #[test]
+    fn missing_image_retries_are_cooled_down() {
+        let now = Instant::now();
+        assert!(missing_image_retry_allowed(None, now));
+        assert!(!missing_image_retry_allowed(
+            Some(now),
+            now + MISSING_IMAGE_RETRY_COOLDOWN - Duration::from_millis(1)
+        ));
+        assert!(missing_image_retry_allowed(
+            Some(now),
+            now + MISSING_IMAGE_RETRY_COOLDOWN
+        ));
+    }
 
     #[test]
     fn library_title_label_quotes_non_empty_titles() {

@@ -18,6 +18,9 @@ component TrayMenuItem inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: root.label;
+        accessible-enabled: root.enabled;
         clicked => { root.clicked(); }
     }
 
@@ -162,6 +165,8 @@ export component TrayPanel inherits Window {
 
                         close-touch := TouchArea {
                             mouse-cursor: pointer;
+                            accessible-role: button;
+                            accessible-label: @tr("BUTTON_CLOSE" => "Close");
                             clicked => { root.dismiss(); }
                         }
 

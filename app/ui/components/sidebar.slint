@@ -16,9 +16,21 @@ export component NavTabButton inherits Rectangle {
     width: root.item-size;
     height: root.selected || button.has-hover ? root.item-size : 3.8 * root.unit;
     border-radius: Theme.border-radius;
-    background: button.has-hover ? Theme.overlay-color : transparent;
+    background: root.selected
+        ? Theme.primary-accent.with-alpha(0.14)
+        : (button.has-hover || button.has-focus ? Theme.overlay-color : transparent);
 
     animate background, height { duration: Theme.motion-fast; }
+
+    // Slim inline rail marks the active destination without shifting content.
+    if (root.selected) : Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: 1.8 * root.unit;
+        border-radius: 1.5px;
+        background: Theme.primary-accent;
+    }
 
     button := ButtonSurface {
         width: parent.width;
@@ -57,7 +69,7 @@ export component NavTabButton inherits Rectangle {
         color: root.selected ? Theme.primary-accent : Theme.primary-foreground;
         opacity: root.selected ? 1 : 0.9;
         font-size: 0.8 * root.unit;
-        font-weight: 500;
+        font-weight: root.selected ? 650 : 500;
         letter-spacing: 0.01 * root.unit;
         horizontal-alignment: center;
         vertical-alignment: center;

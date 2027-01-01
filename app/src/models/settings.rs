@@ -1110,12 +1110,11 @@ pub fn setup(
 
     // Hardware acceleration toggle callback
     ui.on_settings_change_hardware_acceleration({
-        let config_cloned = config.clone();
         let runtime = runtime.clone();
         move |enabled| {
-            let mut cfg = config_cloned.clone();
-            cfg.hardware_acceleration = enabled;
-            crate::config::save_config(&cfg);
+            crate::config::update_config(|cfg| {
+                cfg.hardware_acceleration = enabled;
+            });
             let rt = runtime.clone();
             tokio::spawn(async move {
                 let _ = crate::db::set_setting("hardware_acceleration", &enabled.to_string()).await;
@@ -1144,9 +1143,9 @@ pub fn setup(
     ui.on_settings_change_thumbnail_previews({
         let native_playback = native_playback.cloned();
         move |enabled| {
-            let mut config = crate::config::load_config();
-            config.thumbnail_previews_enabled = enabled;
-            crate::config::save_config(&config);
+            crate::config::update_config(|config| {
+                config.thumbnail_previews_enabled = enabled;
+            });
             if let Some(playback) = native_playback.as_ref() {
                 playback.set_thumbnail_previews_enabled(enabled);
             }
@@ -1213,30 +1212,30 @@ pub fn setup(
     });
     ui.on_settings_change_tidb_show_intro({
         move |value| {
-            let mut cfg = crate::config::load_config();
-            cfg.tidb_show_intro = value;
-            crate::config::save_config(&cfg);
+            crate::config::update_config(|cfg| {
+                cfg.tidb_show_intro = value;
+            });
         }
     });
     ui.on_settings_change_tidb_show_recap({
         move |value| {
-            let mut cfg = crate::config::load_config();
-            cfg.tidb_show_recap = value;
-            crate::config::save_config(&cfg);
+            crate::config::update_config(|cfg| {
+                cfg.tidb_show_recap = value;
+            });
         }
     });
     ui.on_settings_change_tidb_show_credits({
         move |value| {
-            let mut cfg = crate::config::load_config();
-            cfg.tidb_show_credits = value;
-            crate::config::save_config(&cfg);
+            crate::config::update_config(|cfg| {
+                cfg.tidb_show_credits = value;
+            });
         }
     });
     ui.on_settings_change_tidb_show_preview({
         move |value| {
-            let mut cfg = crate::config::load_config();
-            cfg.tidb_show_preview = value;
-            crate::config::save_config(&cfg);
+            crate::config::update_config(|cfg| {
+                cfg.tidb_show_preview = value;
+            });
         }
     });
     ui.on_settings_change_hide_spoilers({
@@ -1253,9 +1252,9 @@ pub fn setup(
     ui.on_settings_change_esc_exit_fullscreen({
         let ui_weak = ui.as_weak();
         move |value| {
-            let mut config = crate::config::load_config();
-            config.esc_exit_fullscreen = value;
-            crate::config::save_config(&config);
+            crate::config::update_config(|config| {
+                config.esc_exit_fullscreen = value;
+            });
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_settings_esc_exit_fullscreen(value);
             }

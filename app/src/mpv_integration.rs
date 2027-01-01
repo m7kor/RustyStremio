@@ -323,6 +323,58 @@ pub(crate) fn schedule_subtitle_auto_sync(
     lock_session(&session).subtitle_sync_task = Some(handle);
 }
 
+fn auto_sync_allowed_for_generation(session: &SessionState, expected_generation: u64) -> bool {
+    session.playback_generation == expected_generation
+        && session.subtitle_sync.auto_sync
+        && !session.subtitle_sync_manual_override
+}
+
+fn has_external_sync_target(state: &PlaybackState) -> bool {
+    crate::mpv_subtitles::selected_external_subtitle_url(state).is_some()
+}
+
+/// Schedules automatic subtitle sync only after RustySubs provisioning has
+/// finished and libmpv reports an active external subtitle track. This avoids
+/// transient "No target subtitle track" statuses on `FileLoaded` while the
+/// subtitle list is still being populated / RustySubs is still selecting.
+pub(crate) async fn schedule_subtitle_auto_sync_when_ready(
+    session: Arc<Mutex<SessionState>>,
+    state_slot: SharedPlaybackState,
+    controller: PlaybackController,
+    core: Arc<Runtime<DesktopEnv, AppModel>>,
+    weak: slint::Weak<MainWindow>,
+    expected_generation: u64,
+    max_wait: Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + max_wait;
+    loop {
+        {
+            let guard = lock_session(&session);
+            if !auto_sync_allowed_for_generation(&guard, expected_generation) {
+                return false;
+            }
+        }
+        let target_ready = {
+            let snapshot = read_state(&state_slot);
+            has_external_sync_target(&snapshot)
+        };
+        if target_ready {
+            {
+                let guard = lock_session(&session);
+                if !auto_sync_allowed_for_generation(&guard, expected_generation) {
+                    return false;
+                }
+            }
+            schedule_subtitle_auto_sync(session, state_slot, controller, core, weak, false);
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
 use crate::mpv_external_player::launch_external_player;
 use crate::mpv_format::hdr_mode_index;
 #[cfg(test)]
@@ -390,6 +442,58 @@ mod tests {
         ));
         assert!(matches!(inbox.recv().await, Some(PlaybackEvent::Shutdown)));
         assert!(inbox.recv().await.is_none());
+    }
+
+    #[test]
+    fn auto_sync_gate_checks_generation_setting_and_manual_override() {
+        let mut session = SessionState::default();
+        session.playback_generation = 7;
+        assert!(super::auto_sync_allowed_for_generation(&session, 7));
+        assert!(!super::auto_sync_allowed_for_generation(&session, 8));
+
+        session.subtitle_sync.auto_sync = false;
+        assert!(!super::auto_sync_allowed_for_generation(&session, 7));
+        session.subtitle_sync.auto_sync = true;
+
+        session.subtitle_sync_manual_override = true;
+        assert!(!super::auto_sync_allowed_for_generation(&session, 7));
+    }
+
+    #[test]
+    fn sync_target_requires_an_active_external_track() {
+        let track =
+            |id: &str, external: bool, source_url: Option<&str>| playback_mpv::SubtitleTrack {
+                id: id.to_owned(),
+                title: None,
+                language: Some("ara".to_owned()),
+                codec: None,
+                selected: true,
+                external,
+                source_url: source_url.map(ToOwned::to_owned),
+            };
+        let external = PlaybackState {
+            subtitle_tracks: std::sync::Arc::from([track(
+                "1",
+                true,
+                Some("https://example.com/ar.srt"),
+            )]),
+            active_subtitle_track: Some("1".to_owned()),
+            ..PlaybackState::default()
+        };
+        assert!(super::has_external_sync_target(&external));
+
+        let not_active = PlaybackState {
+            active_subtitle_track: None,
+            ..external
+        };
+        assert!(!super::has_external_sync_target(&not_active));
+
+        let embedded = PlaybackState {
+            subtitle_tracks: std::sync::Arc::from([track("1", false, None)]),
+            active_subtitle_track: Some("1".to_owned()),
+            ..PlaybackState::default()
+        };
+        assert!(!super::has_external_sync_target(&embedded));
     }
 
     fn external_subtitle(url: &str) -> ExternalSubtitle {

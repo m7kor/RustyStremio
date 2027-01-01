@@ -14,7 +14,7 @@ export component DelayedRenderer inherits Rectangle {
     changed enabled => {
         if (root.enabled) {
             root.ready = false;
-            delay-timer.restart();
+            delay-timer.start();
         } else {
             delay-timer.stop();
             root.ready = false;
@@ -24,7 +24,7 @@ export component DelayedRenderer inherits Rectangle {
     changed reset-key => {
         root.ready = false;
         if (root.enabled) {
-            delay-timer.restart();
+            delay-timer.start();
         }
     }
 
@@ -70,7 +70,7 @@ export component VisibilityTransition inherits Rectangle {
             root.mounted = true;
             root.entered();
         } else if (root.mounted) {
-            exit-timer.restart();
+            exit-timer.start();
         }
     }
 

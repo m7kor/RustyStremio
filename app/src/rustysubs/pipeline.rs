@@ -24,18 +24,22 @@ pub(crate) enum FailureClass {
 impl FailureClass {
     fn ttl(self) -> Duration {
         match self {
-            Self::Key | Self::RateLimited => Duration::from_secs(10 * 60),
-            Self::Offline => Duration::from_secs(45),
+            Self::Key => Duration::from_secs(10 * 60),
+            // The SubDL client enforces the provider's actual Retry-After
+            // cooldown; this per-item cache only avoids hammering between
+            // playback retries.
+            Self::RateLimited => Duration::from_secs(45),
+            Self::Offline => Duration::from_secs(30),
             Self::NoMatch => Duration::from_secs(3 * 60),
         }
     }
 
     pub(crate) fn message(self) -> &'static str {
         match self {
-            Self::Key => "SubDL rejected the API key.",
-            Self::RateLimited => "SubDL rate limit reached. Try again shortly.",
+            Self::Key => "SubDL rejected the API key. Reconnect it in RustySubs.",
+            Self::RateLimited => "SubDL rate limit reached. Wait a moment or press F4 to retry.",
             Self::Offline => "Couldn't reach SubDL. Check your connection.",
-            Self::NoMatch => "No reliable Arabic subtitle match was found on SubDL.",
+            Self::NoMatch => "No reliable Arabic subtitle match was found on SubDL for this media.",
         }
     }
 }
@@ -159,7 +163,7 @@ pub(crate) fn record_loaded(
         .map(|value| format!(" · score {value}"))
         .unwrap_or_default();
     store_attempt(format!(
-        "{} · {} · {} · {} · {} cues{} · {:.0}% Arabic",
+        "{} · {} · {}{} · {} cues{} · {:.0}% Arabic",
         timestamp(),
         sanitize_detail(provider),
         sanitize_detail(format).to_ascii_uppercase(),

@@ -163,14 +163,14 @@ impl ConnectionPool {
         // Every permit is now held, so no PooledConnection remains alive and
         // no Drop task is still holding a permit or a connection.
         drop(permits);
-        let connection = connections.pop()?;
+        let connection = connections.pop();
         drop(connections);
         let _ = self
             .database
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        Some(connection.lock_owned().await)
+        Some(connection?.lock_owned().await)
     }
 }
 

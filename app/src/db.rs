@@ -18,7 +18,7 @@ const DB_BUSY_TIMEOUT_MS: u64 = crate::db_pool::DB_BUSY_TIMEOUT_MS;
 const SHUTDOWN_CHECKPOINT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 const MAX_LOG_ROWS: i64 = 10_000;
 const LOG_CLEANUP_INTERVAL: usize = 64;
-const LATEST_SCHEMA_VERSION: i64 = 2;
+const LATEST_SCHEMA_VERSION: i64 = 3;
 
 #[tracing::instrument(skip(database_path))]
 #[cfg_attr(feature = "profiling", hotpath::measure)]
@@ -348,8 +348,52 @@ async fn sanitize_backup_database(path: &Path) -> anyhow::Result<bool> {
     if let Ok(mut rows) = conn.query("PRAGMA wal_checkpoint(TRUNCATE);", ()).await {
         while rows.next().await.ok().flatten().is_some() {}
     }
+
+    // Turso 0.7 silently ignores SQLite's `PRAGMA secure_delete`, so an in-place
+    // UPDATE can leave the old plaintext token in freed pages. Rebuild the
+    // sanitized snapshot into a fresh compacted database and swap it in; if
+    // compaction is unsupported, keep the in-place redacted copy as fallback.
+    let mut compacted = None;
+    if changed {
+        let temporary =
+            path.with_extension(format!("sanitize-{}.tmp", uuid::Uuid::new_v4().simple()));
+        let escaped = temporary.to_string_lossy().replace('\'', "''");
+        match conn.execute(&format!("VACUUM INTO '{escaped}'"), ()).await {
+            Ok(_) => compacted = Some(temporary),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    path = %path.display(),
+                    "could not compact sanitized database backup; keeping redacted copy"
+                );
+                for suffix in ["", "-wal", "-shm"] {
+                    let _ = fs::remove_file(format!("{}{suffix}", temporary.display()));
+                }
+            }
+        }
+    }
+
     drop(conn);
     drop(db);
+    if let Some(temporary) = compacted {
+        match fs::rename(&temporary, path) {
+            Ok(()) => {}
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    path = %path.display(),
+                    "could not replace database backup with compacted sanitized copy"
+                );
+                let _ = fs::remove_file(&temporary);
+            }
+        }
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = PathBuf::from(format!("{}{suffix}", temporary.display()));
+            if sidecar.is_file() {
+                let _ = fs::remove_file(sidecar);
+            }
+        }
+    }
     for suffix in ["-wal", "-shm"] {
         let sidecar = PathBuf::from(format!("{}{suffix}", path.display()));
         if sidecar.is_file() {
@@ -399,6 +443,7 @@ async fn run_migrations(conn: &mut Connection) -> anyhow::Result<()> {
         match version {
             1 => migrate_profiles(&transaction).await?,
             2 => migrate_downloads_and_local_media(&transaction).await?,
+            3 => migrate_download_resume_metadata(&transaction).await?,
             unsupported => {
                 return Err(anyhow::anyhow!(
                     "no database migration is registered for version {unsupported}"
@@ -424,6 +469,7 @@ const REQUIRED_CORE_TABLES: &[&str] = &[
     "profile_integrations",
     "app_state",
     "download_jobs",
+    "download_resume_metadata",
     "local_roots",
     "local_media_items",
 ];
@@ -495,6 +541,20 @@ async fn migrate_downloads_and_local_media(
             );
             CREATE INDEX IF NOT EXISTS local_media_fingerprint
                 ON local_media_items(fingerprint);",
+        )
+        .await?;
+    Ok(())
+}
+
+async fn migrate_download_resume_metadata(
+    transaction: &turso::transaction::Transaction<'_>,
+) -> anyhow::Result<()> {
+    transaction
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS download_resume_metadata (
+                job_id TEXT PRIMARY KEY REFERENCES download_jobs(id) ON DELETE CASCADE,
+                metadata TEXT NOT NULL
+            );",
         )
         .await?;
     Ok(())
@@ -967,7 +1027,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn newer_additive_schema_version_preserves_tables_and_starts() {
+    async fn migration_three_creates_download_resume_metadata() {
         let mut conn = memory_connection().await;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -975,23 +1035,20 @@ mod tests {
         )
         .await
         .expect("create base tables");
-        run_migrations(&mut conn)
-            .await
-            .expect("run base migrations");
-        conn.execute_batch(
-            "CREATE TABLE download_resume_metadata (
-                job_id TEXT PRIMARY KEY,
-                metadata TEXT NOT NULL
-            );
-            INSERT INTO schema_migrations(version, applied_at) VALUES (3, 1796710568);",
-        )
-        .await
-        .expect("simulate additive v3 migration");
+        run_migrations(&mut conn).await.expect("run migrations");
 
-        run_migrations(&mut conn)
+        let mut rows = conn
+            .query(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'download_resume_metadata'",
+                (),
+            )
             .await
-            .expect("additive v3 schema must remain runnable");
-
+            .expect("query schema");
+        assert!(
+            rows.next().await.expect("schema row").is_some(),
+            "v3 migration must create download_resume_metadata"
+        );
+        drop(rows);
         let mut rows = conn
             .query("SELECT MAX(version) FROM schema_migrations", ())
             .await
@@ -1004,6 +1061,58 @@ mod tests {
             .get(0)
             .expect("version");
         assert_eq!(max_ver, 3);
+    }
+
+    #[tokio::test]
+    async fn newer_additive_schema_version_preserves_tables_and_starts() {
+        let mut conn = memory_connection().await;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS core_storage (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )
+        .await
+        .expect("create base tables");
+        run_migrations(&mut conn)
+            .await
+            .expect("run base migrations");
+        conn.execute_batch(
+            "CREATE TABLE future_additive_metadata (
+                id TEXT PRIMARY KEY,
+                metadata TEXT NOT NULL
+            );
+            INSERT INTO schema_migrations(version, applied_at) VALUES (4, 1796710568);",
+        )
+        .await
+        .expect("simulate additive v4 migration");
+
+        run_migrations(&mut conn)
+            .await
+            .expect("additive v4 schema must remain runnable");
+
+        let mut rows = conn
+            .query("SELECT MAX(version) FROM schema_migrations", ())
+            .await
+            .expect("query schema_migrations");
+        let max_ver: i64 = rows
+            .next()
+            .await
+            .expect("next row")
+            .expect("row present")
+            .get(0)
+            .expect("version");
+        assert_eq!(max_ver, 4);
+        drop(rows);
+        let mut rows = conn
+            .query(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'future_additive_metadata'",
+                (),
+            )
+            .await
+            .expect("query schema");
+        assert!(
+            rows.next().await.expect("schema row").is_some(),
+            "unknown additive tables must be preserved"
+        );
     }
 
     #[tokio::test]

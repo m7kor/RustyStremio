@@ -1,7 +1,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { PillButton } from "../components/button.slint";
-import { EmptyState, SkeletonBlock } from "../components/feedback.slint";
+import { EmptyState } from "../components/feedback.slint";
 
 export struct DownloadItem {
     id: string,
@@ -29,6 +29,14 @@ export component DownloadsPage inherits Rectangle {
     callback reveal(string);
     callback retry;
 
+    private property <bool> skeleton-visible: false;
+    Timer {
+        interval: 180ms;
+        running: root.loading && !root.skeleton-visible;
+        triggered => { root.skeleton-visible = true; }
+    }
+    changed loading => { if (!root.loading) { root.skeleton-visible = false; } }
+
     background: transparent;
 
     VerticalLayout {
@@ -38,35 +46,69 @@ export component DownloadsPage inherits Rectangle {
         padding-bottom: 2 * root.unit;
         spacing: 1.5 * root.unit;
 
-        Text {
+        // Section header with the shared accent rail used by catalog rows.
+        Rectangle {
             height: 3 * root.unit;
-            text: @tr("DOWNLOADS_TITLE" => "Downloads");
-            color: Theme.text-primary;
-            font-size: 2 * root.unit;
-            font-weight: 700;
-            vertical-alignment: center;
-        }
 
-        if (root.error != "") : Rectangle {
-            height: 4 * root.unit;
-            border-radius: Theme.border-radius;
-            background: Theme.danger.with-alpha(0.16);
+            Rectangle {
+                x: 0px;
+                y: (parent.height - self.height) / 2;
+                width: 4px;
+                height: 1.7 * root.unit;
+                border-radius: 2px;
+                background: Theme.primary-accent;
+            }
 
             Text {
-                x: root.unit;
-                width: parent.width - 10 * root.unit;
+                x: 0.85 * root.unit;
+                width: parent.width - 0.85 * root.unit;
                 height: parent.height;
-                text: root.error;
+                text: @tr("DOWNLOADS_TITLE" => "Downloads");
                 color: Theme.text-primary;
+                font-size: 1.85 * root.unit;
+                font-weight: 700;
                 vertical-alignment: center;
                 overflow: elide;
             }
+        }
+
+        if (root.error != "") : Rectangle {
+            height: 4.5 * root.unit;
+            border-radius: Theme.border-radius;
+            background: Theme.danger.with-alpha(0.14);
+            border-width: 1px;
+            border-color: Theme.danger.with-alpha(0.35);
+
+            Image {
+                x: root.unit;
+                y: (parent.height - self.height) / 2;
+                width: 1.4 * root.unit;
+                height: 1.4 * root.unit;
+                source: @image-url("../assets/images/icons/warning.svg");
+                colorize: Theme.danger;
+                image-fit: contain;
+            }
+
+            Text {
+                x: 2.85 * root.unit;
+                width: max(0px, parent.width - 12.25 * root.unit);
+                height: parent.height;
+                text: root.error;
+                color: Theme.text-primary;
+                font-size: 0.92 * root.unit;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                overflow: elide;
+            }
             PillButton {
-                x: parent.width - 8 * root.unit;
-                y: 0.6 * root.unit;
+                x: parent.width - 8.25 * root.unit;
+                y: (parent.height - 2.6 * root.unit) / 2;
                 width: 7 * root.unit;
+                height: 2.6 * root.unit;
                 unit: root.unit;
                 label: @tr("RETRY" => "Retry");
+                label-font-size: 0.84 * root.unit;
+                label-font-weight: 650;
                 clicked => { root.retry(); }
             }
         }
@@ -79,37 +121,49 @@ export component DownloadsPage inherits Rectangle {
             message: @tr("DOWNLOADS_EMPTY_HINT" => "Download a stream from its menu to keep it available offline.");
         }
 
-        if (root.loading) : VerticalLayout {
+        if (root.loading && root.skeleton-visible) : VerticalLayout {
             vertical-stretch: 1;
-            spacing: 1.2 * root.unit;
+            spacing: 0.8 * root.unit;
 
             for _row in [0, 1, 2] : Rectangle {
-                height: 7.6 * root.unit;
+                height: 7.8 * root.unit;
                 border-radius: Theme.border-radius;
                 background: Theme.card-background;
                 border-width: 1px;
                 border-color: Theme.card-border;
 
-                SkeletonBlock {
-                    x: 1.5 * root.unit;
-                    y: 1.4 * root.unit;
-                    width: parent.width * 0.34;
-                    height: 1.25 * root.unit;
-                    radius: 6px;
+                Rectangle {
+                    x: 1.25 * root.unit;
+                    y: (parent.height - self.height) / 2;
+                    width: 4.2 * root.unit;
+                    height: 4.2 * root.unit;
+                    border-radius: 1 * root.unit;
+                    background: Theme.skeleton-base;
                 }
-                SkeletonBlock {
-                    x: 1.5 * root.unit;
-                    y: 3.5 * root.unit;
-                    width: parent.width * 0.62;
-                    height: 0.85 * root.unit;
-                    radius: 4px;
+
+                Rectangle {
+                    x: 6.45 * root.unit;
+                    y: 1.65 * root.unit;
+                    width: parent.width * 0.32;
+                    height: 1.3 * root.unit;
+                    border-radius: Theme.compact-radius;
+                    background: Theme.skeleton-base;
                 }
-                SkeletonBlock {
-                    x: 1.5 * root.unit;
-                    y: 5.35 * root.unit;
-                    width: parent.width - 3 * root.unit;
-                    height: 0.35 * root.unit;
-                    radius: 2px;
+                Rectangle {
+                    x: 6.45 * root.unit;
+                    y: 3.55 * root.unit;
+                    width: parent.width * 0.56;
+                    height: 0.95 * root.unit;
+                    border-radius: Theme.compact-radius;
+                    background: Theme.skeleton-base;
+                }
+                Rectangle {
+                    x: 6.45 * root.unit;
+                    y: 5.5 * root.unit;
+                    width: parent.width - 7.7 * root.unit;
+                    height: 0.4 * root.unit;
+                    border-radius: self.height / 2;
+                    background: Theme.skeleton-base;
                 }
             }
         }
@@ -120,106 +174,175 @@ export component DownloadsPage inherits Rectangle {
 
             for item in root.items : item-wrapper := Rectangle {
                 width: parent.width;
-                height: 8.2 * root.unit;
+                height: 8.4 * root.unit;
                 background: transparent;
 
                 card := Rectangle {
                     x: 0px;
                     y: 0px;
                     width: parent.width;
-                    height: 7.6 * root.unit;
+                    height: 7.8 * root.unit;
                     border-radius: Theme.border-radius;
                     border-width: 1px;
-                    border-color: row-area.has-hover ? Theme.primary-accent.with-alpha(0.35) : Theme.card-border;
-                    background: row-area.has-hover ? #1d1b2e : Theme.card-background;
+                    border-color: row-area.has-hover
+                        ? Theme.primary-accent.with-alpha(0.4)
+                        : Theme.card-border;
+                    background: row-area.has-hover
+                        ? Theme.card-background.brighter(12%)
+                        : Theme.card-background;
 
                     animate background, border-color { duration: Theme.motion-fast; }
 
                     row-area := TouchArea { }
 
-                    VerticalLayout {
-                        padding-left: 1.5 * root.unit;
-                        padding-right: 1.5 * root.unit;
-                        padding-top: 1.1 * root.unit;
-                        padding-bottom: 1.1 * root.unit;
-                        spacing: 0.5 * root.unit;
+                    HorizontalLayout {
+                        padding-left: 1.25 * root.unit;
+                        padding-right: 1.25 * root.unit;
+                        padding-top: 1 * root.unit;
+                        padding-bottom: 1 * root.unit;
+                        spacing: 1 * root.unit;
 
-                        HorizontalLayout {
-                            height: 2.4 * root.unit;
-                            spacing: 0.75 * root.unit;
+                        VerticalLayout {
+                            width: 4.2 * root.unit;
+                            alignment: center;
+
+                            Rectangle {
+                                width: 4.2 * root.unit;
+                                height: 4.2 * root.unit;
+                                border-radius: 1 * root.unit;
+                                background: Theme.primary-accent.with-alpha(0.14);
+                                border-width: 1px;
+                                border-color: Theme.primary-accent.with-alpha(0.28);
+
+                                Image {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 2 * root.unit;
+                                    height: 2 * root.unit;
+                                    source: @image-url("../assets/images/icons/download.svg");
+                                    colorize: Theme.accent-hover;
+                                    image-fit: contain;
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 0.45 * root.unit;
+
+                            HorizontalLayout {
+                                height: 2.3 * root.unit;
+                                spacing: 0.45 * root.unit;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: item.title;
+                                    color: Theme.text-primary;
+                                    font-size: 1.05 * root.unit;
+                                    font-weight: 650;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+
+                                if (item.can-pause) : PillButton {
+                                    width: 6.8 * root.unit;
+                                    height: 2.25 * root.unit;
+                                    unit: root.unit;
+                                    label: @tr("PAUSE" => "Pause");
+                                    label-font-size: 0.78 * root.unit;
+                                    label-font-weight: 650;
+                                    show-hover-outline: false;
+                                    clicked => { root.pause(item.id); }
+                                }
+                                if (item.can-resume) : PillButton {
+                                    width: 6.8 * root.unit;
+                                    height: 2.25 * root.unit;
+                                    unit: root.unit;
+                                    label: @tr("RESUME" => "Resume");
+                                    label-font-size: 0.78 * root.unit;
+                                    label-font-weight: 650;
+                                    primary: true;
+                                    clicked => { root.resume(item.id); }
+                                }
+                                if (item.can-play) : PillButton {
+                                    width: 6 * root.unit;
+                                    height: 2.25 * root.unit;
+                                    unit: root.unit;
+                                    label: @tr("CTX_PLAY" => "Play");
+                                    label-font-size: 0.78 * root.unit;
+                                    label-font-weight: 650;
+                                    primary: true;
+                                    clicked => { root.play(item.id); }
+                                }
+                                PillButton {
+                                    width: 6.8 * root.unit;
+                                    height: 2.25 * root.unit;
+                                    unit: root.unit;
+                                    label: @tr("REVEAL" => "Reveal");
+                                    label-font-size: 0.78 * root.unit;
+                                    label-font-weight: 650;
+                                    show-hover-outline: false;
+                                    clicked => { root.reveal(item.id); }
+                                }
+                                if (item.can-cancel) : PillButton {
+                                    width: 6.8 * root.unit;
+                                    height: 2.25 * root.unit;
+                                    unit: root.unit;
+                                    label: @tr("CANCEL" => "Cancel");
+                                    label-font-size: 0.78 * root.unit;
+                                    label-font-weight: 650;
+                                    outlined: true;
+                                    outline-color: Theme.danger.with-alpha(0.45);
+                                    hover-outline-color: Theme.danger;
+                                    hover-color: Theme.danger.with-alpha(0.15);
+                                    foreground-color: Theme.danger;
+                                    hover-foreground-color: Theme.danger;
+                                    clicked => { root.cancel(item.id); }
+                                }
+                                if (item.can-delete) : PillButton {
+                                    width: 6.8 * root.unit;
+                                    height: 2.25 * root.unit;
+                                    unit: root.unit;
+                                    label: @tr("DELETE" => "Delete");
+                                    label-font-size: 0.78 * root.unit;
+                                    label-font-weight: 650;
+                                    outlined: true;
+                                    outline-color: Theme.danger.with-alpha(0.45);
+                                    hover-outline-color: Theme.danger;
+                                    hover-color: Theme.danger.with-alpha(0.15);
+                                    foreground-color: Theme.danger;
+                                    hover-foreground-color: Theme.danger;
+                                    clicked => { root.cancel(item.id); }
+                                }
+                            }
 
                             Text {
-                                horizontal-stretch: 1;
-                                text: item.title;
-                                color: Theme.text-primary;
-                                font-size: 1.1 * root.unit;
-                                font-weight: 650;
+                                height: 1.3 * root.unit;
+                                text: item.filename + "  ·  " + item.status
+                                    + (item.progress > 0 && item.progress < 1
+                                        ? "  ·  " + Math.round(item.progress * 100) + "%"
+                                        : "");
+                                color: Theme.text-secondary;
+                                font-size: 0.88 * root.unit;
                                 overflow: elide;
                                 vertical-alignment: center;
                             }
 
-                            if (item.can-pause) : PillButton {
-                                width: 7.5 * root.unit;
-                                unit: root.unit;
-                                label: @tr("PAUSE" => "Pause");
-                                clicked => { root.pause(item.id); }
-                            }
-                            if (item.can-resume) : PillButton {
-                                width: 7.5 * root.unit;
-                                unit: root.unit;
-                                label: @tr("RESUME" => "Resume");
-                                clicked => { root.resume(item.id); }
-                            }
-                            if (item.can-play) : PillButton {
-                                width: 6.5 * root.unit;
-                                unit: root.unit;
-                                label: @tr("CTX_PLAY" => "Play");
-                                clicked => { root.play(item.id); }
-                            }
-                            PillButton {
-                                width: 7.5 * root.unit;
-                                unit: root.unit;
-                                label: @tr("REVEAL" => "Reveal");
-                                clicked => { root.reveal(item.id); }
-                            }
-                            if (item.can-cancel) : PillButton {
-                                width: 7.5 * root.unit;
-                                unit: root.unit;
-                                label: @tr("CANCEL" => "Cancel");
-                                outlined: true;
-                                clicked => { root.cancel(item.id); }
-                            }
-                            if (item.can-delete) : PillButton {
-                                width: 7.5 * root.unit;
-                                unit: root.unit;
-                                label: @tr("DELETE" => "Delete");
-                                outlined: true;
-                                clicked => { root.cancel(item.id); }
-                            }
-                        }
-
-                        Text {
-                            height: 1.4 * root.unit;
-                            text: item.filename + "  ·  " + item.status;
-                            color: Theme.text-secondary;
-                            font-size: 0.88 * root.unit;
-                            overflow: elide;
-                            vertical-alignment: center;
-                        }
-
-                        Rectangle {
-                            height: 0.35 * root.unit;
-                            border-radius: self.height / 2;
-                            background: Theme.overlay-color;
-                            clip: true;
-
                             Rectangle {
-                                x: 0px;
-                                y: 0px;
-                                width: parent.width * item.progress.clamp(0, 1);
-                                height: parent.height;
-                                border-radius: parent.border-radius;
-                                background: Theme.accent;
+                                height: 0.4 * root.unit;
+                                border-radius: self.height / 2;
+                                background: Theme.overlay-color;
+                                clip: true;
+
+                                Rectangle {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width * item.progress.clamp(0, 1);
+                                    height: parent.height;
+                                    border-radius: parent.border-radius;
+                                    background: Theme.accent;
+                                }
                             }
                         }
                     }

@@ -2,7 +2,7 @@ use futures::StreamExt;
 use moka::sync::Cache;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io::{Cursor, Read},
     path::{Path, PathBuf},
     sync::{
@@ -35,8 +35,18 @@ static REFRESH_CALLBACK: OnceLock<RefreshFn> = OnceLock::new();
 static REFRESH_URLS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static READY_CACHE_DIRS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 static REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
-static MAINTENANCE_STARTED: AtomicBool = AtomicBool::new(false);
+static RECENT_IMAGES: OnceLock<Mutex<HashMap<String, RecentImage>>> = OnceLock::new();
+static DISK_MAINTENANCE: OnceLock<Mutex<DiskMaintenanceState>> = OnceLock::new();
 
+struct RecentImage {
+    buffer: ImageEntry,
+    bytes: usize,
+    stored_at: Instant,
+}
+
+const RECENT_IMAGE_TTL: Duration = Duration::from_secs(20);
+const RECENT_IMAGE_MAX_BYTES: usize = 48 * 1024 * 1024;
+const RECENT_IMAGE_MAX_ENTRIES: usize = 128;
 const MEMORY_CAPACITY_BYTES: u64 = 24 * 1024 * 1024;
 const REQUIRED_IMAGE_CAPACITY_BYTES: u64 = 48 * 1024 * 1024;
 const REQUIRED_IMAGE_IDLE_TTL: Duration = Duration::from_secs(45);
@@ -49,7 +59,18 @@ const MAX_CONCURRENT_DOWNLOADS: usize = 6;
 const MAX_CONCURRENT_DISK_READS: usize = 4;
 const MAX_CONCURRENT_DECODES: usize = 2;
 const MAX_FETCH_WORKERS: usize = 8;
+const MAX_QUEUED_FETCHES: usize = 4096;
 const MAX_RETRY_ATTEMPTS: u32 = 3;
+const DISK_MAINTENANCE_WRITE_THRESHOLD: u32 = 256;
+const DISK_MAINTENANCE_MIN_INTERVAL: Duration = Duration::from_secs(5 * 60);
+const DISK_MAINTENANCE_MAX_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+#[derive(Default)]
+struct DiskMaintenanceState {
+    running: bool,
+    writes_since_scan: u32,
+    last_scan: Option<Instant>,
+}
 
 struct FetchJob {
     url: String,
@@ -108,6 +129,80 @@ pub fn request_image(url: &str) {
     if !url.is_empty() {
         let _ = get_image(url, true);
     }
+}
+
+fn recent_images() -> &'static Mutex<HashMap<String, RecentImage>> {
+    RECENT_IMAGES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn image_buffer_bytes(buffer: &ImageEntry) -> usize {
+    usize::try_from(buffer.width())
+        .unwrap_or(usize::MAX)
+        .saturating_mul(usize::try_from(buffer.height()).unwrap_or(usize::MAX))
+        .saturating_mul(4)
+}
+
+/// Keeps a decoded image available for the coalesced UI refresh even when the
+/// weighted memory cache rejects or evicts it before the UI callback runs.
+fn remember_recent_image(url: &str, buffer: &ImageEntry) {
+    let now = Instant::now();
+    let bytes = image_buffer_bytes(buffer);
+    let mut recent = recent_images()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    recent.retain(|_, entry| now.saturating_duration_since(entry.stored_at) <= RECENT_IMAGE_TTL);
+    recent.insert(
+        url.to_owned(),
+        RecentImage {
+            buffer: buffer.clone(),
+            bytes,
+            stored_at: now,
+        },
+    );
+    let mut total_bytes: usize = recent.values().map(|entry| entry.bytes).sum();
+    while recent.len() > RECENT_IMAGE_MAX_ENTRIES || total_bytes > RECENT_IMAGE_MAX_BYTES {
+        let Some(oldest_key) = recent
+            .iter()
+            .min_by_key(|(_, entry)| entry.stored_at)
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+        if let Some(removed) = recent.remove(&oldest_key) {
+            total_bytes = total_bytes.saturating_sub(removed.bytes);
+        }
+    }
+}
+
+fn take_recent_image(url: &str) -> Option<ImageEntry> {
+    let mut recent = recent_images()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = recent.remove(url)?;
+    (entry.stored_at.elapsed() <= RECENT_IMAGE_TTL).then_some(entry.buffer)
+}
+
+/// Looks up a poster that was just decoded for the UI refresh. Unlike
+/// `get_cached_image`, this also checks recently completed images so a cache
+/// eviction or `trim_memory_cache()` cannot make a fresh poster disappear.
+pub(crate) fn take_updated_image(url: &str) -> Option<slint::Image> {
+    if let Some(buffer) = required_image_cache().get(url) {
+        let _ = recent_images()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(url);
+        return Some(slint::Image::from_rgba8(buffer));
+    }
+    if let Some(buffer) = image_cache().get(url) {
+        let _ = recent_images()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(url);
+        return Some(slint::Image::from_rgba8(buffer));
+    }
+    let buffer = take_recent_image(url)?;
+    required_image_cache().insert(url.to_owned(), buffer.clone());
+    Some(slint::Image::from_rgba8(buffer))
 }
 
 fn get_image(url: &str, request_on_miss: bool) -> slint::Image {
@@ -189,7 +284,9 @@ fn client() -> Option<&'static reqwest::Client> {
                 .default_headers(headers)
                 .timeout(Duration::from_secs(20))
                 .connect_timeout(Duration::from_secs(8))
+                .pool_idle_timeout(Duration::from_secs(60))
                 .pool_max_idle_per_host(4)
+                .tcp_keepalive(Duration::from_secs(30))
                 .dns_resolver(Arc::new(PublicImageResolver))
                 .redirect(reqwest::redirect::Policy::custom(|attempt| {
                     if attempt.previous().len() >= 5 {
@@ -224,12 +321,10 @@ fn decode_semaphore() -> &'static Arc<Semaphore> {
     DECODE_SEMAPHORE.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_DECODES)))
 }
 
-/// Releases the currently visible decoded-image working set under memory
-/// pressure. Normal scrolling repopulates it from the disk/HTTP cache.
+/// Trims the secondary decoded-image cache under memory pressure. The
+/// required working set and pending refresh images stay intact so posters on
+/// screen do not turn back into placeholders.
 pub fn trim_memory_cache() {
-    let required = required_image_cache();
-    required.invalidate_all();
-    required.run_pending_tasks();
     let base = image_cache();
     base.invalidate_all();
     base.run_pending_tasks();
@@ -245,24 +340,38 @@ fn schedule_fetch(url: String) {
     };
 
     download_state().insert(url.clone(), DownloadState::InProgress);
-    start_disk_maintenance_once();
+    maybe_start_disk_maintenance();
 
     let workers_to_start = {
         let mut queue = fetch_queue()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        queue.jobs.push_back(FetchJob {
-            url,
-            previous_attempts,
-        });
-        let available_workers = MAX_FETCH_WORKERS.saturating_sub(queue.active_workers);
-        let workers_to_start = available_workers.min(queue.jobs.len());
-        queue.active_workers += workers_to_start;
-        workers_to_start
+        if !fetch_queue_has_capacity(queue.jobs.len()) {
+            None
+        } else {
+            queue.jobs.push_back(FetchJob {
+                url: url.clone(),
+                previous_attempts,
+            });
+            let available_workers = MAX_FETCH_WORKERS.saturating_sub(queue.active_workers);
+            let workers_to_start = available_workers.min(queue.jobs.len());
+            queue.active_workers += workers_to_start;
+            Some(workers_to_start)
+        }
+    };
+    let Some(workers_to_start) = workers_to_start else {
+        // A saturated queue is transient: release the in-progress marker so a
+        // later scroll or layout pass can enqueue the poster again.
+        download_state().invalidate(&url);
+        return;
     };
     for _ in 0..workers_to_start {
         tokio::spawn(fetch_worker());
     }
+}
+
+fn fetch_queue_has_capacity(queued: usize) -> bool {
+    queued < MAX_QUEUED_FETCHES
 }
 
 fn fetch_queue() -> &'static Mutex<FetchQueue> {
@@ -342,6 +451,7 @@ async fn process_fetch(job: FetchJob) {
 
     match result {
         Ok(buffer) => {
+            remember_recent_image(&job.url, &buffer);
             required_image_cache().insert(job.url.clone(), buffer.clone());
             image_cache().insert(job.url.clone(), buffer);
             download_state().invalidate(&job.url);
@@ -422,7 +532,7 @@ async fn download_and_cache(url: &str) -> Result<ImageEntry, FetchError> {
     let (decoded, bytes) = decode(bytes).await.map_err(FetchError::transient)?;
     let path = cache_path(url);
     match tokio::task::spawn_blocking(move || write_cache_file(&path, &bytes)).await {
-        Ok(Ok(())) => {}
+        Ok(Ok(())) => note_cache_write(),
         Ok(Err(error)) => tracing::warn!(%error, "image cache write failed"),
         Err(error) => tracing::warn!(%error, "image cache writer stopped"),
     }
@@ -730,7 +840,7 @@ pub async fn cover_art_file(url: String) -> Option<PathBuf> {
     };
 
     let output = png_path.clone();
-    tokio::task::spawn_blocking(move || -> Option<()> {
+    let written = tokio::task::spawn_blocking(move || -> Option<()> {
         use image::ImageEncoder as _;
         let decoded = decode_image(&source).ok()?;
         let mut png = Vec::new();
@@ -746,7 +856,9 @@ pub async fn cover_art_file(url: String) -> Option<PathBuf> {
     })
     .await
     .ok()
-    .flatten()?;
+    .flatten();
+    written?;
+    note_cache_write();
 
     Some(png_path)
 }
@@ -796,19 +908,68 @@ fn ensure_cache_dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn start_disk_maintenance_once() {
-    if MAINTENANCE_STARTED
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-        .is_err()
-    {
+fn disk_maintenance_state() -> &'static Mutex<DiskMaintenanceState> {
+    DISK_MAINTENANCE.get_or_init(|| Mutex::new(DiskMaintenanceState::default()))
+}
+
+/// Disk pruning runs on the first image request of the session (to clean stale
+/// files from earlier runs) and afterwards only after enough new writes have
+/// accumulated, never more often than the minimum interval. Long sessions
+/// therefore keep the 1 GiB cap without scanning the directory on every write.
+fn cache_maintenance_due(writes_since_scan: u32, since_last_scan: Option<Duration>) -> bool {
+    match since_last_scan {
+        None => true,
+        Some(elapsed) => {
+            elapsed >= DISK_MAINTENANCE_MAX_INTERVAL
+                || (writes_since_scan >= DISK_MAINTENANCE_WRITE_THRESHOLD
+                    && elapsed >= DISK_MAINTENANCE_MIN_INTERVAL)
+        }
+    }
+}
+
+fn maybe_start_disk_maintenance() {
+    let mut state = disk_maintenance_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if state.running {
         return;
     }
+    let since_last_scan = state.last_scan.map(|scan| scan.elapsed());
+    if !cache_maintenance_due(state.writes_since_scan, since_last_scan) {
+        return;
+    }
+    state.running = true;
+    state.writes_since_scan = 0;
+    state.last_scan = Some(Instant::now());
+    drop(state);
 
     tokio::task::spawn_blocking(|| {
         if let Err(error) = maintain_disk_cache() {
             tracing::warn!(%error, "image cache maintenance failed");
         }
+        let mut state = disk_maintenance_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.running = false;
+        let should_rescan = cache_maintenance_due(
+            state.writes_since_scan,
+            state.last_scan.map(|scan| scan.elapsed()),
+        );
+        drop(state);
+        if should_rescan {
+            maybe_start_disk_maintenance();
+        }
     });
+}
+
+fn note_cache_write() {
+    {
+        let mut state = disk_maintenance_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.writes_since_scan = state.writes_since_scan.saturating_add(1);
+    }
+    maybe_start_disk_maintenance();
 }
 
 fn maintain_disk_cache() -> std::io::Result<()> {
@@ -871,6 +1032,14 @@ fn notify_ui_refresh(url: String) {
     });
 }
 
+struct RefreshFinishGuard;
+
+impl Drop for RefreshFinishGuard {
+    fn drop(&mut self) {
+        finish_ui_refresh();
+    }
+}
+
 fn dispatch_ui_refresh() {
     let urls = drain_refresh_urls();
     if urls.is_empty() {
@@ -882,8 +1051,8 @@ fn dispatch_ui_refresh() {
         return;
     };
     let result = slint::invoke_from_event_loop(move || {
+        let _finish = RefreshFinishGuard;
         callback(urls);
-        finish_ui_refresh();
     });
     if let Err(error) = result {
         tracing::error!(%error, "could not enqueue image refresh on the Slint event loop");
@@ -919,11 +1088,14 @@ fn finish_ui_refresh() {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_RESPONSE_BYTES, MEMORY_CAPACITY_BYTES, REQUIRED_IMAGE_CAPACITY_BYTES,
-        REQUIRED_IMAGE_IDLE_TTL, cache_path_in, decode_image, required_image_cache,
-        sanitized_url_for_log,
+        DISK_MAINTENANCE_MAX_INTERVAL, DISK_MAINTENANCE_MIN_INTERVAL,
+        DISK_MAINTENANCE_WRITE_THRESHOLD, MAX_QUEUED_FETCHES, MAX_RESPONSE_BYTES,
+        MEMORY_CAPACITY_BYTES, REQUIRED_IMAGE_CAPACITY_BYTES, REQUIRED_IMAGE_IDLE_TTL, Rgba8Pixel,
+        SharedPixelBuffer, cache_maintenance_due, cache_path_in, decode_image,
+        fetch_queue_has_capacity, required_image_cache, sanitized_url_for_log,
     };
     use image::ImageEncoder as _;
+    use std::time::Duration;
 
     #[test]
     fn cache_path_is_stable_and_sharded() {
@@ -943,6 +1115,35 @@ mod tests {
     #[test]
     fn response_limit_is_not_unbounded() {
         const { assert!(MAX_RESPONSE_BYTES <= 32 * 1024 * 1024) }
+    }
+
+    #[test]
+    fn disk_maintenance_is_throttled_but_bounded_for_long_sessions() {
+        assert!(cache_maintenance_due(0, None));
+        assert!(!cache_maintenance_due(0, Some(Duration::from_secs(1))));
+        assert!(!cache_maintenance_due(
+            DISK_MAINTENANCE_WRITE_THRESHOLD,
+            Some(DISK_MAINTENANCE_MIN_INTERVAL - Duration::from_secs(1))
+        ));
+        assert!(cache_maintenance_due(
+            DISK_MAINTENANCE_WRITE_THRESHOLD,
+            Some(DISK_MAINTENANCE_MIN_INTERVAL)
+        ));
+        assert!(!cache_maintenance_due(
+            0,
+            Some(DISK_MAINTENANCE_MAX_INTERVAL - Duration::from_secs(1))
+        ));
+        assert!(cache_maintenance_due(
+            0,
+            Some(DISK_MAINTENANCE_MAX_INTERVAL)
+        ));
+    }
+
+    #[test]
+    fn fetch_queue_rejects_work_beyond_its_bound() {
+        assert!(fetch_queue_has_capacity(0));
+        assert!(fetch_queue_has_capacity(MAX_QUEUED_FETCHES - 1));
+        assert!(!fetch_queue_has_capacity(MAX_QUEUED_FETCHES));
     }
 
     #[test]
@@ -995,6 +1196,15 @@ mod tests {
 
         assert_eq!(logged, "https://example.com/<redacted>");
         assert!(!logged.contains("secret") && !logged.contains("private"));
+    }
+
+    #[test]
+    fn completed_images_are_retained_until_ui_refresh_consumes_them() {
+        let buffer = SharedPixelBuffer::<Rgba8Pixel>::new(2, 2);
+        let url = "https://example.com/recent-completed-poster.jpg";
+        super::remember_recent_image(url, &buffer);
+        assert!(super::take_recent_image(url).is_some());
+        assert!(super::take_recent_image(url).is_none());
     }
 
     #[test]

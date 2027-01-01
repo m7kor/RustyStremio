@@ -147,6 +147,12 @@ enum TransferOutcome {
 }
 
 const IDLE_READ_TIMEOUT: Duration = Duration::from_secs(60);
+const PROGRESS_PERSIST_BYTES: u64 = 1024 * 1024;
+const PROGRESS_PERSIST_INTERVAL: Duration = Duration::from_millis(500);
+
+fn should_persist_progress(bytes_delta: u64, elapsed: Duration) -> bool {
+    bytes_delta >= PROGRESS_PERSIST_BYTES || elapsed >= PROGRESS_PERSIST_INTERVAL
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ResponsePlan {
@@ -191,13 +197,15 @@ impl TransferControl for JobTransfer<'_> {
                 bytes_total,
             )
             .await?;
+            // The downloads UI projects from the database, so only wake it
+            // after a persisted progress update instead of on every chunk.
+            let _ = self.manager.progress.send(Some(DownloadProgress {
+                job_id: self.job_id.to_owned(),
+                state: DownloadState::Downloading,
+                bytes_downloaded: downloaded,
+                bytes_total,
+            }));
         }
-        let _ = self.manager.progress.send(Some(DownloadProgress {
-            job_id: self.job_id.to_owned(),
-            state: DownloadState::Downloading,
-            bytes_downloaded: downloaded,
-            bytes_total,
-        }));
         Ok(())
     }
 }
@@ -457,8 +465,7 @@ async fn transfer_response_to_part<C: TransferControl>(
             .map_err(|_| DownloadError::Filesystem)?;
         downloaded = downloaded.saturating_add(chunk.len() as u64);
         let bytes_delta = downloaded.saturating_sub(last_persisted_bytes);
-        let persist =
-            bytes_delta >= 1024 * 1024 || last_persisted_at.elapsed() >= Duration::from_millis(500);
+        let persist = should_persist_progress(bytes_delta, last_persisted_at.elapsed());
         control.progress(downloaded, bytes_total, persist).await?;
         if persist {
             last_persisted_bytes = downloaded;
@@ -1405,6 +1412,19 @@ mod tests {
         );
         assert_eq!(parse_content_range("bytes 0-0/*"), Some((0, 0, None)));
         assert_eq!(parse_content_range("items 0-1/2"), None);
+    }
+
+    #[test]
+    fn progress_persists_by_size_or_time_threshold() {
+        assert!(should_persist_progress(
+            PROGRESS_PERSIST_BYTES,
+            Duration::ZERO
+        ));
+        assert!(should_persist_progress(0, PROGRESS_PERSIST_INTERVAL));
+        assert!(!should_persist_progress(
+            PROGRESS_PERSIST_BYTES - 1,
+            PROGRESS_PERSIST_INTERVAL - Duration::from_millis(1)
+        ));
     }
 
     #[test]

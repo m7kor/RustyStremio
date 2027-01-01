@@ -1,10 +1,10 @@
 use crate::models::details::{load_meta_details_for_video, open_details_route};
 use crate::models::{
-    CatalogScope, Fingerprint, SyncFingerprint, catalog_name_index, fingerprint_catalog_projection,
-    library_details_video_id, project_catalog_section, queue_visible_catalog,
-    spawn_catalog_visibility_loader, sync_fingerprint_changed,
+    CatalogScope, Fingerprint, SyncFingerprint, catalog_name_index, clear_sync_fingerprint,
+    fingerprint_catalog_projection, library_details_video_id, project_catalog_section,
+    queue_visible_catalog, spawn_catalog_visibility_loader, sync_fingerprint_changed,
 };
-use crate::{AppModel, MainWindow, NavigationController};
+use crate::{AppModel, AppModelField, MainWindow, NavigationController};
 use crate::{BoardSection, MediaCardItem};
 use core_env::DesktopEnv;
 use slint::{ComponentHandle, Model};
@@ -17,7 +17,7 @@ use stremio_core::{
     },
     runtime::{
         Runtime, RuntimeAction,
-        msg::{Action, ActionCtx, ActionLoad},
+        msg::{Action, ActionCatalogsWithExtra, ActionCtx, ActionLoad},
     },
     types::addon::Descriptor,
     types::streams::StreamsItemKey,
@@ -25,6 +25,15 @@ use stremio_core::{
 use url::Url;
 
 static LAST_SYNC_STATE: OnceLock<Mutex<Option<SyncFingerprint>>> = OnceLock::new();
+
+pub(crate) fn clear_sync_state() {
+    clear_sync_fingerprint(&LAST_SYNC_STATE);
+    SECTION_FINGERPRINTS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
+}
 
 pub fn setup(
     ui: &MainWindow,
@@ -396,35 +405,81 @@ pub fn sync(
     // Per-section fingerprints skip set_row_data for unchanged rows, avoiding
     // Slint re-instantiating all cards in rows whose data didn't change.
     let existing = ui.get_board_sections();
-    let mut cached_fps = SECTION_FINGERPRINTS
-        .get_or_init(|| Mutex::new(Vec::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if existing.row_count() == board_sections.len() {
-        for (index, section) in board_sections.into_iter().enumerate() {
-            let fp = section_data_fingerprint(&section);
-            if cached_fps.get(index) != Some(&fp) {
-                existing.set_row_data(index, section);
-                if index < cached_fps.len() {
-                    cached_fps[index] = fp;
-                } else {
-                    cached_fps.push(fp);
+    let mut loading_catalog_indices = Vec::new();
+    {
+        let mut cached_fps = SECTION_FINGERPRINTS
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if existing.row_count() == board_sections.len() {
+            for (index, section) in board_sections.into_iter().enumerate() {
+                let fp = section_data_fingerprint(&section);
+                if cached_fps.get(index) != Some(&fp) {
+                    if section.loading
+                        && let Ok(catalog_index) = usize::try_from(section.catalog_index)
+                    {
+                        loading_catalog_indices.push(catalog_index);
+                    }
+                    existing.set_row_data(index, section);
+                    if index < cached_fps.len() {
+                        cached_fps[index] = fp;
+                    } else {
+                        cached_fps.push(fp);
+                    }
                 }
             }
+        } else {
+            *cached_fps = board_sections
+                .iter()
+                .map(section_data_fingerprint)
+                .collect();
+            let sections_model = slint::VecModel::from(board_sections);
+            ui.set_board_sections(slint::ModelRc::new(sections_model));
         }
-    } else {
-        *cached_fps = board_sections
-            .iter()
-            .map(section_data_fingerprint)
-            .collect();
-        let sections_model = slint::VecModel::from(board_sections);
-        ui.set_board_sections(slint::ModelRc::new(sections_model));
     }
+
+    // In-place section updates do not recreate existing row delegates, so their
+    // `init` callback cannot be relied on to request newly loading catalogs.
+    let catalog_count = runtime
+        .model()
+        .ok()
+        .map(|model| model.board.catalogs.len())
+        .unwrap_or_default();
+    for range in catalog_load_ranges(loading_catalog_indices, catalog_count) {
+        runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::Board),
+            action: Action::CatalogsWithExtra(ActionCatalogsWithExtra::LoadRange(range)),
+        });
+    }
+}
+
+fn catalog_load_ranges(
+    mut indices: Vec<usize>,
+    catalog_count: usize,
+) -> Vec<std::ops::Range<usize>> {
+    indices.retain(|index| *index < catalog_count);
+    indices.sort_unstable();
+    indices.dedup();
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    for index in indices {
+        if let Some(last) = ranges.last_mut()
+            && last.end == index
+        {
+            last.end = index + 1;
+            continue;
+        }
+        ranges.push(index..index + 1);
+    }
+    ranges
 }
 
 fn section_data_fingerprint(section: &BoardSection) -> SyncFingerprint {
     let mut fp = Fingerprint::new();
     fp.str(section.title.as_str());
+    fp.str(section.r_type.as_str());
+    fp.str(section.catalog_id.as_str());
+    fp.str(section.addon_base.as_str());
+    fp.usize(usize::try_from(section.catalog_index).unwrap_or(usize::MAX));
     fp.bool(section.loading);
     fp.str(section.error_message.as_str());
     fp.bool(section.is_continue_watching);
@@ -442,4 +497,18 @@ fn section_data_fingerprint(section: &BoardSection) -> SyncFingerprint {
         }
     }
     fp.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::catalog_load_ranges;
+
+    #[test]
+    fn catalog_load_ranges_coalesces_adjacent_rows_and_bounds_to_catalog_count() {
+        assert_eq!(
+            catalog_load_ranges(vec![3, 1, 2, 2, 7], 8),
+            vec![1..4, 7..8]
+        );
+        assert!(catalog_load_ranges(vec![9], 5).is_empty());
+    }
 }

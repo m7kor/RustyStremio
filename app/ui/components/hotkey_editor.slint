@@ -42,10 +42,9 @@ export component HotkeyEditor inherits VerticalLayout {
                         height: 2.5 * root.unit;
                         min-width: 2.5 * root.unit;
                         background: Theme.overlay-color;
-                        border-radius: 0.25 * root.unit;
-                        drop-shadow-blur: 0px;
-                        drop-shadow-offset-y: 3px;
-                        drop-shadow-color: Theme.card-border;
+                        border-radius: Theme.compact-radius;
+                        border-width: 1px;
+                        border-color: Theme.card-border;
                         HorizontalLayout {
                             padding-left: root.unit;
                             padding-right: root.unit;
@@ -54,6 +53,7 @@ export component HotkeyEditor inherits VerticalLayout {
                                 font-size: root.unit;
                                 text: item.binding;
                                 input-type: InputType.text;
+                                accessible-name: @tr("Shortcut for") + " " + item.label;
                                 accepted => { root.rebind(item.id, self.text); }
                             }
                         }

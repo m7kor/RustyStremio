@@ -1,5 +1,5 @@
 import { Theme, IconData } from "../theme.slint";
-import { PillButton } from "../components/button.slint";
+import { ButtonSurface, PillButton } from "../components/button.slint";
 import { Checkbox } from "../components/checkbox.slint";
 import { NativeTextField } from "../components/text_input.slint";
 
@@ -66,10 +66,10 @@ component FormSection inherits VerticalLayout {
 
     NativeTextField {
         unit: root.unit;
-        height: 3.2 * root.unit;
+        height: 3.35 * root.unit;
         border-radius: 0.75 * root.unit;
-        surface-color: #ffffff14;
-        focus-color: #ffffff40;
+        surface-color: #ffffff16;
+        focus-color: #ffffffcc;
         text-color: #ffffff;
         text <=> root.email;
         placeholder-text: @tr("EMAIL" => "Email");
@@ -79,10 +79,10 @@ component FormSection inherits VerticalLayout {
 
     password-input := NativeTextField {
         unit: root.unit;
-        height: 3.2 * root.unit;
+        height: 3.35 * root.unit;
         border-radius: 0.75 * root.unit;
-        surface-color: #ffffff14;
-        focus-color: #ffffff40;
+        surface-color: #ffffff16;
+        focus-color: #ffffffcc;
         text-color: #ffffff;
         text <=> root.password;
         placeholder-text: @tr("Password");
@@ -97,10 +97,10 @@ component FormSection inherits VerticalLayout {
 
     if (root.register-mode) : confirm-input := NativeTextField {
         unit: root.unit;
-        height: 3.2 * root.unit;
+        height: 3.35 * root.unit;
         border-radius: 0.75 * root.unit;
-        surface-color: #ffffff14;
-        focus-color: #ffffff40;
+        surface-color: #ffffff16;
+        focus-color: #ffffffcc;
         text-color: #ffffff;
         text <=> root.confirm-password;
         placeholder-text: @tr("Confirm password");
@@ -112,17 +112,24 @@ component FormSection inherits VerticalLayout {
     if (!root.register-mode) : Rectangle {
         height: 2.2 * root.unit;
 
-        Text {
+        forgot-button := ButtonSurface {
             x: parent.width - self.width;
+            width: forgot-text.preferred-width + 0.5 * root.unit;
             height: parent.height;
-            text: @tr("Forgot password?");
-            color: #ffffffcc;
-            font-size: root.unit;
-            vertical-alignment: center;
+            border-radius: 0.35 * root.unit;
+            background: forgot-button.has-hover || forgot-button.has-focus ? #ffffff14 : transparent;
+            accessible-name: @tr("Forgot password?");
+            clicked => { root.forgot-password(); }
 
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.forgot-password(); }
+            forgot-text := Text {
+                x: 0.25 * root.unit;
+                width: parent.width - 0.5 * root.unit;
+                height: parent.height;
+                text: @tr("Forgot password?");
+                color: forgot-button.has-hover || forgot-button.has-focus ? #ffffff : #ffffffcc;
+                font-size: root.unit;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
         }
     }
@@ -159,12 +166,26 @@ component FormSection inherits VerticalLayout {
         }
     }
 
-    if (root.error-message != "") : Text {
-        text: root.error-message;
-        color: Theme.warning;
-        font-size: root.unit;
-        horizontal-alignment: center;
-        wrap: word-wrap;
+    if (root.error-message != "") : Rectangle {
+        height: 2.6 * root.unit;
+        border-radius: Theme.compact-radius;
+        background: Theme.warning.with-alpha(0.16);
+        border-width: 1px;
+        border-color: Theme.warning.with-alpha(0.38);
+
+        Text {
+            x: 0.5 * root.unit;
+            y: 0px;
+            width: parent.width - root.unit;
+            height: parent.height;
+            text: root.error-message;
+            color: Theme.warning;
+            font-size: 0.88 * root.unit;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
     }
 
     PillButton {
@@ -172,12 +193,9 @@ component FormSection inherits VerticalLayout {
         height: 4 * root.unit;
         label: root.register-mode ? @tr("Sign up") : @tr("Log in");
         enabled: !root.loading;
-        outlined: true;
-        surface-color: transparent;
-        hover-color: #ffffff;
-        foreground-color: #ffffff;
-        hover-foreground-color: #0c0b11;
-        outline-color: #ffffff40;
+        primary: true;
+        label-font-size: 1 * root.unit;
+        label-font-weight: 700;
         clicked => { root.submit(); }
     }
 }
@@ -203,14 +221,15 @@ component OptionsSection inherits VerticalLayout {
         label: @tr("Continue with Facebook");
         enabled: !root.loading;
         show-icon: true;
+        show-hover-outline: false;
         icon: root.facebook-icon;
         icon-source: @image-url("../assets/images/icons/facebook.svg");
         surface-color: Theme.facebook;
-        hover-color: transparent;
+        hover-color: Theme.facebook.brighter(12%);
         outline-color: Theme.facebook;
         hover-outline-color: Theme.facebook;
         foreground-color: #ffffff;
-        hover-foreground-color: Theme.facebook;
+        hover-foreground-color: #ffffff;
         clicked => { root.facebook-login(); }
     }
 
@@ -220,6 +239,7 @@ component OptionsSection inherits VerticalLayout {
         label: @tr("Continue with Apple");
         enabled: !root.loading;
         show-icon: true;
+        show-hover-outline: false;
         icon: root.apple-icon;
         icon-source: @image-url("../assets/images/icons/macos.svg");
         surface-color: #ffffff1f;
@@ -293,7 +313,7 @@ export component AuthPage inherits Rectangle {
     property <string> reset-error: "";
     property <bool> is-wide: root.width > 1000px;
     in property <length> unit: Theme.root-font-size;
-    property <length> compact-height: root.register-mode ? 74 * root.unit : 60 * root.unit;
+    property <length> compact-height: root.register-mode ? 80 * root.unit : 66 * root.unit;
 
     background: Theme.background;
 
@@ -304,6 +324,15 @@ export component AuthPage inherits Rectangle {
         // the 6rem Gaussian blur during hover, input, or layout frames.
         source: @image-url("../assets/images/intro-background.png");
         image-fit: cover;
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: @linear-gradient(180deg,
+            #00000038 0%,
+            #00000055 55%,
+            #000000a6 100%);
     }
 
     auth-scroll := Flickable {
@@ -427,18 +456,48 @@ export component AuthPage inherits Rectangle {
         }
     }
 
-    if (root.reset-open) : Rectangle {
-        background: transparent;
+    if (root.reset-open) : reset-focus := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
 
-        TouchArea { clicked => { } }
+        init => { reset-focus.focus(); }
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.reset-open = false;
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.scrim;
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                clicked => { root.reset-open = false; }
+            }
+        }
 
         dialog := Rectangle {
             width: root.width <= 640px ? 0.9 * root.width : 34 * root.unit;
-            height: 19 * root.unit;
+            height: 21.5 * root.unit;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: 0.75 * root.unit;
             background: Theme.modal-background;
+            border-width: 1px;
+            border-color: Theme.card-border;
+            drop-shadow-blur: Theme.outer-glow-blur;
+            drop-shadow-color: Theme.outer-glow-color;
+
+            // Swallow clicks inside the dialog so they never reach the scrim.
+            TouchArea { }
 
             VerticalLayout {
                 padding-left: 2 * root.unit;
@@ -454,16 +513,29 @@ export component AuthPage inherits Rectangle {
                     vertical-alignment: center;
                 }
 
-                Rectangle { height: 2 * root.unit; }
+                Rectangle { height: 1.5 * root.unit; }
 
-                NativeTextField {
+                Text {
+                    height: 2.2 * root.unit;
+                    text: @tr("Enter your account email and we'll open the reset page in your browser.");
+                    color: Theme.text-secondary;
+                    font-size: 0.85 * root.unit;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                Rectangle { height: 0.8 * root.unit; }
+
+                reset-email-input := NativeTextField {
                     unit: root.unit;
                     height: 3.2 * root.unit;
                     border-radius: 0.75 * root.unit;
                     surface-color: Theme.overlay;
-                    focus-color: Theme.overlay;
+                    focus-color: Theme.focus;
                     text <=> root.reset-email;
                     placeholder-text: @tr("EMAIL" => "Email");
+                    accessible-name: @tr("EMAIL" => "Email");
                     edited => { root.reset-error = ""; }
                     accepted => { root.send-password-reset(); }
                 }
@@ -475,6 +547,7 @@ export component AuthPage inherits Rectangle {
                     font-size: 1.1 * root.unit;
                     horizontal-alignment: center;
                     vertical-alignment: center;
+                    wrap: word-wrap;
                 }
 
                 Rectangle { vertical-stretch: 1; }
@@ -499,12 +572,7 @@ export component AuthPage inherits Rectangle {
                         unit: root.unit;
                         height: 3.5 * root.unit;
                         label: @tr("BUTTON_SEND" => "Send");
-                        surface-color: Theme.accent;
-                        hover-color: transparent;
-                        outline-color: Theme.accent;
-                        hover-outline-color: Theme.accent;
-                        foreground-color: Theme.text-primary;
-                        hover-foreground-color: Theme.accent;
+                        primary: true;
                         clicked => { root.send-password-reset(); }
                     }
                 }
@@ -512,26 +580,33 @@ export component AuthPage inherits Rectangle {
                 Rectangle { height: 2 * root.unit; }
             }
 
-            Text {
-                x: parent.width - 3.5 * root.unit;
-                y: 0.5 * root.unit;
-                width: 3 * root.unit;
-                height: 3 * root.unit;
-                text: "×";
-                color: Theme.text-secondary;
-                font-size: 2 * root.unit;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.reset-open = false; }
+            reset-close := ButtonSurface {
+                x: parent.width - 3.4 * root.unit;
+                y: 0.4 * root.unit;
+                width: 2.8 * root.unit;
+                height: 2.8 * root.unit;
+                border-radius: 0.5 * root.unit;
+                background: reset-close.has-hover || reset-close.has-focus ? Theme.overlay : transparent;
+                accessible-name: @tr("BUTTON_CLOSE" => "Close");
+                clicked => { root.reset-open = false; }
+
+                Text {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    text: "×";
+                    color: Theme.text-secondary;
+                    font-size: 2 * root.unit;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
                 }
             }
         }
     }
 
     if (root.loading) : Rectangle {
-        background: transparent;
+        background: Theme.scrim;
 
         Rectangle {
             width: 16 * root.unit;
@@ -634,5 +709,7 @@ export component AuthPage inherits Rectangle {
         }
         root.request-password-reset(root.reset-email);
         root.reset-email = "";
+        root.reset-error = "";
+        root.reset-open = false;
     }
 }

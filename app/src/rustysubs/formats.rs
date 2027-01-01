@@ -218,8 +218,14 @@ pub(crate) fn assess_subdl_subtitle(bytes: &[u8], duration: f64) -> Option<Asses
     } else {
         stats.last_secs.max(1.0)
     };
+    let arabic_ratio = if stats.cues == 0 {
+        0.0
+    } else {
+        stats.arabic_cues as f64 / stats.cues as f64
+    };
     let mut grade = (covered_minutes * 900.0 / denominator).min(15.0)
         + (stats.arabic_cues as f64 / 25.0).min(8.0)
+        + (arabic_ratio * 8.0).min(8.0)
         - stats.bad_cues as f64;
     if duration > 0.0 {
         grade -= ((stats.last_secs - duration).abs() / 15.0).min(15.0);

@@ -33,15 +33,15 @@ export component SearchPage inherits Rectangle {
     // understated title followed by four searchable-domain hints.
     if (root.query == "") : VerticalLayout {
         alignment: center;
-        spacing: 2.5 * root.unit;
+        spacing: 2.25 * root.unit;
         padding-left: 2 * root.unit;
         padding-right: 2 * root.unit;
 
         Text {
             text: @tr("SEARCH_ANYTHING" => "You Can Search Anything...");
-            color: Theme.text-primary;
-            opacity: 0.4;
-            font-size: 1.6 * root.unit;
+            color: Theme.text-secondary;
+            font-size: 1.55 * root.unit;
+            font-weight: 600;
             horizontal-alignment: center;
         }
 
@@ -49,9 +49,9 @@ export component SearchPage inherits Rectangle {
             alignment: center;
             HorizontalLayout {
                 width: min(46 * root.unit, root.width - 4 * root.unit);
-                height: 10 * root.unit;
+                height: 11.5 * root.unit;
                 alignment: center;
-                spacing: 2 * root.unit;
+                spacing: 1.25 * root.unit;
 
                 SearchHint {
                     unit: root.unit;
@@ -91,20 +91,24 @@ export component SearchPage inherits Rectangle {
 
     if (root.query != "" && !root.loading && root.catalog-count == 0) : EmptyState {
         x: root.unit;
+        y: max(0px, (parent.height - self.height) / 2);
         width: max(0px, root.width - 2 * root.unit);
         height: 18 * root.unit;
         unit: root.unit;
         icon-source: @image-url("../assets/images/icons/addons-outline.svg");
         title: @tr("No installed addons support search");
+        message: @tr("Install an add-on that provides search to find movies, series and channels.");
     }
 
     if (root.query != "" && !root.loading && root.catalog-count > 0 && root.sections.length == 0) : EmptyState {
         x: root.unit;
+        y: max(0px, (parent.height - self.height) / 2);
         width: max(0px, root.width - 2 * root.unit);
         height: 18 * root.unit;
         unit: root.unit;
         icon-source: @image-url("../assets/images/icons/search-outline.svg");
         title: @tr("SEARCH_NO_RESULTS" => "No results were found");
+        message: @tr("Try another title, paste a link, or check that your search add-ons are installed.");
     }
 
     if (root.query != "" && root.sections.length > 0) : ListView {

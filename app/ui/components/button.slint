@@ -61,7 +61,7 @@ export component ButtonSurface inherits Rectangle {
             if (event.kind == PointerEventKind.down) {
                 root.long-press-active = false;
                 if (root.long-press-enabled) {
-                    long-press-timer.restart();
+                    long-press-timer.start();
                 }
                 root.pointer-down();
             } else if (event.kind == PointerEventKind.up) {
@@ -127,21 +127,23 @@ export component SoftButton inherits ButtonSurface {
 
     height: 2.6 * root.unit;
     border-radius: 0.55 * root.unit;
-    border-width: 1px;
-    border-color: root.primary
-        ? (root.has-hover ? root.accent-bright : Theme.primary-accent.with-alpha(0.8))
-        : (root.dangerous
-            ? (root.has-hover ? Theme.danger : Theme.danger.with-alpha(0.4))
-            : (root.has-hover
-                ? Theme.primary-accent.with-alpha(0.65)
-                : (root.quiet ? transparent : Theme.card-border)));
+    border-width: root.has-focus ? Theme.focus-outline-size : 1px;
+    border-color: root.has-focus
+        ? Theme.focus
+        : (root.primary
+            ? (root.has-hover ? root.accent-bright : Theme.primary-accent.with-alpha(0.8))
+            : (root.dangerous
+                ? (root.has-hover ? Theme.danger : Theme.danger.with-alpha(0.4))
+                : (root.has-hover
+                    ? Theme.primary-accent.with-alpha(0.65)
+                    : (root.quiet ? transparent : Theme.card-border))));
     background: root.primary
-        ? (root.has-hover ? root.accent-bright : Theme.primary-accent)
+        ? (root.has-hover || root.has-focus ? root.accent-bright : Theme.primary-accent)
         : (root.dangerous
-            ? (root.has-hover ? Theme.danger.with-alpha(0.18) : Theme.danger.with-alpha(0.08))
+            ? (root.has-hover || root.has-focus ? Theme.danger.with-alpha(0.18) : Theme.danger.with-alpha(0.08))
             : (root.quiet
-                ? (root.has-hover ? Theme.overlay-hover : transparent)
-                : (root.has-hover ? Theme.overlay-hover : Theme.overlay)));
+                ? (root.has-hover || root.has-focus ? Theme.overlay-hover : transparent)
+                : (root.has-hover || root.has-focus ? Theme.overlay-hover : Theme.overlay)));
     opacity: root.enabled ? 1 : 0.36;
     accessible-name: root.label;
 
@@ -210,7 +212,9 @@ export component PillButton inherits ButtonSurface {
         || (root.has-hover && root.show-hover-outline)
         ? Theme.focus-outline-size
         : 0px;
-    border-color: root.has-hover ? root.hover-outline-color : root.outline-color;
+    border-color: root.has-focus
+        ? Theme.focus
+        : (root.has-hover ? root.hover-outline-color : root.outline-color);
     background: root.has-hover
         ? root.hover-color
         : (root.primary ? root.accent-color : root.surface-color);

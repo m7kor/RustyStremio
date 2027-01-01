@@ -19,7 +19,11 @@ export component NumberInput inherits Rectangle {
     height: 3.5 * root.unit;
     border-radius: root.height / 2;
     background: Theme.overlay-color;
+    border-width: editor.has-focus ? Theme.focus-outline-size : 1px;
+    border-color: editor.has-focus ? Theme.focus : Theme.card-border;
     opacity: root.enabled ? 1 : 0.5;
+
+    animate border-color { duration: Theme.motion-fast; }
 
     public function clamp(candidate: int) -> int {
         if (candidate < root.minimum) {
@@ -100,6 +104,7 @@ export component NumberInput inherits Rectangle {
                 single-line: true;
                 enabled: root.enabled;
                 input-type: InputType.number;
+                accessible-label: root.label != "" ? root.label : @tr("Number");
                 edited => {
                     if (self.text.is-float()) {
                         root.update-value(self.text.to-float());

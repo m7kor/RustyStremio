@@ -87,7 +87,10 @@ export component TorrentDetailsPage inherits Rectangle {
     Rectangle {
         width: parent.width;
         height: parent.height;
-        background: Theme.background.with-alpha(0.32);
+        background: @linear-gradient(90deg,
+            Theme.background.with-alpha(0.94) 0%,
+            Theme.background.with-alpha(0.78) 48%,
+            Theme.modal-background.with-alpha(0.42) 100%);
     }
 
     IconAction {
@@ -98,7 +101,8 @@ export component TorrentDetailsPage inherits Rectangle {
         unit: root.unit;
         icon-source: @image-url("../assets/images/icons/chevron-back.svg");
         accessible-name: @tr("BACK" => "Back");
-        surface-color: transparent;
+        surface-color: Theme.modal-color.with-alpha(0.55);
+        hover-color: Theme.overlay-hover;
         z: 10;
         clicked => { root.close(); }
     }
@@ -211,9 +215,9 @@ export component TorrentDetailsPage inherits Rectangle {
                     height: 1.85 * root.unit;
                     width: hash-text.preferred-width + 1.2 * root.unit;
                     border-radius: self.height / 2;
-                    background: Theme.primary-accent.with-alpha(0.28);
+                    background: Theme.primary-accent.with-alpha(0.2);
                     border-width: 1px;
-                    border-color: Theme.primary-accent.with-alpha(0.55);
+                    border-color: Theme.primary-accent.with-alpha(0.5);
                     hash-text := Text {
                         text: root.info-hash-short != "" ? "Torrent · " + root.info-hash-short : "Torrent";
                         color: Theme.primary-foreground;
@@ -229,6 +233,8 @@ export component TorrentDetailsPage inherits Rectangle {
                     width: files-text.preferred-width + 1.2 * root.unit;
                     border-radius: self.height / 2;
                     background: Theme.overlay-color;
+                    border-width: 1px;
+                    border-color: Theme.divider;
                     files-text := Text {
                         text: root.file-count == 1 ? "1 video" : root.file-count + " videos";
                         color: Theme.text-primary;
@@ -244,6 +250,8 @@ export component TorrentDetailsPage inherits Rectangle {
                     width: size-text.preferred-width + 1.2 * root.unit;
                     border-radius: self.height / 2;
                     background: Theme.overlay-color;
+                    border-width: 1px;
+                    border-color: Theme.divider;
                     size-text := Text {
                         text: root.total-size-label;
                         color: Theme.text-primary;
@@ -259,6 +267,8 @@ export component TorrentDetailsPage inherits Rectangle {
                     width: peers-text.preferred-width + 1.2 * root.unit;
                     border-radius: self.height / 2;
                     background: Theme.overlay-color;
+                    border-width: 1px;
+                    border-color: Theme.divider;
                     peers-text := Text {
                         text: root.peers + " peers";
                         color: Theme.text-primary;
@@ -274,6 +284,8 @@ export component TorrentDetailsPage inherits Rectangle {
                     width: speed-text.preferred-width + 1.2 * root.unit;
                     border-radius: self.height / 2;
                     background: Theme.overlay-color;
+                    border-width: 1px;
+                    border-color: Theme.divider;
                     speed-text := Text {
                         text: root.speed-label;
                         color: Theme.text-primary;
@@ -304,6 +316,8 @@ export component TorrentDetailsPage inherits Rectangle {
                         width: genre-label.preferred-width + 1.25 * root.unit;
                         border-radius: self.height / 2;
                         background: Theme.overlay-color;
+                        border-width: 1px;
+                        border-color: Theme.divider;
                         genre-label := Text {
                             text: genre;
                             color: Theme.text-primary;
@@ -335,6 +349,8 @@ export component TorrentDetailsPage inherits Rectangle {
                         width: actor-label.preferred-width + 1.25 * root.unit;
                         border-radius: self.height / 2;
                         background: Theme.overlay-color;
+                        border-width: 1px;
+                        border-color: Theme.divider;
                         actor-label := Text {
                             text: actor;
                             color: Theme.text-primary;
@@ -390,6 +406,12 @@ export component TorrentDetailsPage inherits Rectangle {
             if (root.can-remove) : PillButton {
                 unit: root.unit;
                 label: @tr("REMOVE" => "Remove");
+                outlined: true;
+                outline-color: Theme.danger.with-alpha(0.45);
+                hover-outline-color: Theme.danger;
+                hover-color: Theme.danger.with-alpha(0.15);
+                foreground-color: Theme.danger;
+                hover-foreground-color: Theme.danger;
                 clicked => { root.remove-torrent(); }
             }
         }
@@ -403,7 +425,9 @@ export component TorrentDetailsPage inherits Rectangle {
         height: parent.height - 6 * root.unit;
         border-top-left-radius: Theme.border-radius;
         border-bottom-left-radius: Theme.border-radius;
-        background: Theme.drawer-background;
+        background: Theme.modal-color.with-alpha(0.86);
+        border-width: 1px;
+        border-color: Theme.card-border;
         clip: true;
 
         if (root.loading) : VerticalLayout {
@@ -450,8 +474,9 @@ export component TorrentDetailsPage inherits Rectangle {
 
             EmptyState {
                 unit: root.unit;
-                icon-source: @image-url("../assets/images/icons/close.svg");
+                icon-source: @image-url("../assets/images/icons/warning.svg");
                 title: root.error-message;
+                message: @tr("The torrent could not be loaded. Go back and try opening it again.");
             }
 
             HorizontalLayout {
@@ -526,6 +551,7 @@ export component TorrentDetailsPage inherits Rectangle {
                     unit: root.unit;
                     text <=> root.search-query;
                     title: @tr("SEARCH_VIDEOS" => "search videos");
+                    accessible-name: @tr("Search torrent files");
                     edited => { root.search-changed(root.search-query); }
                 }
             }
@@ -534,10 +560,14 @@ export component TorrentDetailsPage inherits Rectangle {
                 vertical-stretch: 1;
                 alignment: center;
                 Text {
-                    text: @tr("NO_MATCHING_FILES" => "No matching video files");
+                    width: parent.width - 2 * root.unit;
+                    text: root.search-query != ""
+                        ? @tr("No files match your search. Try another name.")
+                        : @tr("NO_MATCHING_FILES" => "No matching video files");
                     color: Theme.text-secondary;
                     font-size: 0.98 * root.unit;
                     horizontal-alignment: center;
+                    wrap: word-wrap;
                 }
             }
 

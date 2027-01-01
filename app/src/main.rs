@@ -255,7 +255,9 @@ async fn run_app(
     }
     let startup_ms = startup_started.elapsed().as_millis() as u64;
     reliability::start(startup_ms);
-    performance_lab::record_startup(startup_ms);
+    // History loading/compaction touches disk; keep it off the first-paint path.
+    let startup_record_ms = startup_ms;
+    let _ = tokio::task::spawn_blocking(move || performance_lab::record_startup(startup_record_ms));
 
     let (installer_request, installer_launcher) = updater::installer_handoff();
     let startup_ui = ui.clone_strong();
@@ -384,6 +386,29 @@ impl AppSession {
     }
 }
 
+thread_local! {
+    static WALLPAPER_CACHE: std::cell::RefCell<Option<(String, Option<slint::Image>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn should_decode_wallpaper(cached_slug: Option<&str>, slug: &str) -> bool {
+    cached_slug != Some(slug)
+}
+
+fn cached_wallpaper_image(slug: &str) -> Option<slint::Image> {
+    WALLPAPER_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((cached_slug, image)) = cache.as_ref()
+            && !should_decode_wallpaper(Some(cached_slug.as_str()), slug)
+        {
+            return image.clone();
+        }
+        let image = wallpapers::image(slug);
+        *cache = Some((slug.to_owned(), image.clone()));
+        image
+    })
+}
+
 fn apply_theme(ui: &MainWindow, config: &config::AppConfig) {
     let theme = ui.global::<Theme>();
     macro_rules! parse_color {
@@ -470,7 +495,7 @@ fn apply_theme(ui: &MainWindow, config: &config::AppConfig) {
         .map(|preset| preset.wallpaper)
         .unwrap_or("matte-black__0-ship-at-sea");
     theme.set_wallpaper_id(wallpaper_slug.into());
-    theme.set_wallpaper(wallpapers::image(wallpaper_slug).unwrap_or_default());
+    theme.set_wallpaper(cached_wallpaper_image(wallpaper_slug).unwrap_or_default());
     ui.set_active_theme_name(
         preset
             .map(|preset| preset.name)
@@ -900,6 +925,9 @@ async fn finish_startup(
     let download_ui_task = tokio::spawn(async move {
         while download_progress.changed().await.is_ok() {
             tokio::time::sleep(Duration::from_millis(250)).await;
+            // Mark every update that arrived during the debounce window as seen
+            // so a burst of progress events produces one UI projection.
+            download_progress.borrow_and_update();
             downloads::project_active_profile(download_ui_weak.clone()).await;
         }
     });
@@ -1119,6 +1147,12 @@ fn setup_live_profile_switch(
                             playback_selections.clear();
                             metadata_enrichment::clear();
                             crate::models::details::reset_profile_state();
+                            crate::models::board::clear_sync_state();
+                            crate::models::calendar::clear_sync_state();
+                            crate::models::search::clear_sync_state();
+                            crate::models::discover::clear_sync_state();
+                            crate::models::library::clear_sync_state();
+                            crate::models::addons::reset_profile_state();
                             core_env::set_active_profile_scope(target_id_for_ui.as_str());
                             ui.set_stream_links(Default::default());
                             ui.set_detail_stream_providers(slint::ModelRc::new(
@@ -2415,7 +2449,7 @@ fn sync_tab_from_model(
 
 #[cfg(test)]
 mod startup_tests {
-    use super::should_auto_select_startup_profile;
+    use super::{should_auto_select_startup_profile, should_decode_wallpaper};
 
     #[test]
     fn startup_resumes_active_profile_directly_when_preflight_succeeds() {
@@ -2423,5 +2457,18 @@ mod startup_tests {
         assert!(!should_auto_select_startup_profile(true, false));
         assert!(!should_auto_select_startup_profile(false, true));
         assert!(!should_auto_select_startup_profile(false, false));
+    }
+
+    #[test]
+    fn wallpaper_decoding_is_skipped_when_the_slug_is_already_cached() {
+        assert!(should_decode_wallpaper(None, "matte-black__0-ship-at-sea"));
+        assert!(!should_decode_wallpaper(
+            Some("matte-black__0-ship-at-sea"),
+            "matte-black__0-ship-at-sea"
+        ));
+        assert!(should_decode_wallpaper(
+            Some("matte-black__0-ship-at-sea"),
+            "other-wallpaper"
+        ));
     }
 }

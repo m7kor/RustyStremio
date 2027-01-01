@@ -1,6 +1,6 @@
 //! Central window fullscreen controller.
 //!
-//! All fullscreen entry points (F/F11, the title-bar menu, player overlay,
+//! All fullscreen entry points (F11, the title-bar menu, player overlay,
 //! command palette and gamepad shortcut) route through this module so the
 //! windowed placement is preserved, multi-monitor transitions target the
 //! monitor the window currently occupies, and `MainWindow.is-fullscreen`

@@ -27,6 +27,7 @@ struct Release {
     name: String,
     #[allow(dead_code)]
     date: String,
+    prerelease: bool,
     body: Option<String>,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     assets: Vec<ReleaseAsset>,
@@ -214,7 +215,7 @@ pub(crate) fn setup(
             if let Some(update) = updater.available_update() {
                 project_available_update(views, update);
             } else {
-                updater.check(views, CheckKind::Manual).await;
+                let _ = updater.check(views, CheckKind::Manual).await;
             }
         });
     });
@@ -255,10 +256,12 @@ pub(crate) fn setup(
         if now.saturating_sub(last_check) < AUTO_CHECK_INTERVAL_SECS {
             return;
         }
-        let _ = crate::db::set_setting("last_auto_update_check", &now.to_string()).await;
-        scheduled_updater
+        if scheduled_updater
             .check(scheduled_views, CheckKind::Automatic)
-            .await;
+            .await
+        {
+            let _ = crate::db::set_setting("last_auto_update_check", &now.to_string()).await;
+        }
     });
 
     UpdaterHandle { scheduled_check }
@@ -286,9 +289,11 @@ impl Updater {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = update;
     }
 
-    async fn check(&self, views: UpdateViews, kind: CheckKind) {
+    /// Returns true only when the GitHub release lookup itself succeeded so
+    /// callers can avoid throttling automatic checks after transient failures.
+    async fn check(&self, views: UpdateViews, kind: CheckKind) -> bool {
         let Some(_busy) = self.try_begin() else {
-            return;
+            return false;
         };
 
         project_settings(
@@ -300,6 +305,7 @@ impl Updater {
         );
 
         let result = fetch_latest_stable().await;
+        let succeeded = result.is_ok();
 
         match result {
             Ok(Some(update)) => {
@@ -343,6 +349,7 @@ impl Updater {
                 );
             }
         }
+        succeeded
     }
 
     async fn install(&self, views: UpdateViews) {
@@ -432,6 +439,8 @@ async fn fetch_latest_stable() -> Result<Option<AvailableUpdate>> {
         #[serde(default)]
         draft: bool,
         #[serde(default)]
+        prerelease: bool,
+        #[serde(default)]
         assets: Vec<ApiAsset>,
     }
     #[derive(serde::Deserialize)]
@@ -468,7 +477,7 @@ async fn fetch_latest_stable() -> Result<Option<AvailableUpdate>> {
         serde_json::from_slice(&body).context("invalid GitHub releases payload")?;
     let releases = releases
         .into_iter()
-        .filter(|release| !release.draft)
+        .filter(|release| !release.draft && !release.prerelease)
         .map(|release| Release {
             version: release
                 .tag_name
@@ -477,6 +486,7 @@ async fn fetch_latest_stable() -> Result<Option<AvailableUpdate>> {
                 .to_owned(),
             name: release.name.unwrap_or_else(|| release.tag_name.clone()),
             date: release.published_at.unwrap_or_default(),
+            prerelease: release.prerelease,
             body: release.body,
             assets: release
                 .assets
@@ -531,7 +541,9 @@ fn latest_stable_release(
     releases
         .into_iter()
         .filter(|release| {
-            is_stable(&release.version) && version_is_greater(current_version, &release.version)
+            !release.prerelease
+                && is_stable(&release.version)
+                && version_is_greater(current_version, &release.version)
         })
         .reduce(|latest, candidate| {
             if version_is_greater(&latest.version, &candidate.version) {
@@ -1213,6 +1225,24 @@ mod tests {
             });
 
         let release = latest_stable_release(releases, "1.0.0").expect("new release");
+        assert_eq!(release.version, "1.2.0");
+    }
+
+    #[test]
+    fn latest_stable_release_skips_github_prerelease_flag() {
+        let releases = [
+            Release {
+                version: "1.4.0".to_owned(),
+                prerelease: true,
+                ..Release::default()
+            },
+            Release {
+                version: "1.2.0".to_owned(),
+                ..Release::default()
+            },
+        ];
+
+        let release = latest_stable_release(releases, "1.0.0").expect("stable release");
         assert_eq!(release.version, "1.2.0");
     }
 

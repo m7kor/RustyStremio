@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use walkdir::WalkDir;
 
 const FINGERPRINT_CHUNK_SIZE: usize = 64 * 1024;
+const SCAN_PROGRESS_FILE_INTERVAL: u64 = 128;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LocalRoot {
@@ -85,6 +86,7 @@ pub enum LocalLibraryError {
 pub struct LocalLibraryManager {
     progress: watch::Sender<ScanProgress>,
     watchers: Arc<Mutex<std::collections::HashMap<String, LocalWatcher>>>,
+    scan_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Default for LocalLibraryManager {
@@ -93,6 +95,7 @@ impl Default for LocalLibraryManager {
         Self {
             progress,
             watchers: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            scan_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 }
@@ -134,14 +137,19 @@ impl LocalLibraryManager {
     }
 
     pub async fn scan(&self, root: LocalRoot) -> Result<Vec<LocalMediaItem>, LocalLibraryError> {
-        let previous = load_scan_fingerprints(&root.id).await.unwrap_or_default();
+        // Serialize scans from the watcher and manual rescan buttons instead of
+        // walking and persisting the same library concurrently.
+        let _scan_guard = self.scan_lock.lock().await;
+        let previous = Arc::new(load_scan_fingerprints(&root.id).await.unwrap_or_default());
         let progress = self.progress.clone();
         let root_for_scan = root.clone();
-        let items =
-            tokio::task::spawn_blocking(move || scan_root(&root_for_scan, &progress, &previous))
-                .await
-                .map_err(|_| LocalLibraryError::Scan)??;
-        persist_scan(&root, &items).await?;
+        let previous_for_scan = Arc::clone(&previous);
+        let items = tokio::task::spawn_blocking(move || {
+            scan_root(&root_for_scan, &progress, previous_for_scan.as_ref())
+        })
+        .await
+        .map_err(|_| LocalLibraryError::Scan)??;
+        persist_scan(&root, &items, previous.as_ref()).await?;
         let _ = self.progress.send(ScanProgress {
             root_id: root.id,
             visited: items.len() as u64,
@@ -159,7 +167,9 @@ impl LocalLibraryManager {
         );
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                if event.is_ok() {
+                if let Ok(event) = event
+                    && watcher_event_relevant(&event)
+                {
                     let _ = events_tx.try_send(());
                 }
             })
@@ -531,7 +541,40 @@ pub fn setup(
     });
 }
 
-type ScanFingerprintCache = HashMap<String, (u64, i64, String)>;
+#[derive(Clone, Debug)]
+struct ExistingLocalItem {
+    size_bytes: u64,
+    modified_at: i64,
+    fingerprint: String,
+    media_type: String,
+    title: String,
+    season: Option<i64>,
+    episode: Option<i64>,
+    metadata_json: String,
+}
+
+impl ExistingLocalItem {
+    fn matches_item(&self, item: &LocalMediaItem) -> bool {
+        self.size_bytes == item.size_bytes
+            && self.modified_at == item.modified_at
+            && self.fingerprint == item.fingerprint
+            && self.media_type == item.media_type.as_db()
+            && self.title == item.title
+            && self.season == item.season.map(i64::from)
+            && self.episode == item.episode.map(i64::from)
+            && self.metadata_json == item.metadata.to_string()
+    }
+}
+
+type ScanFingerprintCache = HashMap<String, ExistingLocalItem>;
+
+fn watcher_event_relevant(event: &notify::Event) -> bool {
+    !matches!(event.kind, notify::EventKind::Access(_))
+}
+
+fn should_report_scan_progress(visited: u64) -> bool {
+    visited > 0 && visited.is_multiple_of(SCAN_PROGRESS_FILE_INTERVAL)
+}
 
 async fn load_scan_fingerprints(root_id: &str) -> Result<ScanFingerprintCache, LocalLibraryError> {
     let conn = crate::db::get_conn()
@@ -539,7 +582,8 @@ async fn load_scan_fingerprints(root_id: &str) -> Result<ScanFingerprintCache, L
         .map_err(|_| LocalLibraryError::Database)?;
     let mut rows = conn
         .query(
-            "SELECT path, size_bytes, modified_at, fingerprint
+            "SELECT path, size_bytes, modified_at, fingerprint, media_type, title, season,
+                    episode, metadata_json
              FROM local_media_items WHERE root_id = ?",
             [root_id],
         )
@@ -548,13 +592,30 @@ async fn load_scan_fingerprints(root_id: &str) -> Result<ScanFingerprintCache, L
     let mut cache = ScanFingerprintCache::new();
     while let Some(row) = rows.next().await.map_err(|_| LocalLibraryError::Database)? {
         let path: String = row.get(0).map_err(|_| LocalLibraryError::Database)?;
-        let size = row
+        let size_bytes = row
             .get::<i64>(1)
             .map_err(|_| LocalLibraryError::Database)?
             .max(0) as u64;
-        let modified = row.get(2).map_err(|_| LocalLibraryError::Database)?;
+        let modified_at = row.get(2).map_err(|_| LocalLibraryError::Database)?;
         let fingerprint: String = row.get(3).map_err(|_| LocalLibraryError::Database)?;
-        cache.insert(path, (size, modified, fingerprint));
+        let media_type: String = row.get(4).map_err(|_| LocalLibraryError::Database)?;
+        let title: String = row.get(5).map_err(|_| LocalLibraryError::Database)?;
+        let season: Option<i64> = row.get(6).map_err(|_| LocalLibraryError::Database)?;
+        let episode: Option<i64> = row.get(7).map_err(|_| LocalLibraryError::Database)?;
+        let metadata_json: String = row.get(8).map_err(|_| LocalLibraryError::Database)?;
+        cache.insert(
+            path,
+            ExistingLocalItem {
+                size_bytes,
+                modified_at,
+                fingerprint,
+                media_type,
+                title,
+                season,
+                episode,
+                metadata_json,
+            },
+        );
     }
     Ok(cache)
 }
@@ -588,7 +649,7 @@ fn scan_root(
                 tracing::debug!(?path, %error, "skipping unreadable local media file");
             }
         }
-        if visited.is_multiple_of(32) {
+        if should_report_scan_progress(visited) {
             let _ = progress.send(ScanProgress {
                 root_id: root.id.clone(),
                 visited,
@@ -616,10 +677,10 @@ fn inspect_media_file(
         .unwrap_or_default();
     let path_key = path.to_string_lossy();
     let fingerprint = match previous.get(path_key.as_ref()) {
-        Some((cached_size, cached_modified, cached_fingerprint))
-            if *cached_size == size_bytes && *cached_modified == modified_at =>
+        Some(existing)
+            if existing.size_bytes == size_bytes && existing.modified_at == modified_at =>
         {
-            cached_fingerprint.clone()
+            existing.fingerprint.clone()
         }
         _ => fingerprint(path, size_bytes)?,
     };
@@ -657,7 +718,11 @@ fn inspect_media_file(
     })
 }
 
-async fn persist_scan(root: &LocalRoot, items: &[LocalMediaItem]) -> Result<(), LocalLibraryError> {
+async fn persist_scan(
+    root: &LocalRoot,
+    items: &[LocalMediaItem],
+    previous: &ScanFingerprintCache,
+) -> Result<(), LocalLibraryError> {
     let mut conn = crate::db::get_conn()
         .await
         .map_err(|_| LocalLibraryError::Database)?;
@@ -698,6 +763,13 @@ async fn persist_scan(root: &LocalRoot, items: &[LocalMediaItem]) -> Result<(), 
         }
     }
     for item in items {
+        let path_string = item.path.to_string_lossy();
+        if previous
+            .get(path_string.as_ref())
+            .is_some_and(|existing| existing.matches_item(item))
+        {
+            continue;
+        }
         let moved = transaction
             .execute(
                 "UPDATE local_media_items SET
@@ -983,6 +1055,63 @@ mod tests {
             xml_tag("<movie><title>Arrival</title></movie>", "title"),
             Some("Arrival".to_owned())
         );
+    }
+
+    #[test]
+    fn watcher_ignores_non_mutating_access_events() {
+        let access = notify::Event::new(notify::EventKind::Access(notify::event::AccessKind::Read));
+        assert!(!watcher_event_relevant(&access));
+        let create = notify::Event::new(notify::EventKind::Create(notify::event::CreateKind::File));
+        assert!(watcher_event_relevant(&create));
+        let modify = notify::Event::new(notify::EventKind::Modify(
+            notify::event::ModifyKind::Data(notify::event::DataChange::Content),
+        ));
+        assert!(watcher_event_relevant(&modify));
+    }
+
+    #[test]
+    fn unchanged_local_items_skip_database_rewrites() {
+        let item = LocalMediaItem {
+            id: "id".to_owned(),
+            root_id: "root".to_owned(),
+            path: PathBuf::from("/media/Show.S01E01.mkv"),
+            size_bytes: 100,
+            modified_at: 5,
+            fingerprint: "fp".to_owned(),
+            media_type: LocalMediaType::Episode,
+            title: "Show".to_owned(),
+            season: Some(1),
+            episode: Some(1),
+            subtitles: Vec::new(),
+            metadata: serde_json::json!({ "title": "Show" }),
+        };
+        let existing = ExistingLocalItem {
+            size_bytes: item.size_bytes,
+            modified_at: item.modified_at,
+            fingerprint: item.fingerprint.clone(),
+            media_type: item.media_type.as_db().to_owned(),
+            title: item.title.clone(),
+            season: item.season.map(i64::from),
+            episode: item.episode.map(i64::from),
+            metadata_json: item.metadata.to_string(),
+        };
+        assert!(existing.matches_item(&item));
+        let mut changed = item.clone();
+        changed.title = "Renamed".to_owned();
+        assert!(!existing.matches_item(&changed));
+        let mut nfo_changed = item;
+        nfo_changed.metadata = serde_json::json!({ "title": "New" });
+        assert!(!existing.matches_item(&nfo_changed));
+    }
+
+    #[test]
+    fn scan_progress_is_reported_periodically() {
+        assert!(!should_report_scan_progress(0));
+        assert!(!should_report_scan_progress(
+            SCAN_PROGRESS_FILE_INTERVAL - 1
+        ));
+        assert!(should_report_scan_progress(SCAN_PROGRESS_FILE_INTERVAL));
+        assert!(should_report_scan_progress(SCAN_PROGRESS_FILE_INTERVAL * 2));
     }
 
     #[test]

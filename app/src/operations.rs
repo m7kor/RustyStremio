@@ -132,6 +132,11 @@ pub(crate) fn setup(
                         return Err(anyhow::anyhow!("restore confirmation expired; preview the archive again"));
                     }
                     let preview = backup::preview_restore(&path).await?;
+                    if preview.manifest.payload_checksum != expected_checksum {
+                        return Err(anyhow::anyhow!(
+                            "restore archive changed since preview; preview the archive again"
+                        ));
+                    }
                     let secrets = if preview.manifest.includes_secrets {
                         Some(backup::read_secret_export(&path, &passphrase).await?)
                     } else {
@@ -288,24 +293,26 @@ pub(crate) fn setup(
                 match result {
                     Ok(result) => {
                         let mut applied_limit = None;
-                        if config::load_config().auto_apply_speed_test_limit {
-                            let recommended = result.recommended_download_limit_bps();
-                            if recommended > 0 {
-                                let mut cfg = config::load_config();
+                        let recommended = result.recommended_download_limit_bps();
+                        if recommended > 0
+                            && config::with_config(|cfg| cfg.auto_apply_speed_test_limit)
+                            && config::update_config(|cfg| {
+                                if !cfg.auto_apply_speed_test_limit {
+                                    return false;
+                                }
                                 cfg.download_bandwidth_limit_bps = recommended;
-                                config::save_config(&cfg);
-                                downloads.set_bandwidth_limit(Some(recommended));
-                                applied_limit = Some(recommended);
-                                let mbps = recommended as f64 * 8.0 / 1_000_000.0;
-                                let ui_for_bandwidth = ui_weak.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(ui) = ui_for_bandwidth.upgrade() {
-                                        ui.set_operations_bandwidth_mbps(
-                                            format!("{mbps:.1}").into(),
-                                        );
-                                    }
-                                });
-                            }
+                                true
+                            })
+                        {
+                            downloads.set_bandwidth_limit(Some(recommended));
+                            applied_limit = Some(recommended);
+                            let mbps = recommended as f64 * 8.0 / 1_000_000.0;
+                            let ui_for_bandwidth = ui_weak.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = ui_for_bandwidth.upgrade() {
+                                    ui.set_operations_bandwidth_mbps(format!("{mbps:.1}").into());
+                                }
+                            });
                         }
                         let message = performance_lab::record_speed_test(&result, applied_limit);
                         set_operations_status(ui_weak, message, false);
@@ -320,9 +327,9 @@ pub(crate) fn setup(
     ui.on_operations_toggle_speed_auto_apply({
         let ui_weak = ui_weak.clone();
         move |enabled| {
-            let mut cfg = config::load_config();
-            cfg.auto_apply_speed_test_limit = enabled;
-            config::save_config(&cfg);
+            config::update_config(|cfg| {
+                cfg.auto_apply_speed_test_limit = enabled;
+            });
             set_operations_status(
                 ui_weak.clone(),
                 if enabled {
@@ -347,22 +354,20 @@ pub(crate) fn setup(
                 );
                 return;
             };
-            if !mbps.is_finite() || mbps < 0.0 {
+            let Some(limit_bps) = network_tools::mbps_to_bytes_per_second(mbps) else {
                 set_operations_status(
                     ui_weak.clone(),
-                    "Bandwidth must be a non-negative number".to_owned(),
+                    "Bandwidth must be a finite non-negative number within range".to_owned(),
                     false,
                 );
                 return;
-            }
-            let mut config = config::load_config();
-            config.region = region.as_str().trim().to_ascii_uppercase();
-            config.download_bandwidth_limit_bps = (mbps * 1_000_000.0 / 8.0) as u64;
-            downloads.set_bandwidth_limit(
-                (config.download_bandwidth_limit_bps > 0)
-                    .then_some(config.download_bandwidth_limit_bps),
-            );
-            config::save_config(&config);
+            };
+            let region = region.as_str().trim().to_ascii_uppercase();
+            config::update_config(|config| {
+                config.region = region;
+                config.download_bandwidth_limit_bps = limit_bps;
+            });
+            downloads.set_bandwidth_limit((limit_bps > 0).then_some(limit_bps));
             set_operations_status(
                 ui_weak.clone(),
                 "Network and region settings saved".to_owned(),

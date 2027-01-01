@@ -88,6 +88,8 @@ export component SearchBox inherits Rectangle {
 
                 suggestion-area := TouchArea {
                     mouse-cursor: pointer;
+                    accessible-role: button;
+                    accessible-label: suggestion.title;
                     clicked => {
                         root.text = suggestion.title;
                         root.suggestion-selected(

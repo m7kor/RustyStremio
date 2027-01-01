@@ -15,6 +15,8 @@ export component ToggleSwitch inherits ButtonSurface {
     height: 1.7 * root.unit;
     border-radius: root.height / 2;
     background: root.checked ? root.active-color : root.inactive-color;
+    border-width: root.has-focus ? Theme.focus-outline-size : 1px;
+    border-color: root.has-focus ? Theme.focus : Theme.divider;
     accessible-name: root.checked ? @tr("NAVIGATION_ON" => "On") : @tr("NAVIGATION_OFF" => "Off");
     accessible-role: checkbox;
     accessible-checkable: true;

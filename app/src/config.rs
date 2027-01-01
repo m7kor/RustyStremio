@@ -332,29 +332,61 @@ pub fn with_config<R>(read: impl FnOnce(&AppConfig) -> R) -> R {
     read(&AppConfig::default())
 }
 
-pub fn save_config(config: &AppConfig) {
-    if let Some(lock) = APP_CONFIG.get()
-        && let Ok(mut guard) = lock.write()
-    {
-        *guard = config.clone();
-    }
-
-    let sequence = SAVE_SEQUENCE.fetch_add(1, Ordering::AcqRel) + 1;
-    let config_cloned = config.clone();
+fn spawn_persist(sequence: u64, config: AppConfig) {
     tokio::spawn(async move {
-        if let Err(error) = persist_config(sequence, &config_cloned).await {
+        if let Err(error) = persist_config(sequence, &config).await {
             tracing::warn!(%error, sequence, "failed to persist application config");
         }
     });
 }
 
-pub async fn save_config_async(config: &AppConfig) -> anyhow::Result<()> {
-    if let Some(lock) = APP_CONFIG.get()
+#[allow(dead_code)]
+pub fn save_config(config: &AppConfig) {
+    let (sequence, snapshot) = if let Some(lock) = APP_CONFIG.get()
         && let Ok(mut guard) = lock.write()
     {
         *guard = config.clone();
-    }
+        let snapshot = guard.clone();
+        let sequence = SAVE_SEQUENCE.fetch_add(1, Ordering::AcqRel) + 1;
+        (sequence, snapshot)
+    } else {
+        (
+            SAVE_SEQUENCE.fetch_add(1, Ordering::AcqRel) + 1,
+            config.clone(),
+        )
+    };
+    spawn_persist(sequence, snapshot);
+}
+
+/// Atomically mutates the live config under the config write lock, assigns a
+/// monotonic persist sequence in mutation order, and saves the resulting
+/// snapshot. Prefer this over `load_config()` + mutate + `save_config()` so
+/// concurrent callbacks cannot clobber each other's unrelated fields.
+pub fn update_config<R>(update: impl FnOnce(&mut AppConfig) -> R) -> R {
+    let Some(lock) = APP_CONFIG.get() else {
+        let mut config = AppConfig::default();
+        return update(&mut config);
+    };
+    let mut guard = lock
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let result = update(&mut guard);
+    let snapshot = guard.clone();
     let sequence = SAVE_SEQUENCE.fetch_add(1, Ordering::AcqRel) + 1;
+    drop(guard);
+    spawn_persist(sequence, snapshot);
+    result
+}
+
+pub async fn save_config_async(config: &AppConfig) -> anyhow::Result<()> {
+    let sequence = if let Some(lock) = APP_CONFIG.get()
+        && let Ok(mut guard) = lock.write()
+    {
+        *guard = config.clone();
+        SAVE_SEQUENCE.fetch_add(1, Ordering::AcqRel) + 1
+    } else {
+        SAVE_SEQUENCE.fetch_add(1, Ordering::AcqRel) + 1
+    };
     persist_config(sequence, config).await
 }
 

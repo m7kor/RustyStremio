@@ -27,40 +27,43 @@ component MonthButton inherits ButtonSurface {
     in property <length> unit: 16px;
     in property <string> label;
     in property <bool> previous: false;
-    width: 6 * root.unit;
-    height: 3 * root.unit;
-    border-radius: 0.5 * root.unit;
-    background: root.has-hover ? Theme.overlay : transparent;
+    width: 7.2 * root.unit;
+    height: 2.75 * root.unit;
+    border-radius: self.height / 2;
+    background: root.has-hover || root.has-focus ? Theme.overlay-hover : Theme.overlay-color;
+    border-width: root.has-focus ? Theme.focus-outline-size : 1px;
+    border-color: root.has-focus ? Theme.focus : Theme.card-border;
     accessible-name: (root.previous ? @tr("Previous month") : @tr("Next month")) + " " + root.label;
 
+    animate background, border-color { duration: Theme.motion-fast; }
+
     HorizontalLayout {
-        padding-left: 0.5 * root.unit;
-        padding-right: 0.5 * root.unit;
-        spacing: 0.5 * root.unit;
+        padding-left: 0.45 * root.unit;
+        padding-right: 0.55 * root.unit;
+        spacing: 0.35 * root.unit;
         alignment: center;
 
-        if (root.previous) : Text {
-            text: "‹";
-            color: Theme.text-primary;
-            opacity: root.has-hover ? 1 : 0.5;
-            font-size: 1.5 * root.unit;
-            vertical-alignment: center;
+        if (root.previous) : Image {
+            width: 1.1 * root.unit;
+            height: 1.1 * root.unit;
+            source: @image-url("../assets/images/icons/chevron-back.svg");
+            colorize: root.has-hover || root.has-focus ? Theme.text-primary : Theme.text-secondary;
+            image-fit: contain;
         }
         Text {
             text: root.label;
-            color: Theme.text-primary;
-            opacity: root.has-hover ? 1 : 0.5;
-            font-size: root.unit;
-            font-weight: 500;
+            color: root.has-hover || root.has-focus ? Theme.primary-foreground : Theme.text-secondary;
+            font-size: 0.85 * root.unit;
+            font-weight: 600;
             overflow: elide;
             vertical-alignment: center;
         }
-        if (!root.previous) : Text {
-            text: "›";
-            color: Theme.text-primary;
-            opacity: root.has-hover ? 1 : 0.5;
-            font-size: 1.5 * root.unit;
-            vertical-alignment: center;
+        if (!root.previous) : Image {
+            width: 1.1 * root.unit;
+            height: 1.1 * root.unit;
+            source: @image-url("../assets/images/icons/chevron-forward.svg");
+            colorize: root.has-hover || root.has-focus ? Theme.text-primary : Theme.text-secondary;
+            image-fit: contain;
         }
     }
 }
@@ -70,24 +73,29 @@ component DayCell inherits Rectangle {
     in property <CalendarCell> cell;
     callback item-selected(string, string, string);
 
-    border-width: 0.15 * root.unit;
-    border-color: transparent;
-    background: root.cell.blank ? transparent : Theme.overlay;
+    border-radius: Theme.compact-radius;
+    border-width: 1px;
+    border-color: root.cell.blank
+        ? transparent
+        : (root.cell.today ? Theme.primary-accent.with-alpha(0.45) : Theme.card-border);
+    background: root.cell.blank
+        ? transparent
+        : Theme.card-background.with-alpha(0.66);
     clip: true;
 
     if (!root.cell.blank) : Rectangle {
-        x: 0.3 * root.unit;
-        y: 0.3 * root.unit;
-        width: root.cell.today ? 1.5 * root.unit : 2 * root.unit;
-        height: root.cell.today ? 1.5 * root.unit : 2 * root.unit;
+        x: 0.35 * root.unit;
+        y: 0.35 * root.unit;
+        width: 1.7 * root.unit;
+        height: 1.7 * root.unit;
         border-radius: self.width / 2;
-        background: root.cell.today ? Theme.accent : transparent;
+        background: root.cell.today ? Theme.primary-accent : transparent;
 
         Text {
             text: root.cell.day;
-            color: Theme.text-primary;
-            font-size: root.unit;
-            font-weight: 500;
+            color: root.cell.today ? Theme.primary-foreground : Theme.text-primary;
+            font-size: 0.88 * root.unit;
+            font-weight: root.cell.today ? 700 : 600;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -107,10 +115,14 @@ component DayCell inherits Rectangle {
             for media in root.cell.items : ButtonSurface {
                 width: self.height * 2 / 3;
                 height: parent.height;
-                border-radius: 0.375 * root.unit;
+                border-radius: 0.4 * root.unit;
+                border-width: self.has-focus ? Theme.focus-outline-size : 1px;
+                border-color: self.has-focus ? Theme.focus : Theme.divider;
                 clip: true;
                 background: Theme.overlay;
+                opacity: self.has-hover || self.has-focus ? 1 : 0.9;
                 accessible-name: media.title;
+                animate opacity { duration: Theme.motion-fast; }
                 clicked => {
                     root.item-selected(media.meta-id, media.media-type, media.video-id);
                 }
@@ -144,7 +156,7 @@ export component CalendarPage inherits Rectangle {
 
     in property <length> unit: Theme.root-font-size;
 
-    background: Theme.main-gradient;
+    background: transparent;
 
     pure function translate-calendar-string(val: string) -> string {
         return val == "Monday" ? @tr("Monday") :
@@ -196,22 +208,22 @@ export component CalendarPage inherits Rectangle {
             }
 
             VerticalLayout {
-                width: 8.5 * root.unit;
+                width: 9 * root.unit;
                 spacing: 0px;
                 alignment: center;
                 Text {
                     text: root.selected-year;
-                    color: Theme.text-primary;
-                    opacity: 0.5;
-                    font-size: root.unit;
-                    font-weight: 500;
+                    color: Theme.text-secondary;
+                    font-size: 0.78 * root.unit;
+                    font-weight: 600;
+                    letter-spacing: 0.05 * root.unit;
                     horizontal-alignment: center;
                 }
                 Text {
                     text: translate-calendar-string(root.selected-month);
-                    color: Theme.text-primary;
-                    font-size: 1.5 * root.unit;
-                    font-weight: 500;
+                    color: Theme.primary-foreground;
+                    font-size: 1.35 * root.unit;
+                    font-weight: 700;
                     horizontal-alignment: center;
                 }
             }
@@ -224,14 +236,15 @@ export component CalendarPage inherits Rectangle {
         }
 
         HorizontalLayout {
-            height: 3 * root.unit;
+            height: 2.2 * root.unit;
             spacing: 0px;
             for weekday in ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] : Text {
                 horizontal-stretch: 1;
                 text: translate-calendar-string(weekday);
-                color: Theme.text-primary;
-                font-size: root.unit;
-                font-weight: 500;
+                color: Theme.text-muted;
+                font-size: 0.78 * root.unit;
+                font-weight: 700;
+                letter-spacing: 0.03 * root.unit;
                 horizontal-alignment: center;
                 vertical-alignment: center;
                 overflow: elide;
@@ -243,13 +256,21 @@ export component CalendarPage inherits Rectangle {
             unit: root.unit;
         }
 
-        if (!root.loading) : VerticalLayout {
+        if (!root.loading && root.rows.length == 0) : EmptyState {
             vertical-stretch: 1;
-            spacing: 1px;
+            unit: root.unit;
+            icon-source: @image-url("../assets/images/icons/calendar.svg");
+            title: @tr("No releases this month");
+            message: @tr("Follow series in your Library to see upcoming episodes on your calendar.");
+        }
+
+        if (!root.loading && root.rows.length > 0) : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 0.3 * root.unit;
 
             for row in root.rows : HorizontalLayout {
                 vertical-stretch: 1;
-                spacing: 1px;
+                spacing: 0.3 * root.unit;
 
                 for cell in row.cells : DayCell {
                     horizontal-stretch: 1;

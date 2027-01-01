@@ -1,7 +1,6 @@
 import { Theme } from "../theme.slint";
 import { MediaCard, MediaCardItem } from "media_card.slint";
 import { MetaRow } from "meta_row.slint";
-import { SkeletonBlock } from "feedback.slint";
 
 // Reusable catalog row shared by Board, Search, Library-like collections, and
 // deterministic previews. MetaRow owns the single horizontal viewport while
@@ -35,10 +34,18 @@ export component MediaCatalogRow inherits MetaRow {
     callback hover-preview-requested(string, string, length, length, length, length);
     callback hover-preview-dismissed();
 
+    private property <bool> loading-skeleton-visible: false;
+    Timer {
+        interval: 180ms;
+        running: root.loading && !root.loading-skeleton-visible;
+        triggered => { root.loading-skeleton-visible = true; }
+    }
+    changed loading => { if (!root.loading) { root.loading-skeleton-visible = false; } }
+
     content-width: max(root.width, (root.loading ? 8 : root.items.length) * root.card-width);
     content-height: root.card-height;
 
-    if (root.loading) : HorizontalLayout {
+    if (root.loading && root.loading-skeleton-visible) : HorizontalLayout {
         x: 0px;
         y: 0px;
         spacing: 0.5 * root.unit;
@@ -53,19 +60,21 @@ export component MediaCatalogRow inherits MetaRow {
                 ? poster-w * Theme.landscape-shape-ratio
                 : (root.poster-shape == "square" ? poster-w : poster-w * Theme.poster-shape-ratio);
 
-            SkeletonBlock {
+            Rectangle {
                 x: root.unit;
                 y: root.unit;
                 width: poster-w;
                 height: poster-h;
-                radius: Theme.border-radius;
+                border-radius: Theme.border-radius;
+                background: Theme.skeleton-base;
             }
-            SkeletonBlock {
+            Rectangle {
                 x: root.unit + poster-w * 0.2;
                 y: root.unit + poster-h + root.unit;
                 width: poster-w * 0.6;
                 height: root.unit;
-                radius: Theme.compact-radius;
+                border-radius: Theme.compact-radius;
+                background: Theme.skeleton-base;
             }
         }
     }
@@ -182,28 +191,42 @@ export component MediaGridPlaceholder inherits Rectangle {
     in property <length> card-height:
         (root.card-width - 2 * root.unit) * Theme.poster-shape-ratio + 6 * root.unit;
     in property <length> spacing: 0.5 * root.unit;
+    private property <bool> reveal: false;
+    Timer {
+        interval: 180ms;
+        running: !root.reveal;
+        triggered => { root.reveal = true; }
+    }
 
     height: root.card-height;
     background: transparent;
     clip: true;
 
-    for column in root.columns : Rectangle {
-        x: column * (root.card-width + root.spacing) + root.unit;
-        width: root.card-width - 2 * root.unit;
-        height: root.card-height;
+    if (root.reveal) : Rectangle {
+        width: parent.width;
+        height: parent.height;
         background: transparent;
 
-        SkeletonBlock {
-            width: parent.width;
-            height: parent.width * Theme.poster-shape-ratio;
-            radius: Theme.border-radius;
-        }
-        SkeletonBlock {
-            x: parent.width * 0.2;
-            y: parent.width * Theme.poster-shape-ratio + root.unit;
-            width: parent.width * 0.6;
-            height: root.unit;
-            radius: Theme.compact-radius;
+        for column in root.columns : Rectangle {
+            x: column * (root.card-width + root.spacing) + root.unit;
+            width: root.card-width - 2 * root.unit;
+            height: root.card-height;
+            background: transparent;
+
+            Rectangle {
+                width: parent.width;
+                height: parent.width * Theme.poster-shape-ratio;
+                border-radius: Theme.border-radius;
+                background: Theme.skeleton-base;
+            }
+            Rectangle {
+                x: parent.width * 0.2;
+                y: parent.width * Theme.poster-shape-ratio + root.unit;
+                width: parent.width * 0.6;
+                height: root.unit;
+                border-radius: Theme.compact-radius;
+                background: Theme.skeleton-base;
+            }
         }
     }
 }

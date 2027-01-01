@@ -18,11 +18,17 @@ export component MetaActionButton inherits ButtonSurface {
     height: 4 * root.unit;
     border-radius: self.height / 2;
     background: root.emphasized
-        ? (root.has-hover ? transparent : Theme.secondary-accent)
-        : (root.has-hover || root.has-focus ? transparent : Theme.overlay-color);
-    border-width: root.has-hover || root.has-focus ? Theme.focus-outline-size : 0px;
-    border-color: root.emphasized ? Theme.secondary-accent : Theme.primary-foreground;
+        ? (root.has-hover || root.has-focus
+            ? Theme.primary-accent.brighter(10%)
+            : Theme.primary-accent)
+        : (root.has-hover || root.has-focus ? Theme.overlay-hover : Theme.overlay-color);
+    border-width: root.has-focus ? Theme.focus-outline-size : 1px;
+    border-color: root.has-focus
+        ? Theme.focus
+        : (root.emphasized ? Theme.primary-accent.with-alpha(0.6) : Theme.card-border);
     accessible-name: root.label;
+
+    animate background, border-color { duration: Theme.motion-fast; }
 
     label-measure := Text {
         visible: false;
@@ -83,12 +89,14 @@ export component MetaLinkChip inherits ButtonSurface {
     width: label-measure.preferred-width + 2.5 * root.unit;
     height: 2.4 * root.unit;
     border-radius: self.height / 2;
-    border-width: root.has-focus ? Theme.focus-outline-size : 0px;
-    border-color: Theme.primary-foreground;
+    border-width: root.has-focus ? Theme.focus-outline-size : 1px;
+    border-color: root.has-focus ? Theme.focus : Theme.card-border;
     background: root.has-hover || root.has-focus
-        ? Theme.surface-light-30
+        ? Theme.overlay-hover
         : Theme.overlay-color;
     accessible-name: root.label;
+
+    animate background, border-color { duration: Theme.motion-fast; }
 
     label-measure := Text {
         visible: false;
@@ -133,10 +141,10 @@ export component MetaStringLinks inherits Rectangle {
             horizontal-stretch: 1;
             height: root.unit;
             text: root.label;
-            color: Theme.primary-foreground;
-            opacity: 0.3;
-            font-size: 0.95 * root.unit;
+            color: Theme.text-muted;
+            font-size: 0.82 * root.unit;
             font-weight: 700;
+            letter-spacing: 0.04 * root.unit;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -191,10 +199,10 @@ export component MetaLinks inherits Rectangle {
         width: parent.width;
         height: root.unit;
         text: root.group.label;
-        color: Theme.primary-foreground;
-        opacity: 0.3;
-        font-size: 0.95 * root.unit;
+        color: Theme.text-muted;
+        font-size: 0.82 * root.unit;
         font-weight: 700;
+        letter-spacing: 0.04 * root.unit;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -584,10 +592,10 @@ export component MetaPreview inherits Rectangle {
                     width: parent.width;
                     height: 1.2 * root.unit;
                     text: @tr("SUMMARY" => "Summary");
-                    color: Theme.primary-foreground;
-                    opacity: 0.3;
-                    font-size: 0.95 * root.unit;
+                    color: Theme.text-muted;
+                    font-size: 0.82 * root.unit;
                     font-weight: 700;
+                    letter-spacing: 0.04 * root.unit;
                 }
                 Text {
                     x: 0px;
@@ -596,6 +604,7 @@ export component MetaPreview inherits Rectangle {
                     min-height: 4.5 * root.unit;
                     text: root.description;
                     color: Theme.primary-foreground;
+                    opacity: 0.86;
                     font-size: root.unit;
                     wrap: word-wrap;
                 }

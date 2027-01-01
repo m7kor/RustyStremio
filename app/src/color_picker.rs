@@ -92,9 +92,7 @@ pub fn install(ui: &MainWindow) {
 }
 
 fn persist(update: impl FnOnce(&mut config::ThemeConfig)) {
-    let mut current = config::load_config();
-    update(&mut current.theme);
-    config::save_config(&current);
+    config::update_config(|current| update(&mut current.theme));
 }
 
 fn saved_gradient(stored: &config::SavedGradientConfig) -> Option<SavedGradient> {

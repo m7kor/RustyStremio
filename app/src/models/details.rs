@@ -1,5 +1,7 @@
-use crate::models::{Fingerprint, SyncFingerprint};
-use crate::{AppModel, DetailsPresentation, EpisodeItem, MainWindow, NavigationController};
+use crate::models::{Fingerprint, SyncFingerprint, meta_preview_from_library_item};
+use crate::{
+    AppModel, AppModelField, DetailsPresentation, EpisodeItem, MainWindow, NavigationController,
+};
 use core_env::DesktopEnv;
 use slint::ComponentHandle;
 use std::{
@@ -8,6 +10,7 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 use stremio_core::{
     models::{
@@ -20,7 +23,7 @@ use stremio_core::{
     },
     types::{
         addon::ResourcePath,
-        resource::{MetaItem, Video},
+        resource::{MetaItem, MetaItemPreview, Video},
     },
 };
 
@@ -31,9 +34,23 @@ static EPISODE_SEARCH_QUERY: OnceLock<Mutex<String>> = OnceLock::new();
 static LAST_LOADED_ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static PENDING_SEASON_SELECTION_ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static PROFILE_GENERATION: AtomicU64 = AtomicU64::new(0);
+static LOAD_GENERATION: AtomicU64 = AtomicU64::new(0);
+static ROUTE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) const DETAILS_LOAD_TIMEOUT: Duration = Duration::from_secs(25);
 
 pub(crate) fn profile_generation() -> u64 {
     PROFILE_GENERATION.load(Ordering::Acquire)
+}
+
+fn next_load_generation() -> u64 {
+    LOAD_GENERATION
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1)
+}
+
+pub(crate) fn load_generation() -> u64 {
+    LOAD_GENERATION.load(Ordering::Acquire)
 }
 
 /// Clears route-local caches when the active local profile changes so another
@@ -59,6 +76,8 @@ pub(crate) fn reset_profile_state() {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     LAST_SYNCED_EPISODES.with(|cache| cache.set(None));
     PROFILE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    LOAD_GENERATION.fetch_add(1, Ordering::AcqRel);
+    ROUTE_GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 thread_local! {
     static LAST_SYNCED_EPISODES: std::cell::Cell<Option<SyncFingerprint>> = const { std::cell::Cell::new(None) };
@@ -74,6 +93,18 @@ fn get_active_episode_idx() -> &'static Mutex<usize> {
 
 fn get_search_query() -> &'static Mutex<String> {
     EPISODE_SEARCH_QUERY.get_or_init(|| Mutex::new(String::new()))
+}
+
+pub(crate) fn metadata_is_pending(meta_details: &MetaDetails, selected_id: &str) -> bool {
+    meta_details
+        .selected
+        .as_ref()
+        .is_some_and(|selected| selected.meta_path.id == selected_id)
+        && find_ready_meta_item(meta_details, selected_id).is_none()
+        && meta_details
+            .meta_items
+            .iter()
+            .any(|resource| matches!(resource.content, Some(Loadable::Loading) | None))
 }
 
 fn find_ready_meta_item<'a>(
@@ -134,6 +165,13 @@ fn clear_details_presentation(ui: &MainWindow) {
     ui.set_detail_in_stream_view(false);
     ui.set_detail_active_stream_provider("All".into());
     ui.set_detail_active_quality_filter("All".into());
+    ui.set_detail_is_series(false);
+    ui.set_detail_seasons(slint::ModelRc::new(slint::VecModel::default()));
+    ui.set_detail_episode_names(slint::ModelRc::new(slint::VecModel::default()));
+    ui.set_detail_active_season(1);
+    ui.set_detail_active_episode_idx(0);
+    ui.set_detail_is_in_library(false);
+    ui.set_detail_is_watched(false);
     ui.set_stream_links(slint::ModelRc::new(slint::VecModel::default()));
     ui.set_detail_episodes(slint::ModelRc::new(slint::VecModel::default()));
     LAST_SYNCED_EPISODES.with(|cell| cell.set(None));
@@ -146,6 +184,147 @@ fn selected_details_are_ready(model: &AppModel, id: &str) -> bool {
         .as_ref()
         .is_some_and(|selected| selected.meta_path.id == id)
         && find_ready_meta_item(&model.meta_details, id).is_some()
+}
+
+fn preview_for_id(rt: &Arc<Runtime<DesktopEnv, AppModel>>, id: &str) -> Option<MetaItemPreview> {
+    let model = rt.model().ok()?;
+    if let Some(preview) = model
+        .board
+        .catalogs
+        .iter()
+        .chain(model.search.catalogs.iter())
+        .flatten()
+        .chain(model.discover.catalog.iter())
+        .find_map(|page| match page.content.as_ref() {
+            Some(Loadable::Ready(items)) => items.iter().find(|item| item.id == id).cloned(),
+            _ => None,
+        })
+    {
+        return Some(preview);
+    }
+    model
+        .ctx
+        .library
+        .items
+        .get(id)
+        .filter(|item| !item.removed)
+        .map(meta_preview_from_library_item)
+}
+
+fn projected_preview_links(
+    preview: &MetaItemPreview,
+    categories: &[&str],
+) -> Vec<slint::SharedString> {
+    preview
+        .links
+        .iter()
+        .filter(|link| category_matches(&link.category, categories))
+        .map(|link| slint::SharedString::from(&link.name))
+        .collect()
+}
+
+fn project_preview_details(
+    ui: &MainWindow,
+    rt: &Arc<Runtime<DesktopEnv, AppModel>>,
+    id: &str,
+) -> bool {
+    let Some(preview) = preview_for_id(rt, id) else {
+        return false;
+    };
+    let is_in_library = rt.model().ok().is_some_and(|model| {
+        model
+            .ctx
+            .library
+            .items
+            .get(id)
+            .is_some_and(|item| !item.removed)
+    });
+    let is_watched = rt.model().ok().is_some_and(|model| {
+        model
+            .ctx
+            .library
+            .items
+            .get(id)
+            .is_some_and(|item| item.watched())
+    });
+
+    clear_details_presentation(ui);
+    let ui_weak = ui.as_weak();
+    let encoded_type: String =
+        url::form_urlencoded::byte_serialize(preview.r#type.as_bytes()).collect();
+    let encoded_id: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+    ui.set_detail_share_url(
+        format!("https://web.stremio.com/#/detail/{encoded_type}/{encoded_id}").into(),
+    );
+    let title = if preview.name.trim().is_empty() {
+        id
+    } else {
+        preview.name.as_str()
+    };
+    ui.set_detail_title(title.into());
+    ui.set_detail_description(preview.description.as_deref().unwrap_or_default().into());
+    let year = preview
+        .release_info
+        .as_deref()
+        .map(Cow::Borrowed)
+        .or_else(|| {
+            preview
+                .released
+                .map(|date| Cow::Owned(date.format("%Y").to_string()))
+        })
+        .unwrap_or(Cow::Borrowed(""));
+    ui.set_detail_year(year.as_ref().into());
+    ui.set_detail_runtime(preview.runtime.as_deref().unwrap_or_default().into());
+    let rating = preview
+        .links
+        .iter()
+        .find(|link| category_matches(&link.category, &["imdb"]))
+        .map(|link| link.name.as_str())
+        .unwrap_or_default();
+    ui.set_detail_rating(rating.into());
+    ui.set_detail_poster_url(
+        preview
+            .poster
+            .as_ref()
+            .map(url::Url::as_str)
+            .unwrap_or_default()
+            .into(),
+    );
+    ui.set_detail_poster(crate::image_cache::get_poster_image(
+        &preview.poster,
+        &ui_weak,
+    ));
+    ui.set_detail_logo_url(
+        preview
+            .logo
+            .as_ref()
+            .map(url::Url::as_str)
+            .unwrap_or_default()
+            .into(),
+    );
+    ui.set_detail_logo(crate::image_cache::get_poster_image(
+        &preview.logo,
+        &ui_weak,
+    ));
+    let background = preview.background.as_ref().or(preview.poster.as_ref());
+    ui.set_detail_background_url(background.map(url::Url::as_str).unwrap_or_default().into());
+    ui.set_detail_background(crate::image_cache::get_poster_image_ref(
+        background, &ui_weak,
+    ));
+    ui.set_detail_is_series(preview.r#type.eq_ignore_ascii_case("series"));
+    ui.set_detail_genres(slint::ModelRc::new(slint::VecModel::from(
+        projected_preview_links(&preview, &["genre", "genres"]),
+    )));
+    ui.set_detail_cast(slint::ModelRc::new(slint::VecModel::from(
+        projected_preview_links(&preview, &["actor", "actors", "cast"]),
+    )));
+    ui.set_detail_directors(slint::ModelRc::new(slint::VecModel::from(
+        projected_preview_links(&preview, &["director", "directors"]),
+    )));
+    ui.set_detail_has_trailer(!preview.trailer_streams.is_empty());
+    ui.set_detail_is_in_library(is_in_library);
+    ui.set_detail_is_watched(is_watched);
+    true
 }
 
 /// Opens the full details route and immediately reprojects a matching cached
@@ -189,13 +368,13 @@ pub fn open_details_route(
         );
         true
     });
-    if !ready {
-        // Clear the previous show's artwork and text immediately so stale
-        // backdrops cannot bleed behind the loading skeleton or be repainted
-        // by an in-flight image decode from the previous route.
+    if !ready && !project_preview_details(ui, rt, id) {
+        // No known catalog/library preview: clear the previous show so stale
+        // artwork cannot bleed behind the loading skeleton.
         clear_details_presentation(ui);
     }
     ui.set_details_loading(!ready);
+    ROUTE_GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 
 fn resolve_media_type(rt: &Arc<Runtime<DesktopEnv, AppModel>>, id: &str) -> Option<String> {
@@ -239,18 +418,37 @@ pub fn load_meta_details_for_video(
         None => resolve_media_type(rt, &id).unwrap_or_else(|| "movie".to_string()),
     };
 
+    next_load_generation();
     let meta_path = ResourcePath {
         resource: "meta".to_string(),
         r#type: r_type.clone(),
         id: id.clone(),
         extra: vec![],
     };
+    let selected = details_selection(meta_path.clone(), video_id);
+
+    // Core caches settled meta resources (including errors) and treats an
+    // identical reload as unchanged, emitting no state update. Clear a
+    // non-ready selection first so retries actually issue a fresh request and
+    // always produce an event the details projection can react to.
+    let needs_retry_reset = rt.model().ok().is_some_and(|model| {
+        model
+            .meta_details
+            .selected
+            .as_ref()
+            .is_some_and(|current| current.meta_path == meta_path)
+            && find_ready_meta_item(&model.meta_details, &id).is_none()
+    });
+    if needs_retry_reset {
+        rt.dispatch(RuntimeAction {
+            field: Some(AppModelField::MetaDetails),
+            action: Action::Unload,
+        });
+    }
 
     rt.dispatch(RuntimeAction {
-        field: None,
-        action: Action::Load(ActionLoad::MetaDetails(details_selection(
-            meta_path, video_id,
-        ))),
+        field: Some(AppModelField::MetaDetails),
+        action: Action::Load(ActionLoad::MetaDetails(selected)),
     });
 }
 
@@ -816,6 +1014,10 @@ pub(crate) fn projection_fingerprint(
         DetailsPresentation::Preview => 0,
         DetailsPresentation::Full => 1,
     });
+    // Route/load generations force a reprojection even when Core answers a
+    // retry with an identical cached state.
+    fingerprint.u64(ROUTE_GENERATION.load(Ordering::Acquire));
+    fingerprint.u64(LOAD_GENERATION.load(Ordering::Acquire));
 
     if let Some(selected) = &meta_details.selected {
         fingerprint.bool(true);
@@ -927,6 +1129,92 @@ pub(crate) fn projection_fingerprint(
     fingerprint.finish()
 }
 
+fn details_load_failure_message(meta_details: &MetaDetails) -> String {
+    let failures = meta_details
+        .meta_items
+        .iter()
+        .filter_map(|resource| match &resource.content {
+            Some(Loadable::Err(error)) => {
+                let host = resource.request.base.host_str().unwrap_or("add-on");
+                Some(format!("{host}: {error}"))
+            }
+            _ => None,
+        })
+        .take(2)
+        .collect::<Vec<_>>();
+    if failures.is_empty() {
+        "Couldn't load this title. Check your add-ons and try again.".to_owned()
+    } else {
+        format!(
+            "Couldn't load this title — {}. Check your connection or add-ons and try again.",
+            failures.join(" | ")
+        )
+    }
+}
+
+fn show_details_load_error(
+    meta_details: &MetaDetails,
+    ui_weak: &slint::Weak<MainWindow>,
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+) {
+    let message = details_load_failure_message(meta_details);
+    let retry_selected = meta_details.selected.clone();
+    let retry_runtime = runtime.clone();
+    let retry_ui = ui_weak.clone();
+    crate::toast::error_action_weak(ui_weak.clone(), message, "Retry", move || {
+        let Some(selected) = retry_selected else {
+            return;
+        };
+        next_load_generation();
+        if let Some(ui) = retry_ui.upgrade() {
+            ui.set_details_loading(true);
+        }
+        retry_runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::MetaDetails),
+            action: Action::Unload,
+        });
+        retry_runtime.dispatch(RuntimeAction {
+            field: Some(AppModelField::MetaDetails),
+            action: Action::Load(ActionLoad::MetaDetails(selected)),
+        });
+    });
+}
+
+pub(crate) fn handle_details_timeout(
+    ui: &MainWindow,
+    runtime: &Arc<Runtime<DesktopEnv, AppModel>>,
+    navigation: &NavigationController,
+    media_id: &str,
+    generation: u64,
+) {
+    if generation != load_generation() {
+        return;
+    }
+    if !ui.get_details_loading() {
+        return;
+    }
+    if navigation.details_presentation(media_id) != Some(DetailsPresentation::Full) {
+        return;
+    }
+    let Some(meta_details) = runtime.model().ok().and_then(|model| {
+        let selected_matches = model
+            .meta_details
+            .selected
+            .as_ref()
+            .is_some_and(|selected| selected.meta_path.id == media_id);
+        if !selected_matches || find_ready_meta_item(&model.meta_details, media_id).is_some() {
+            return None;
+        }
+        Some(model.meta_details.clone())
+    }) else {
+        return;
+    };
+    tracing::warn!(%media_id, "details metadata load timed out");
+    ui.set_details_loading(false);
+    let ui_weak = ui.as_weak();
+    show_details_load_error(&meta_details, &ui_weak, runtime);
+}
+
 #[tracing::instrument(skip_all)]
 pub fn sync(
     ui: &MainWindow,
@@ -964,52 +1252,13 @@ pub fn sync(
         // Every metadata provider has settled without usable metadata. Stop
         // the skeleton and explain the failure instead of spinning forever.
         if ui.get_details_loading()
-            && !meta_details.meta_items.is_empty()
             && meta_details
                 .meta_items
                 .iter()
                 .all(|resource| !matches!(resource.content, Some(Loadable::Loading)))
         {
             ui.set_details_loading(false);
-            let failures = meta_details
-                .meta_items
-                .iter()
-                .filter_map(|resource| match &resource.content {
-                    Some(Loadable::Err(error)) => {
-                        let host = resource.request.base.host_str().unwrap_or("add-on");
-                        Some(format!("{host}: {error}"))
-                    }
-                    _ => None,
-                })
-                .take(2)
-                .collect::<Vec<_>>();
-            let message = if failures.is_empty() {
-                "Couldn't load this title. Check your add-ons and try again.".to_owned()
-            } else {
-                format!(
-                    "Couldn't load this title — {}. Check your connection or add-ons and try again.",
-                    failures.join(" | ")
-                )
-            };
-            let retry_selected = meta_details.selected.clone();
-            let retry_runtime = runtime.clone();
-            let retry_ui = ui_weak.clone();
-            crate::toast::error_action_weak(ui_weak.clone(), message, "Retry", move || {
-                let Some(selected) = retry_selected else {
-                    return;
-                };
-                if let Some(ui) = retry_ui.upgrade() {
-                    ui.set_details_loading(true);
-                }
-                retry_runtime.dispatch(RuntimeAction {
-                    field: None,
-                    action: Action::Unload,
-                });
-                retry_runtime.dispatch(RuntimeAction {
-                    field: None,
-                    action: Action::Load(ActionLoad::MetaDetails(selected)),
-                });
-            });
+            show_details_load_error(meta_details, ui_weak, runtime);
         }
         return;
     };
@@ -1381,6 +1630,10 @@ pub fn sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stremio_core::{
+        models::common::{ResourceError, ResourceLoadable},
+        types::addon::ResourceRequest,
+    };
 
     fn meta_path() -> ResourcePath {
         ResourcePath {
@@ -1388,6 +1641,27 @@ mod tests {
             r#type: "series".to_owned(),
             id: "series-id".to_owned(),
             extra: vec![],
+        }
+    }
+
+    fn meta_details_with_content(
+        content: Option<Loadable<MetaItem, ResourceError>>,
+    ) -> MetaDetails {
+        let path = meta_path();
+        MetaDetails {
+            selected: Some(DetailsSelected {
+                meta_path: path.clone(),
+                stream_path: None,
+                guess_stream: false,
+            }),
+            meta_items: vec![ResourceLoadable {
+                request: ResourceRequest {
+                    base: url::Url::parse("https://v3-cinemeta.strem.io/").unwrap(),
+                    path,
+                },
+                content,
+            }],
+            ..Default::default()
         }
     }
 
@@ -1416,6 +1690,30 @@ mod tests {
         assert_eq!(preferred_series_season(&seasons, Some(3)), Some(3));
         assert_eq!(preferred_series_season(&seasons, Some(9)), Some(1));
         assert_eq!(preferred_series_season(&[0], Some(0)), Some(0));
+    }
+
+    #[test]
+    fn metadata_pending_distinguishes_loading_from_settled_states() {
+        let loading = meta_details_with_content(Some(Loadable::Loading));
+        assert!(metadata_is_pending(&loading, "series-id"));
+        assert!(!metadata_is_pending(&loading, "other-id"));
+
+        let failed = meta_details_with_content(Some(Loadable::Err(ResourceError::EmptyContent)));
+        assert!(!metadata_is_pending(&failed, "series-id"));
+
+        let mut empty = meta_details_with_content(None);
+        empty.meta_items.clear();
+        assert!(!metadata_is_pending(&empty, "series-id"));
+    }
+
+    #[test]
+    fn failure_message_names_the_failed_provider() {
+        let failed = meta_details_with_content(Some(Loadable::Err(
+            ResourceError::UnexpectedResponse("bad payload".to_owned()),
+        )));
+        let message = details_load_failure_message(&failed);
+        assert!(message.contains("v3-cinemeta.strem.io"));
+        assert!(message.contains("bad payload"));
     }
 
     #[test]

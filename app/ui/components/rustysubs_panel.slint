@@ -128,6 +128,7 @@ export component RustySubsPanel inherits Rectangle {
     in-out property <bool> subtitle-override-ass: false;
 
     callback refresh();
+    callback fetch-now();
     callback close();
     callback save-key(string);
     callback disconnect();
@@ -214,13 +215,13 @@ export component RustySubsPanel inherits Rectangle {
                     alignment: center;
                     spacing: 0.05 * root.unit;
                     Text {
-                        text: "RustySubs";
+                        text: "RustySubs · رستي سب";
                         color: Theme.primary-foreground;
                         font-size: 1.35 * root.unit;
                         font-weight: 700;
                     }
                     Text {
-                        text: @tr("Arabic subtitles, SubDL auto-download, local library and voice sync.");
+                        text: @tr("Arabic subtitles from your library or SubDL. Press F4 during playback to fetch now.");
                         color: Theme.text-muted;
                         font-size: 0.76 * root.unit;
                         overflow: elide;
@@ -250,6 +251,13 @@ export component RustySubsPanel inherits Rectangle {
 
                 SoftButton {
                     unit: root.unit;
+                    label: @tr("Refresh");
+                    quiet: true;
+                    clicked => { root.refresh(); }
+                }
+
+                SoftButton {
+                    unit: root.unit;
                     label: @tr("Close");
                     quiet: true;
                     clicked => { root.close(); }
@@ -257,14 +265,16 @@ export component RustySubsPanel inherits Rectangle {
             }
 
             if (root.status != "") : Rectangle {
-                height: 2.2 * root.unit;
+                height: 2.4 * root.unit;
                 border-radius: Theme.compact-radius;
-                background: Theme.overlay;
+                background: root.subdl-connected ? Theme.primary-accent.with-alpha(0.10) : Theme.overlay;
+                border-width: 1px;
+                border-color: root.subdl-connected ? Theme.primary-accent.with-alpha(0.35) : Theme.card-border;
                 Text {
                     x: 0.75 * root.unit;
                     width: parent.width - 1.5 * root.unit;
                     text: root.status;
-                    color: Theme.text-secondary;
+                    color: Theme.text-primary;
                     font-size: 0.76 * root.unit;
                     vertical-alignment: center;
                     overflow: elide;
@@ -272,7 +282,7 @@ export component RustySubsPanel inherits Rectangle {
             }
 
             if (root.diagnostics != "") : Rectangle {
-                height: 3.2 * root.unit;
+                height: 3.4 * root.unit;
                 border-radius: Theme.compact-radius;
                 background: Theme.overlay;
                 Text {
@@ -280,7 +290,7 @@ export component RustySubsPanel inherits Rectangle {
                     y: 0.3 * root.unit;
                     width: parent.width - 1.5 * root.unit;
                     height: parent.height - 0.6 * root.unit;
-                    text: root.diagnostics;
+                    text: "Diagnostics · " + root.diagnostics;
                     color: Theme.text-muted;
                     font-size: 0.7 * root.unit;
                     wrap: word-wrap;
@@ -382,13 +392,13 @@ export component RustySubsPanel inherits Rectangle {
                     // SubDL
                     SectionCard {
                         unit: root.unit;
-                        card-height: 11.5 * root.unit;
+                        card-height: (root.subdl-connected ? 10.0 : 11.6) * root.unit;
                         title: @tr("SubDL Arabic subtitles");
                         description: root.subdl-connected
-                            ? @tr("The API key is stored in your OS credential vault. RustySubs downloads a verified Arabic subtitle automatically when needed.")
-                            : @tr("Connect a SubDL API key to fetch verified Arabic subtitles. The key is validated before it is stored in the OS vault.");
+                            ? @tr("Connected. The API key is stored in your OS vault for this profile. RustySubs downloads Arabic subtitles automatically when no local match or active Arabic track exists.")
+                            : @tr("Connect a SubDL API key to fetch verified Arabic subtitles. Create a key on subdl.com, paste it here, and RustySubs validates it before saving to the OS vault.");
 
-                        HorizontalLayout {
+                        if (!root.subdl-connected) : HorizontalLayout {
                             spacing: 0.6 * root.unit;
 
                             NativeTextField {
@@ -397,7 +407,7 @@ export component RustySubsPanel inherits Rectangle {
                                 unit: root.unit;
                                 text <=> root.subdl-key;
                                 input-type: root.show-key ? InputType.text : InputType.password;
-                                placeholder-text: @tr("SubDL API key");
+                                placeholder-text: @tr("Paste SubDL API key");
                                 accepted => {
                                     if (root.subdl-key != "") {
                                         root.save-key(root.subdl-key);
@@ -422,12 +432,6 @@ export component RustySubsPanel inherits Rectangle {
                                     }
                                 }
                             }
-                            if (root.subdl-connected) : SoftButton {
-                                unit: root.unit;
-                                label: @tr("Disconnect");
-                                dangerous: true;
-                                clicked => { root.disconnect(); }
-                            }
                             SoftButton {
                                 unit: root.unit;
                                 label: @tr("Get key");
@@ -435,45 +439,71 @@ export component RustySubsPanel inherits Rectangle {
                                 clicked => { root.open-subdl(); }
                             }
                         }
+
+                        if (root.subdl-connected) : HorizontalLayout {
+                            spacing: 0.6 * root.unit;
+                            alignment: start;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: @tr("Arabic downloads are ready. Disconnect to replace the key.");
+                                color: Theme.text-muted;
+                                font-size: 0.76 * root.unit;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            SoftButton {
+                                unit: root.unit;
+                                label: @tr("Get key");
+                                quiet: true;
+                                clicked => { root.open-subdl(); }
+                            }
+                            SoftButton {
+                                unit: root.unit;
+                                label: @tr("Disconnect");
+                                dangerous: true;
+                                clicked => { root.disconnect(); }
+                            }
+                        }
                     }
 
                     // Automation
                     SectionCard {
                         unit: root.unit;
-                        card-height: 22.5 * root.unit;
+                        card-height: 24.0 * root.unit;
                         title: @tr("Playback automation");
 
                         ToggleLine {
                             unit: root.unit;
                             label: @tr("Auto-download Arabic subtitles");
-                            description: @tr("Use SubDL automatically when local subtitles do not match.");
+                            description: @tr("Fetch from SubDL on playback start when no Arabic track is active and nothing matches locally.");
                             checked: root.auto-download;
                             toggled(value) => { root.toggle-auto-download(value); }
                         }
                         ToggleLine {
                             unit: root.unit;
                             label: @tr("Prefer local subtitle library");
-                            description: @tr("Try the best Arabic match from your configured folders first.");
+                            description: @tr("Rank matching Arabic files from your folders before querying SubDL. F4 always checks local first.");
                             checked: root.prefer-local;
                             toggled(value) => { root.toggle-prefer-local(value); }
                         }
                         ToggleLine {
                             unit: root.unit;
-                            label: @tr("Voice sync (audio analysis)");
-                            description: @tr("Analyze a short local audio sample with ffmpeg to align subtitle timing.");
+                            label: @tr("Voice sync (ffmpeg audio analysis)");
+                            description: @tr("Align timing from a short audio sample when cue-based or embedded sync is unavailable.");
                             checked: root.voice-sync;
                             toggled(value) => { root.toggle-voice-sync(value); }
                         }
                         ToggleLine {
                             unit: root.unit;
                             label: @tr("Save downloads into library folder");
-                            description: @tr("When a library folder is configured, keep a structured copy under Shows or Movies.");
+                            description: @tr("Keep a duplicate copy under Movies/Shows in the first configured folder without overwriting files.");
                             checked: root.save-to-library;
                             toggled(value) => { root.toggle-save-to-library(value); }
                         }
 
                         HorizontalLayout {
-                            height: 2.4 * root.unit;
+                            height: 2.8 * root.unit;
                             spacing: 0.6 * root.unit;
                             alignment: center;
 
@@ -484,6 +514,13 @@ export component RustySubsPanel inherits Rectangle {
                                 font-size: 0.72 * root.unit;
                                 vertical-alignment: center;
                                 overflow: elide;
+                            }
+
+                            SoftButton {
+                                unit: root.unit;
+                                label: @tr("Fetch now (F4)");
+                                primary: true;
+                                clicked => { root.fetch-now(); }
                             }
 
                             SoftButton {
@@ -566,7 +603,7 @@ export component RustySubsPanel inherits Rectangle {
                         unit: root.unit;
                         card-height: (13.5 + root.roots.length * 3.2) * root.unit;
                         title: @tr("Local subtitle folders");
-                        description: @tr("Subtitle files (.srt/.ass/.ssa/.vtt) and ZIP packs are indexed read-only. Nothing in these folders is modified.");
+                        description: @tr("Indexes Arabic .srt/.ass/.ssa/.vtt sidecars and ZIP packs read-only, deduplicates identical files, and never modifies your media folders.");
 
                         HorizontalLayout {
                             spacing: 0.6 * root.unit;
@@ -584,16 +621,17 @@ export component RustySubsPanel inherits Rectangle {
                             }
                             Text {
                                 horizontal-stretch: 1;
-                                text: root.total + @tr(" subtitles indexed");
+                                text: root.total + @tr(" Arabic subtitles indexed");
                                 color: Theme.text-muted;
                                 font-size: 0.78 * root.unit;
                                 horizontal-alignment: right;
                                 vertical-alignment: center;
+                                overflow: elide;
                             }
                         }
 
                         if (root.roots.length == 0) : Text {
-                            text: @tr("No folders yet. Add a folder with Arabic subtitle files to build your local library.");
+                            text: @tr("No folders yet. Add a folder with Arabic subtitle files (.ar.srt, .ar.ass, ZIP packs) to build your local library.");
                             color: Theme.text-muted;
                             font-size: 0.8 * root.unit;
                             wrap: word-wrap;
@@ -631,12 +669,12 @@ export component RustySubsPanel inherits Rectangle {
                     // Library list
                     SectionCard {
                         unit: root.unit;
-                        card-height: (root.items.length == 0 ? 10.5 : 8.5 + root.items.length * 3.6) * root.unit;
-                        title: @tr("Indexed subtitles");
-                        description: @tr("Best matches are chosen by title, season, episode, source, completeness and Arabic quality.");
+                        card-height: (root.items.length == 0 ? 10.5 : 8.5 + root.items.length * 3.85) * root.unit;
+                        title: @tr("Indexed Arabic subtitles");
+                        description: @tr("Ranked by title, year, season/episode, release source/group, resolution, completeness and Arabic quality.");
 
                         if (root.items.length == 0) : Text {
-                            text: @tr("No indexed subtitles yet. Add a folder and rescan, or download via SubDL during playback.");
+                            text: @tr("No Arabic subtitles indexed yet. Add a folder and press Rescan library, or connect SubDL and press F4 during playback.");
                             color: Theme.text-muted;
                             font-size: 0.8 * root.unit;
                             wrap: word-wrap;
@@ -657,10 +695,12 @@ export component RustySubsPanel inherits Rectangle {
                                     width: 2 * root.unit;
                                     height: 2 * root.unit;
                                     border-radius: 1 * root.unit;
-                                    background: Theme.primary-accent.with-alpha(0.14);
+                                    background: item.quality >= 70
+                                        ? Theme.success.with-alpha(0.16)
+                                        : Theme.primary-accent.with-alpha(0.14);
                                     Text {
                                         text: item.quality >= 70 ? "A" : (item.quality >= 45 ? "B" : "C");
-                                        color: Theme.primary-accent;
+                                        color: item.quality >= 70 ? Theme.success : Theme.primary-accent;
                                         font-size: 0.78 * root.unit;
                                         font-weight: 700;
                                         horizontal-alignment: center;

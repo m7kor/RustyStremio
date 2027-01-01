@@ -8,7 +8,10 @@ use crate::{
 use core_env::DesktopEnv;
 use futures::StreamExt;
 use slint::{ComponentHandle, Model, ModelRc};
-use std::sync::Arc;
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex, OnceLock},
+};
 use stremio_core::{
     models::common::Loadable,
     runtime::{
@@ -106,6 +109,47 @@ pub(crate) fn project_stream_selection_views(
     }
 }
 
+static DEBRID_ANNOTATIONS_IN_FLIGHT: OnceLock<Mutex<HashSet<models::SyncFingerprint>>> =
+    OnceLock::new();
+
+struct DebridAnnotationGuard(models::SyncFingerprint);
+
+impl Drop for DebridAnnotationGuard {
+    fn drop(&mut self) {
+        if let Some(in_flight) = DEBRID_ANNOTATIONS_IN_FLIGHT.get() {
+            in_flight
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&self.0);
+        }
+    }
+}
+
+fn details_timeout_needs_schedule(
+    last: Option<&(String, u64)>,
+    media_id: &str,
+    generation: u64,
+) -> bool {
+    !matches!(
+        last,
+        Some((last_id, last_generation))
+            if last_id == media_id && *last_generation == generation
+    )
+}
+
+fn debrid_batch_fingerprint(
+    generation: u64,
+    candidates: &[(String, String)],
+) -> models::SyncFingerprint {
+    let mut fingerprint = models::Fingerprint::new();
+    fingerprint.u64(generation);
+    for (selection_id, info_hash) in candidates {
+        fingerprint.str(selection_id);
+        fingerprint.str(info_hash);
+    }
+    fingerprint.finish()
+}
+
 fn schedule_debrid_annotations(
     runtime: Arc<Runtime<DesktopEnv, AppModel>>,
     playback_selections: Arc<PlaybackSelections>,
@@ -115,7 +159,22 @@ fn schedule_debrid_annotations(
     if candidates.is_empty() {
         return;
     }
+    // Stream lists often update in several bursts while add-ons resolve. Skip
+    // a duplicate availability batch for the same selection while one is
+    // already querying providers instead of stampeding them.
+    let batch = debrid_batch_fingerprint(generation, &candidates);
+    {
+        let mut in_flight = DEBRID_ANNOTATIONS_IN_FLIGHT
+            .get_or_init(|| Mutex::new(HashSet::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !in_flight.insert(batch) {
+            return;
+        }
+    }
+    let flight_guard = DebridAnnotationGuard(batch);
     tokio::spawn(async move {
+        let _flight_guard = flight_guard;
         let Ok(profile_id) = crate::profiles::active_profile_id().await else {
             return;
         };
@@ -302,6 +361,7 @@ pub fn start_event_loop(
         let last_stream_fingerprint = Arc::new(std::sync::Mutex::new(None));
         let last_details_id = Arc::new(std::sync::Mutex::new(None));
         let mut last_details_profile_generation = crate::models::details::profile_generation();
+        let mut last_details_timeout: Option<(String, u64)> = None;
         while let Some(event) = rx.next().await {
             match event {
                 RuntimeEvent::NewState(mut fields, ..) => {
@@ -348,6 +408,7 @@ pub fn start_event_loop(
                         if let Ok(mut last_id) = last_details_id.lock() {
                             *last_id = None;
                         }
+                        models::addons::reset_profile_state();
                     }
                     let discord_enabled = model.ctx.profile.settings.discord_rpc_enabled;
                     if last_discord_enabled != Some(discord_enabled) {
@@ -474,6 +535,10 @@ pub fn start_event_loop(
                     let details_route_id = details_route
                         .as_ref()
                         .map(|(media_id, _presentation)| media_id.clone());
+                    let details_metadata_pending_id = meta_details_changed
+                        .then(|| details_route_id.clone())
+                        .flatten()
+                        .filter(|id| models::details::metadata_is_pending(&model.meta_details, id));
                     let (details_is_in_library, details_is_watched, details_notifications_enabled) =
                         details_route_id
                             .as_deref()
@@ -705,6 +770,33 @@ pub fn start_event_loop(
                     drop(_clone_span);
                     // Drop the model guard before invoking event loop
                     drop(model);
+                    if let Some(media_id) = details_metadata_pending_id {
+                        let generation = models::details::load_generation();
+                        if details_timeout_needs_schedule(
+                            last_details_timeout.as_ref(),
+                            &media_id,
+                            generation,
+                        ) {
+                            last_details_timeout = Some((media_id.clone(), generation));
+                            let timeout_ui_weak = ui_weak_clone.clone();
+                            let timeout_runtime = runtime.clone();
+                            let timeout_navigation = navigation.clone();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(models::details::DETAILS_LOAD_TIMEOUT).await;
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = timeout_ui_weak.upgrade() {
+                                        models::details::handle_details_timeout(
+                                            &ui,
+                                            &timeout_runtime,
+                                            &timeout_navigation,
+                                            &media_id,
+                                            generation,
+                                        );
+                                    }
+                                });
+                            });
+                        }
+                    }
                     let calendar_refresh_started = calendar_context_refresh_needed
                         && models::calendar::ensure_loaded(&runtime);
                     if let (Some(playback), Some((player, streams, addon_names))) =
@@ -763,6 +855,7 @@ pub fn start_event_loop(
 
                                     if let Some(url_str) = avatar_url {
                                         if let Ok(url) = url::Url::parse(url_str) {
+                                            models::set_avatar_image_url(url.as_str());
                                             let img = image_cache::get_poster_image(
                                                 &Some(url),
                                                 &ui_weak_for_sync,
@@ -770,12 +863,15 @@ pub fn start_event_loop(
                                             ui.set_avatar_image(img);
                                             ui.set_has_avatar_image(true);
                                         } else {
+                                            models::set_avatar_image_url("");
                                             ui.set_has_avatar_image(false);
                                         }
                                     } else {
+                                        models::set_avatar_image_url("");
                                         ui.set_has_avatar_image(false);
                                     }
                                 } else if current_username != "Guest" {
+                                    models::set_avatar_image_url("");
                                     ui.set_username("".into());
                                     ui.set_has_avatar_image(false);
                                 }
@@ -800,6 +896,7 @@ pub fn start_event_loop(
                                     ui.set_event_modal_id(id.into());
                                     ui.set_event_modal_title(title.into());
                                     ui.set_event_modal_message(message.into());
+                                    models::set_event_modal_artwork_url(image_url.as_str());
                                     ui.set_event_modal_artwork(image_cache::get_poster_image(
                                         &Some(image_url),
                                         &ui_weak_for_sync,
@@ -813,6 +910,7 @@ pub fn start_event_loop(
                                 } else {
                                     ui.set_event_modal_open(false);
                                     ui.set_event_modal_id("".into());
+                                    models::set_event_modal_artwork_url("");
                                     ui.set_event_modal_artwork(slint::Image::default());
                                 }
                             }
@@ -1153,7 +1251,27 @@ fn handle_core_event(event: Event, ui_weak: &slint::Weak<MainWindow>) {
 
 #[cfg(test)]
 mod tests {
-    use super::user_facing_core_error;
+    use super::{debrid_batch_fingerprint, details_timeout_needs_schedule, user_facing_core_error};
+
+    #[test]
+    fn details_timeout_is_scheduled_once_per_pending_load() {
+        let last = ("tt1".to_owned(), 7);
+        assert!(!details_timeout_needs_schedule(Some(&last), "tt1", 7));
+        assert!(details_timeout_needs_schedule(Some(&last), "tt1", 8));
+        assert!(details_timeout_needs_schedule(Some(&last), "tt2", 7));
+        assert!(details_timeout_needs_schedule(None, "tt1", 7));
+    }
+
+    #[test]
+    fn debrid_batch_fingerprint_tracks_generation_and_candidates() {
+        let first = debrid_batch_fingerprint(1, &[("a".to_owned(), "hash-a".to_owned())]);
+        let same = debrid_batch_fingerprint(1, &[("a".to_owned(), "hash-a".to_owned())]);
+        let next_generation = debrid_batch_fingerprint(2, &[("a".to_owned(), "hash-a".to_owned())]);
+        let next_candidate = debrid_batch_fingerprint(1, &[("b".to_owned(), "hash-b".to_owned())]);
+        assert_eq!(first, same);
+        assert_ne!(first, next_generation);
+        assert_ne!(first, next_candidate);
+    }
 
     #[test]
     fn core_errors_are_converted_to_clean_user_messages() {

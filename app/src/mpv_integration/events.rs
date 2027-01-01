@@ -139,6 +139,12 @@ pub(super) fn handle_event(
                     .url
                     .as_deref()
                     .is_some_and(|url| embedded_server_load_token(url).is_some());
+                let style = {
+                    let mut guard = lock_session(session);
+                    guard.subtitle_sync_manual_override = false;
+                    guard.subtitle_style.clone()
+                };
+                apply_subtitle_style_to_mpv(controller, &style);
                 send_external_subtitles(
                     controller,
                     pending_subtitles,
@@ -146,6 +152,8 @@ pub(super) fn handle_event(
                     preferred_lang.as_deref(),
                     proxy_external,
                 );
+                // RustySubs resolves local/SubDL subtitles first, then schedules
+                // auto subtitle-sync only once an active external track exists.
                 runtime_handle.spawn(crate::rustysubs::maybe_provision_for_playback(
                     session.clone(),
                     state_slot.clone(),
@@ -188,22 +196,6 @@ pub(super) fn handle_event(
                             );
                         }
                     });
-                }
-                let (style, auto_sync) = {
-                    let mut guard = lock_session(session);
-                    guard.subtitle_sync_manual_override = false;
-                    (guard.subtitle_style.clone(), guard.subtitle_sync.auto_sync)
-                };
-                apply_subtitle_style_to_mpv(controller, &style);
-                if auto_sync {
-                    schedule_subtitle_auto_sync(
-                        session.clone(),
-                        state_slot.clone(),
-                        controller.clone(),
-                        core.clone(),
-                        ui.clone(),
-                        false,
-                    );
                 }
             }
             if let (Some(controller), Some(paused)) = (controller.get(), pause_restore) {

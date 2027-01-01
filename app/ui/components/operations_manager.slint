@@ -47,12 +47,20 @@ export component OperationsManager inherits VerticalLayout {
         unit: root.unit;
         height: 5.1 * root.unit;
         label: @tr("Backup Application Data");
-        description: @tr("Export an encrypted backup ZIP of settings and library.");
+        description: @tr("Export an encrypted backup ZIP of settings and library. Reuse the passphrase when restoring.");
+        NativeTextField {
+            width: 13.5 * root.unit;
+            unit: root.unit;
+            text <=> root.passphrase;
+            placeholder-text: @tr("Passphrase (optional)");
+            accessible-name: @tr("Backup passphrase");
+        }
         PillButton {
-            width: 16 * root.unit;
+            width: 12.5 * root.unit;
             unit: root.unit;
             label: @tr("Create Backup");
             outlined: true;
+            enabled: root.backup-path != "";
             clicked => { root.create-backup(root.backup-path, root.include-secrets, root.passphrase); }
         }
     }
@@ -60,13 +68,55 @@ export component OperationsManager inherits VerticalLayout {
     SettingsOption {
         unit: root.unit;
         height: 5.1 * root.unit;
+        label: @tr("Include saved secrets in backup");
+        description: @tr("Encrypt API keys and saved credentials into the backup archive.");
+        ToggleSwitch {
+            unit: root.unit;
+            checked <=> root.include-secrets;
+            accessible-name: @tr("Include saved secrets in backup");
+        }
+    }
+
+    SettingsOption {
+        unit: root.unit;
+        height: 5.1 * root.unit;
         label: @tr("Restore Backup Archive");
-        description: @tr("Restore local application state from a backup ZIP.");
+        description: root.restore-ready
+            ? @tr("Archive validated. Apply the restore below to overwrite local data.")
+            : @tr("Select a backup ZIP and preview it before restoring.");
+        NativeTextField {
+            width: 14 * root.unit;
+            unit: root.unit;
+            text <=> root.restore-path;
+            placeholder-text: @tr("Backup ZIP path");
+            accessible-name: @tr("Backup archive path");
+        }
+        PillButton {
+            width: 10 * root.unit;
+            unit: root.unit;
+            label: @tr("Preview");
+            outlined: true;
+            enabled: root.restore-path != "";
+            clicked => { root.preview-restore(root.restore-path, root.passphrase); }
+        }
+    }
+
+    SettingsOption {
+        unit: root.unit;
+        height: 5.1 * root.unit;
+        label: @tr("Apply Restore");
+        description: @tr("Overwrites local settings, library and profiles after creating a safety backup.");
         PillButton {
             width: 16 * root.unit;
             unit: root.unit;
             label: @tr("Apply Restore");
             outlined: true;
+            enabled: root.restore-ready && root.restore-path != "";
+            outline-color: Theme.danger.with-alpha(0.45);
+            hover-outline-color: Theme.danger;
+            hover-color: Theme.danger.with-alpha(0.15);
+            foreground-color: Theme.danger;
+            hover-foreground-color: Theme.danger;
             clicked => { root.apply-restore(root.restore-path, root.passphrase); }
         }
     }
@@ -77,10 +127,11 @@ export component OperationsManager inherits VerticalLayout {
         label: @tr("Network Speed Test");
         description: @tr("Measures latency and throughput; toggle auto-apply for an 80% cap");
         NativeTextField {
-            width: 14 * root.unit;
+            width: 13.5 * root.unit;
             unit: root.unit;
             text <=> root.speed-endpoint;
             placeholder-text: "https://speed.cloudflare.com/__down?bytes=10000000";
+            accessible-name: @tr("Speed test endpoint URL");
         }
         PillButton {
             width: 11 * root.unit;
@@ -92,6 +143,7 @@ export component OperationsManager inherits VerticalLayout {
         ToggleSwitch {
             unit: root.unit;
             checked: root.speed-auto-apply;
+            accessible-name: @tr("Automatically apply 80% download limit");
             toggled => {
                 root.speed-auto-apply = self.checked;
                 root.toggle-speed-auto-apply(self.checked);
@@ -109,12 +161,14 @@ export component OperationsManager inherits VerticalLayout {
             unit: root.unit;
             text <=> root.region;
             placeholder-text: "US";
+            accessible-name: @tr("Watch region code");
         }
         NativeTextField {
             width: 6 * root.unit;
             unit: root.unit;
             text <=> root.bandwidth-mbps;
-            placeholder-text: "Mbps";
+            placeholder-text: @tr("Mbps");
+            accessible-name: @tr("Download bandwidth limit in Mbps");
         }
         PillButton {
             width: 9 * root.unit;
@@ -135,6 +189,7 @@ export component OperationsManager inherits VerticalLayout {
             unit: root.unit;
             label: @tr("Create Diagnostics");
             outlined: true;
+            enabled: root.diagnostic-path != "";
             clicked => { root.create-diagnostics(root.diagnostic-path); }
         }
     }
@@ -180,7 +235,11 @@ export component OperationsManager inherits VerticalLayout {
             options: ["Side Rail", "Top Bar", "Minimal", "Classic Home"];
             open: root.layout-open;
             toggle => { root.layout-open = !root.layout-open; }
-            selected(value) => { root.layout-preset = value; root.layout-open = false; }
+            selected(value) => {
+                root.layout-preset = value;
+                root.layout-open = false;
+                root.apply-layout(value);
+            }
         }
     }
 
@@ -188,7 +247,7 @@ export component OperationsManager inherits VerticalLayout {
         height: 3 * root.unit;
         text: root.status;
         color: Theme.text-primary;
-        opacity: 0.45;
+        opacity: 0.8;
         font-size: 0.85 * root.unit;
         wrap: word-wrap;
     }

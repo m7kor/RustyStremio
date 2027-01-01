@@ -7,7 +7,10 @@
 //! or overwrite). Images are decoded lazily and downscaled to the size the UI
 //! actually needs; the full set of 512px gamerpics is never decoded at once.
 
-use std::sync::OnceLock;
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+};
 
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
@@ -15,6 +18,79 @@ const ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/avatars.bin"));
 const MAGIC: &[u8; 8] = b"SNAVAT01";
 pub const DEFAULT_AVATAR_KEY: &str = "00016-00008";
 pub const THUMBNAIL_SIZE: u32 = 80;
+const IMAGE_CACHE_MAX_ENTRIES: usize = 48;
+const IMAGE_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+struct CachedAvatar {
+    buffer: SharedPixelBuffer<Rgba8Pixel>,
+    bytes: usize,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct AvatarImageCache {
+    entries: HashMap<(String, u32), CachedAvatar>,
+    total_bytes: usize,
+    clock: u64,
+}
+
+impl AvatarImageCache {
+    fn get(&mut self, key: &str, size: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+        let cache_key = (key.to_owned(), size);
+        self.clock = self.clock.wrapping_add(1);
+        let clock = self.clock;
+        let entry = self.entries.get_mut(&cache_key)?;
+        entry.last_used = clock;
+        Some(entry.buffer.clone())
+    }
+
+    fn insert(&mut self, key: &str, size: u32, buffer: &SharedPixelBuffer<Rgba8Pixel>) {
+        let bytes = image_buffer_bytes(buffer);
+        let cache_key = (key.to_owned(), size);
+        self.clock = self.clock.wrapping_add(1);
+        let last_used = self.clock;
+        if let Some(previous) = self.entries.insert(
+            cache_key,
+            CachedAvatar {
+                buffer: buffer.clone(),
+                bytes,
+                last_used,
+            },
+        ) {
+            self.total_bytes = self.total_bytes.saturating_sub(previous.bytes);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        while !avatar_cache_within_limits(self.entries.len(), self.total_bytes) {
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+            }
+        }
+    }
+}
+
+fn avatar_image_cache() -> &'static Mutex<AvatarImageCache> {
+    static CACHE: OnceLock<Mutex<AvatarImageCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(AvatarImageCache::default()))
+}
+
+fn image_buffer_bytes(buffer: &SharedPixelBuffer<Rgba8Pixel>) -> usize {
+    usize::try_from(buffer.width())
+        .unwrap_or(usize::MAX)
+        .saturating_mul(usize::try_from(buffer.height()).unwrap_or(usize::MAX))
+        .saturating_mul(4)
+}
+
+fn avatar_cache_within_limits(entries: usize, total_bytes: usize) -> bool {
+    entries <= IMAGE_CACHE_MAX_ENTRIES && total_bytes <= IMAGE_CACHE_MAX_BYTES
+}
 
 #[derive(Clone, Copy)]
 struct AvatarEntry {
@@ -120,12 +196,24 @@ fn decode_entry(entry: AvatarEntry, size: u32) -> Option<SharedPixelBuffer<Rgba8
     ))
 }
 
-/// Decodes a square image for `key` at `size` pixels on demand. The result is
-/// owned by the Slint image/model referencing it; no unbounded global cache is
-/// kept, so memory stays proportional to the profiles actually on screen.
+/// Decodes a square image for `key` at `size` pixels on demand. Recently used
+/// buffers are cached in a small bounded LRU so profile lists and active-profile
+/// projections do not repeatedly decode and Lanczos-resize the same JPEG.
 pub fn image(key: &str, size: u32) -> Option<Image> {
     let entry = entry(key)?;
+    let size = size.clamp(16, 512);
+    if let Some(buffer) = avatar_image_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(key, size)
+    {
+        return Some(Image::from_rgba8(buffer));
+    }
     let buffer = decode_entry(entry, size)?;
+    avatar_image_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(key, size, &buffer);
     Some(Image::from_rgba8(buffer))
 }
 
@@ -189,5 +277,23 @@ mod tests {
         assert_eq!(first.size(), second.size());
         assert_eq!(first.size().width, 128);
         assert!(image("missing", 128).is_none());
+    }
+
+    #[test]
+    fn decoded_avatar_cache_stays_within_its_limits() {
+        assert!(avatar_cache_within_limits(
+            IMAGE_CACHE_MAX_ENTRIES,
+            IMAGE_CACHE_MAX_BYTES
+        ));
+        assert!(!avatar_cache_within_limits(IMAGE_CACHE_MAX_ENTRIES + 1, 0));
+        assert!(!avatar_cache_within_limits(1, IMAGE_CACHE_MAX_BYTES + 1));
+        let _ = image(DEFAULT_AVATAR_KEY, 128).expect("avatar image");
+        let cache = avatar_image_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(avatar_cache_within_limits(
+            cache.entries.len(),
+            cache.total_bytes
+        ));
     }
 }

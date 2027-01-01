@@ -24,6 +24,8 @@ export component SelectField inherits Rectangle {
     height: 2.75 * root.unit;
     border-radius: root.height / 2;
     background: root.surface-color;
+    border-width: 1px;
+    border-color: label-button.has-focus ? Theme.focus : Theme.card-border;
     z: root.open ? 10000 : 0;
 
     pure function translate-option(val: string) -> string {
@@ -87,6 +89,7 @@ export component SelectField inherits Rectangle {
         height: parent.height;
         border-radius: parent.border-radius;
         enabled: root.enabled;
+        background: self.has-hover || self.has-focus ? Theme.overlay-color : transparent;
         accessible-name: root.value == "" ? translate-option(root.placeholder) : translate-option(root.value);
         clicked => {
             root.open = !root.open;
@@ -244,6 +247,8 @@ export component SeasonSelectField inherits Rectangle {
     height: 2.75 * root.unit;
     border-radius: root.height / 2;
     background: root.surface-color;
+    border-width: 1px;
+    border-color: label-button.has-focus ? Theme.focus : Theme.card-border;
     z: 10000;
 
     label-button := ButtonSurface {
@@ -251,6 +256,7 @@ export component SeasonSelectField inherits Rectangle {
         height: parent.height;
         border-radius: parent.border-radius;
         enabled: root.enabled;
+        background: self.has-hover || self.has-focus ? Theme.overlay-color : transparent;
         accessible-name: root.value > 0 ? @tr("SEASON_NUMBER" => "Season {}", root.value) : @tr("SPECIAL" => "Special");
         clicked => {
             root.toggle();

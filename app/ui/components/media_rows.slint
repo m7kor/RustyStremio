@@ -485,7 +485,7 @@ export component EpisodeRow inherits Rectangle {
     changed selected-row => {
         if (root.selected-row) {
             root.selection-highlight = true;
-            selection-timer.restart();
+            selection-timer.start();
         } else {
             root.selection-highlight = false;
             selection-timer.stop();

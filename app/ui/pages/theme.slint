@@ -40,6 +40,7 @@ component AccordionSection inherits VerticalLayout {
     header := ButtonSurface {
         height: 2.2 * root.unit;
         background: transparent;
+        accessible-name: root.title;
         clicked => {
             root.expanded = !root.expanded;
             root.toggle();
@@ -707,6 +708,7 @@ export component ThemePage inherits Rectangle {
     private property <int> active-canvas-tab: 0; // 0: RustyStremio, 1: Player, 2: Library, 3: Addons
     in-out property <int> selected-preset-idx: Theme.active-preset-idx;
     private property <bool> preset-dropdown-open: false;
+    private property <bool> reset-armed: false;
     private property <string> preset-family-filter: "All";
 
     private property <bool> sec-primary: true;
@@ -806,6 +808,7 @@ export component ThemePage inherits Rectangle {
     callback reset-theme;
 
     public function apply-theme(accent: color, bg: color, sec_bg: color, card_bg: color, card_border: color, text: color, success: color, warning: color, danger: color, info: color, wallpaper: string) {
+        root.reset-armed = false;
         Theme.active-preset-idx = root.selected-preset-idx;
         Theme.primary-accent = accent;
         Theme.accent = accent;
@@ -1023,11 +1026,16 @@ export component ThemePage inherits Rectangle {
                         height: 2.7 * root.unit;
                         icon-size: 1.1 * root.unit;
                         label-font-size: 0.82 * root.unit;
-                        label: @tr("Reset Default");
+                        label: root.reset-armed ? @tr("Confirm reset") : @tr("Reset Default");
                         show-icon: true;
                         icon-source: @image-url("../assets/images/icons/reset.svg");
                         outlined: true;
                         clicked => {
+                            if (!root.reset-armed) {
+                                root.reset-armed = true;
+                                return;
+                            }
+                            root.reset-armed = false;
                             root.selected-preset-idx = 0;
                             root.apply-theme(#7b5bf5, #0c0b11, #1a173e, #151320, #201e2f, #ffffffe6, #22b365, #f6c700, #dc2626, #1245a6, "matte-black__0-ship-at-sea");
                             root.reset-theme();
@@ -1071,6 +1079,7 @@ export component ThemePage inherits Rectangle {
                         for tab-title[t-idx] in [@tr("Presets"), @tr("Colors"), @tr("Typography"), @tr("Effects")] : ButtonSurface {
                             horizontal-stretch: 1;
                             height: parent.height;
+                            accessible-name: tab-title;
                             background: root.active-left-tab == t-idx ? Theme.primary-accent.with-alpha(0.2) : Theme.overlay;
                             border-width: 1px;
                             border-color: root.active-left-tab == t-idx ? Theme.primary-accent : transparent;
@@ -1096,10 +1105,12 @@ export component ThemePage inherits Rectangle {
                             padding-right: 0.5 * root.unit;
                             spacing: 0.8 * root.unit;
 
-                            NativeTextField {
-                                height: 2.4 * root.unit;
-                                unit: root.unit;
-                                placeholder-text: @tr("Search theme tokens…");
+                            Text {
+                                width: 100%;
+                                text: @tr("Tap any token to edit it. Changes apply live and save automatically.");
+                                color: Theme.text-muted;
+                                font-size: 0.74 * root.unit;
+                                wrap: word-wrap;
                             }
 
                             // PRIMARY & BRAND Tokens
@@ -1313,6 +1324,7 @@ export component ThemePage inherits Rectangle {
                                 for family[f-idx] in ["All", "Selene", "Stremio"] : ButtonSurface {
                                     horizontal-stretch: 1;
                                     height: 2.1 * root.unit;
+                                    accessible-name: family == "All" ? @tr("All") : family;
                                     border-radius: Theme.compact-radius;
                                     background: root.preset-family-filter == family
                                         ? Theme.primary-accent.with-alpha(0.22)
@@ -1339,6 +1351,7 @@ export component ThemePage inherits Rectangle {
                                 visible: root.preset-family-filter == "All"
                                     || root.preset-family-filter == p.family;
                                 height: 6.1 * root.unit;
+                                accessible-name: p.name;
                                 border-radius: Theme.border-radius;
                                 background: root.selected-preset-idx == p-idx
                                     ? Theme.overlay-hover

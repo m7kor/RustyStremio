@@ -83,6 +83,8 @@ export component MediaCard inherits Rectangle {
             : root.poster-width * Theme.poster-shape-ratio);
     property <bool> highlighted: card-button.has-hover || card-button.has-focus
         || root.selected || root.menu-open;
+    private property <bool> poster-ready: root.item.poster.width > 0
+        && (!root.enable-lazy-loading || root.is-visible);
 
     private property <bool> preview-armed: root.enable-hover-preview
         && card-button.has-hover
@@ -167,15 +169,20 @@ export component MediaCard inherits Rectangle {
         }
     }
 
-    // CSS box-shadow equivalent: hollow 0.2rem stroke outline around the poster.
+    // Lightweight ring around the poster. Keyboard focus stays high-contrast
+    // white while pointer hover / selection use the accent.
     if (root.highlighted) : Rectangle {
-        x: root.unit - 0.2 * root.unit;
-        y: root.unit - 0.2 * root.unit;
-        width: root.poster-width + 0.4 * root.unit;
-        height: root.poster-height + 0.4 * root.unit;
-        border-radius: Theme.border-radius + 0.2 * root.unit;
-        border-width: 0.2 * root.unit;
-        border-color: Theme.primary-foreground;
+        x: root.unit - 0.13 * root.unit;
+        y: root.unit - 0.13 * root.unit;
+        width: root.poster-width + 0.26 * root.unit;
+        height: root.poster-height + 0.26 * root.unit;
+        border-radius: Theme.border-radius + 0.13 * root.unit;
+        border-width: 0.13 * root.unit;
+        border-color: card-button.has-focus
+            ? Theme.focus
+            : (root.selected || root.menu-open
+                ? Theme.primary-accent
+                : Theme.primary-foreground.with-alpha(0.82));
         background: transparent;
     }
 
@@ -184,11 +191,17 @@ export component MediaCard inherits Rectangle {
         y: root.unit;
         width: root.poster-width;
         height: root.poster-height;
-        background: Theme.overlay-color;
+        background: Theme.card-background;
+        border-width: 1px;
+        border-color: root.highlighted
+            ? Theme.primary-accent.with-alpha(0.55)
+            : Theme.card-border;
         border-radius: Theme.border-radius;
         clip: true;
 
-        if (root.item.poster.width == 0 || (root.enable-lazy-loading && !root.is-visible)) : Image {
+        animate border-color { duration: Theme.motion-fast; }
+
+        if (!root.poster-ready) : Image {
             x: parent.width * 0.1;
             y: parent.height * 0.25;
             width: 80%;
@@ -199,22 +212,22 @@ export component MediaCard inherits Rectangle {
                 : (root.item.media-type == "anime" ? @image-url("../assets/images/icons/anime.svg")
                 : root.fallback-icon-source)));
             colorize: Theme.primary-foreground;
-            opacity: 0.2;
+            opacity: 0.16;
             image-fit: contain;
         }
 
-        if (root.item.poster.width > 0 && (!root.enable-lazy-loading || root.is-visible)) : Image {
+        Image {
             source: root.item.poster;
             x: 0px;
             y: 0px;
             width: parent.width;
             height: parent.height;
             image-fit: cover;
-            opacity: 0.9;
+            opacity: root.poster-ready ? 0.96 : 0;
             transform-origin: { x: self.width / 2, y: self.height / 2 };
             transform-scale: root.highlighted && root.enable-hover-scale ? 105% : 100%;
             // Render-only scaling keeps the repeated card geometry stable.
-            animate transform-scale { duration: Theme.motion-fast; easing: ease-out; }
+            animate opacity, transform-scale { duration: Theme.motion-fast; easing: ease-out; }
         }
 
         if (root.item.ended) : Rectangle {
@@ -263,7 +276,9 @@ export component MediaCard inherits Rectangle {
             width: 1.5 * root.unit;
             height: 1.5 * root.unit;
             border-radius: self.width / 2;
-            background: Theme.background.with-alpha(0.6);
+            background: Theme.background.with-alpha(0.72);
+            border-width: close-button.has-focus ? Theme.focus-outline-size : 1px;
+            border-color: close-button.has-focus ? Theme.focus : Theme.divider;
             opacity: root.highlighted ? 1 : 0;
             interaction-enabled: root.highlighted;
             accessible-name: @tr("WARNING_STREAMING_SERVER_DISMISS" => "Dismiss");
@@ -292,8 +307,8 @@ export component MediaCard inherits Rectangle {
             border-width: root.highlighted ? 0px : 0.15 * root.unit;
             border-color: Theme.primary-foreground;
             background: root.highlighted
-                ? Theme.secondary-accent
-                : Theme.background.with-alpha(0.4);
+                ? Theme.primary-accent
+                : Theme.background.with-alpha(0.52);
             accessible-name: @tr("PLAYER_PLAY" => "Play");
             clicked => { root.play-clicked(); }
 
@@ -321,7 +336,8 @@ export component MediaCard inherits Rectangle {
                 x: 0px;
                 width: parent.width * max(0, min(1, root.item.progress-value));
                 height: parent.height;
-                background: Theme.primary-foreground;
+                border-radius: parent.border-radius;
+                background: Theme.primary-accent;
             }
         }
 
@@ -388,6 +404,7 @@ export component MediaCard inherits Rectangle {
             height: parent.height;
             text: root.item.title;
             color: Theme.primary-foreground;
+            opacity: root.highlighted ? 1 : 0.88;
             font-size: root.unit;
             font-weight: 600;
             horizontal-alignment: center;

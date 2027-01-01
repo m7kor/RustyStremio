@@ -1,5 +1,7 @@
 use crate::models::pagination::{PaginationIdentity, PaginationScope, gate as pagination_gate};
-use crate::models::{Fingerprint, SyncFingerprint, sync_fingerprint_changed};
+use crate::models::{
+    Fingerprint, SyncFingerprint, clear_sync_fingerprint, sync_fingerprint_changed,
+};
 use crate::{
     AddonItem, AppModel, AppModelField, MainWindow, NavigationController, NavigationIntent,
 };
@@ -10,7 +12,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -37,6 +39,7 @@ static PENDING_ADDON_ORDER: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 static ADDON_REORDER_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static ADDON_UPDATES: OnceLock<Mutex<HashMap<String, PendingAddonUpdate>>> = OnceLock::new();
 static ADDON_CHECK_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static ADDON_CHECK_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 struct PendingAddonUpdate {
@@ -69,8 +72,46 @@ fn pending_update_count() -> usize {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .len()
 }
+
+pub(crate) fn reset_profile_state() {
+    clear_sync_fingerprint(&LAST_SYNC_STATE);
+    addon_updates()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
+    ADDON_CHECK_GENERATION.fetch_add(1, Ordering::AcqRel);
+    ADDON_CHECK_IN_PROGRESS.store(false, Ordering::Release);
+}
 const ADDON_ORDER_STORAGE_KEY: &str = "rusty-stremio-addon-order";
 const LEGACY_ADDON_ORDER_STORAGE_KEY: &str = "stremio-native-addon-order";
+
+fn empty_addon_item() -> AddonItem {
+    AddonItem {
+        id: Default::default(),
+        name: Default::default(),
+        version: Default::default(),
+        description: Default::default(),
+        logo_url: Default::default(),
+        logo: slint::Image::default(),
+        is_installed: false,
+        transport_url: Default::default(),
+        configuration_url: Default::default(),
+        types_label: Default::default(),
+        configurable: false,
+        configuration_required: false,
+        supports_movie: false,
+        supports_series: false,
+        supports_anime: false,
+        supports_tv: false,
+        background_url: Default::default(),
+        background_image: slint::Image::default(),
+        adult: false,
+        p2p: false,
+        update_available: false,
+        latest_version: Default::default(),
+        update_checking: false,
+    }
+}
 
 fn move_item<T>(items: &mut Vec<T>, from: i32, to: i32) -> bool {
     let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
@@ -353,6 +394,12 @@ pub fn setup(
                                 } else {
                                     format!("{} installed", name.trim())
                                 };
+                                let ui_weak_clear = ui_weak.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = ui_weak_clear.upgrade() {
+                                        ui.set_loading(false);
+                                    }
+                                });
                                 crate::toast::success_weak(ui_weak.clone(), message);
                             }
                             Err(e) => {
@@ -433,6 +480,12 @@ pub fn setup(
                         });
                     });
                 }
+                let ui_weak_clear = ui_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak_clear.upgrade() {
+                        ui.set_loading(false);
+                    }
+                });
             });
         }
     });
@@ -569,12 +622,43 @@ pub fn setup(
                     },
                 );
             }
+            let needs_retry_reset = runtime.model().ok().is_some_and(|model| {
+                model
+                    .addon_details
+                    .selected
+                    .as_ref()
+                    .is_some_and(|selected| selected.transport_url == transport_url)
+                    && model
+                        .addon_details
+                        .remote_addon
+                        .as_ref()
+                        .is_some_and(|remote| matches!(remote.content, Loadable::Loading))
+            });
+            if needs_retry_reset {
+                runtime.dispatch(RuntimeAction {
+                    field: Some(AppModelField::AddonDetails),
+                    action: Action::Unload,
+                });
+            }
             runtime.dispatch(RuntimeAction {
                 field: Some(AppModelField::AddonDetails),
                 action: Action::Load(ActionLoad::AddonDetails(AddonDetailsSelected {
                     transport_url,
                 })),
             });
+            // Project synchronously as well as waiting for the Core event:
+            // installed add-ons already have a local descriptor and must render
+            // immediately even if the remote manifest reload is slow or stale.
+            let details = runtime
+                .model()
+                .ok()
+                .map(|model| model.addon_details.clone());
+            if let Some(details) = details
+                && let Some(ui) = ui_weak.upgrade()
+                && ui.get_addon_details_open()
+            {
+                sync_details(&ui, &details, &ui_weak);
+            }
         }
     });
 
@@ -676,9 +760,9 @@ pub fn setup(
     ui.on_addons_toggle_auto_update({
         let ui_weak = ui_weak.clone();
         move |enabled| {
-            let mut config = crate::config::load_config();
-            config.addons_auto_update = enabled;
-            crate::config::save_config(&config);
+            crate::config::update_config(|config| {
+                config.addons_auto_update = enabled;
+            });
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_addons_update_status(
                     if enabled {
@@ -780,14 +864,45 @@ fn apply_pending_updates(
             None => map.drain().collect(),
         }
     };
-    let count = updates.len();
-    for (_url, update) in updates {
+    let mut applied = 0;
+    for (url, update) in updates {
+        let target_url = update.descriptor.transport_url.clone();
+        let target_version = update.descriptor.manifest.version.clone();
+        let can_upgrade = runtime.model().ok().is_some_and(|model| {
+            !model.ctx.profile.addons_locked
+                && !update.descriptor.flags.protected
+                && !update
+                    .descriptor
+                    .manifest
+                    .behavior_hints
+                    .configuration_required
+                && model
+                    .ctx
+                    .profile
+                    .addons
+                    .iter()
+                    .any(|addon| addon.transport_url == target_url && !addon.flags.protected)
+        });
+        if !can_upgrade {
+            tracing::warn!(url = %url, "skipping addon update rejected by account/profile constraints");
+            continue;
+        }
         runtime.dispatch(RuntimeAction {
             field: None,
             action: Action::Ctx(ActionCtx::UpgradeAddon(update.descriptor)),
         });
+        let upgraded = runtime.model().ok().is_some_and(|model| {
+            model.ctx.profile.addons.iter().any(|addon| {
+                addon.transport_url == target_url && addon.manifest.version == target_version
+            })
+        });
+        if upgraded {
+            applied += 1;
+        } else {
+            tracing::warn!(url = %url, "addon update was not applied by Core");
+        }
     }
-    count
+    applied
 }
 
 async fn check_addon_updates(
@@ -798,6 +913,7 @@ async fn check_addon_updates(
     if ADDON_CHECK_IN_PROGRESS.swap(true, Ordering::AcqRel) {
         return;
     }
+    let check_generation = ADDON_CHECK_GENERATION.load(Ordering::Acquire);
     let Some((remote_addons, installed)) = runtime.model().ok().map(|model| {
         (
             model.remote_addons.clone(),
@@ -815,17 +931,31 @@ async fn check_addon_updates(
     let total = installed.len();
     let _ = slint::invoke_from_event_loop({
         let ui_weak = ui_weak.clone();
+        let runtime = runtime.clone();
+        let remote_addons = remote_addons.clone();
         move || {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_addons_update_checking(true);
                 ui.set_addons_update_status(format!("Checking {total} add-on(s)...").into());
+                if let Ok(model) = runtime.model() {
+                    sync(
+                        &ui,
+                        &remote_addons,
+                        &model.ctx.profile.addons,
+                        &ui_weak,
+                        &runtime,
+                    );
+                }
             }
         }
     });
     let results = futures::stream::iter(installed.into_iter().map(|descriptor| async move {
         let url = descriptor.transport_url.as_str().to_owned();
+        if descriptor.manifest.behavior_hints.configuration_required {
+            return (url, Ok::<Option<PendingAddonUpdate>, ()>(None), true);
+        }
         if descriptor.flags.protected {
-            return (url, Ok::<Option<PendingAddonUpdate>, ()>(None));
+            return (url, Ok::<Option<PendingAddonUpdate>, ()>(None), false);
         }
         let outcome = tokio::time::timeout(
             Duration::from_secs(8),
@@ -848,19 +978,28 @@ async fn check_addon_updates(
                         latest_version,
                         descriptor: updated,
                     })),
+                    false,
                 )
             }
-            Ok(Ok(_)) => (url, Ok(None)),
-            Ok(Err(_)) | Err(_) => (url, Err(())),
+            Ok(Ok(_)) => (url, Ok(None), false),
+            Ok(Err(_)) | Err(_) => (url, Err(()), false),
         }
     }))
     .buffer_unordered(6)
     .collect::<Vec<_>>()
     .await;
+    if check_generation != ADDON_CHECK_GENERATION.load(Ordering::Acquire) {
+        return;
+    }
     ADDON_CHECK_IN_PROGRESS.store(false, Ordering::Release);
     let mut found = HashMap::new();
     let mut failed = 0usize;
-    for (url, result) in results {
+    let mut configure_needed = 0usize;
+    for (url, result, needs_configuration) in results {
+        if needs_configuration {
+            configure_needed += 1;
+            continue;
+        }
         match result {
             Ok(Some(update)) => {
                 found.insert(url, update);
@@ -873,16 +1012,22 @@ async fn check_addon_updates(
     *addon_updates()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = found;
-    let mut status = if updates == 0 {
-        if failed > 0 {
-            format!("All checked add-ons are up to date ({failed} unreachable).")
-        } else {
-            format!("All {total} add-ons are up to date.")
-        }
-    } else if failed > 0 {
-        format!("{updates} update(s) available ({failed} add-on(s) unreachable).")
+    let mut notes = Vec::new();
+    if failed > 0 {
+        notes.push(format!("{failed} unreachable"));
+    }
+    if configure_needed > 0 {
+        notes.push(format!("{configure_needed} need configuration"));
+    }
+    let notes = if notes.is_empty() {
+        String::new()
     } else {
-        format!("{updates} update(s) available.")
+        format!(" ({})", notes.join(", "))
+    };
+    let mut status = if updates == 0 {
+        format!("All checked add-ons are up to date{notes}.")
+    } else {
+        format!("{updates} update(s) available{notes}.")
     };
     if auto_apply && updates > 0 {
         let applied = apply_pending_updates(&runtime, None);
@@ -937,31 +1082,45 @@ fn refresh_addons_ui_with(
     });
 }
 
-#[tracing::instrument(skip_all)]
-pub fn sync_details(ui: &MainWindow, details: &AddonDetails, ui_weak: &slint::Weak<MainWindow>) {
-    let _span = tracing::info_span!("addon_details_mapping").entered();
-    let mut loading = details.selected.is_some();
-    let mut error = String::new();
-    let mut descriptor = details.local_addon.as_ref();
+#[derive(Debug, PartialEq, Eq)]
+struct AddonDetailsUiState {
+    loading: bool,
+    error: Option<String>,
+}
 
-    if let Some(remote) = details.remote_addon.as_ref() {
-        match &remote.content {
-            Loadable::Loading => loading = true,
-            Loadable::Ready(remote_descriptor) => {
-                loading = false;
-                descriptor = Some(remote_descriptor);
+fn addon_details_ui_state(details: &AddonDetails) -> AddonDetailsUiState {
+    let has_local = details.local_addon.is_some();
+    let mut loading = details.selected.is_some() && !has_local;
+    let mut error = None;
+    match details.remote_addon.as_ref().map(|remote| &remote.content) {
+        Some(Loadable::Loading) => loading = !has_local,
+        Some(Loadable::Ready(_)) => loading = false,
+        Some(Loadable::Err(load_error)) => {
+            loading = false;
+            if !has_local {
+                error = Some(format!("Failed to load addon manifest: {load_error}"));
             }
-            Loadable::Err(load_error) => {
+        }
+        None => {
+            if details.selected.is_some() && !has_local {
                 loading = false;
-                if descriptor.is_none() {
-                    error = format!("Failed to load addon manifest: {load_error:?}");
-                }
+                error = Some("Failed to load addon details. Try again.".to_owned());
             }
         }
     }
+    AddonDetailsUiState { loading, error }
+}
 
-    ui.set_addon_details_loading(loading);
-    ui.set_addon_details_error(error.into());
+#[tracing::instrument(skip_all)]
+pub fn sync_details(ui: &MainWindow, details: &AddonDetails, ui_weak: &slint::Weak<MainWindow>) {
+    let _span = tracing::info_span!("addon_details_mapping").entered();
+    let state = addon_details_ui_state(details);
+    let mut descriptor = details.local_addon.as_ref();
+    if let Some(remote) = details.remote_addon.as_ref()
+        && let Loadable::Ready(remote_descriptor) = &remote.content
+    {
+        descriptor = Some(remote_descriptor);
+    }
 
     if let Some(descriptor) = descriptor {
         let installed = details.local_addon.is_some();
@@ -970,7 +1129,14 @@ pub fn sync_details(ui: &MainWindow, details: &AddonDetails, ui_weak: &slint::We
         ui.set_addon_details_configuration_required(
             descriptor.manifest.behavior_hints.configuration_required,
         );
+    } else {
+        ui.set_addon_details_addon(empty_addon_item());
+        ui.set_addon_details_configurable(false);
+        ui.set_addon_details_configuration_required(false);
     }
+
+    ui.set_addon_details_loading(state.loading);
+    ui.set_addon_details_error(state.error.unwrap_or_default().into());
 }
 
 #[tracing::instrument(skip_all)]
@@ -1099,7 +1265,9 @@ pub fn sync(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_newer_manifest_version, move_item};
+    use super::*;
+    use stremio_core::models::common::DescriptorLoadable;
+    use stremio_core::runtime::EnvError;
     use stremio_core::types::addon::Version;
 
     #[test]
@@ -1116,6 +1284,76 @@ mod tests {
         let mut items = vec![1, 2, 3];
 
         assert!(!move_item(&mut items, 1, 3));
+    }
+
+    fn test_descriptor() -> Descriptor {
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "id": "com.example.test",
+            "version": "1.0.0",
+            "name": "Test addon",
+            "types": ["movie"],
+            "resources": ["meta"]
+        }))
+        .expect("test manifest");
+        Descriptor {
+            manifest,
+            transport_url: Url::parse("https://example.com/manifest.json").expect("valid URL"),
+            flags: Default::default(),
+        }
+    }
+
+    fn details_with_remote(
+        local: bool,
+        remote_content: Option<Loadable<Descriptor, EnvError>>,
+    ) -> AddonDetails {
+        let descriptor = test_descriptor();
+        let transport_url = descriptor.transport_url.clone();
+        AddonDetails {
+            selected: Some(AddonDetailsSelected {
+                transport_url: transport_url.clone(),
+            }),
+            local_addon: local.then_some(descriptor),
+            remote_addon: remote_content.map(|content| DescriptorLoadable {
+                transport_url,
+                content,
+            }),
+        }
+    }
+
+    #[test]
+    fn installed_addon_details_render_while_remote_manifest_is_loading() {
+        let state = addon_details_ui_state(&details_with_remote(true, Some(Loadable::Loading)));
+        assert!(!state.loading);
+        assert!(state.error.is_none());
+    }
+
+    #[test]
+    fn installed_addon_details_ignore_remote_manifest_failure() {
+        let state = addon_details_ui_state(&details_with_remote(
+            true,
+            Some(Loadable::Err(EnvError::Other("offline".to_owned()))),
+        ));
+        assert!(!state.loading);
+        assert!(state.error.is_none());
+    }
+
+    #[test]
+    fn remote_addon_details_show_loading_then_error() {
+        let loading = addon_details_ui_state(&details_with_remote(false, Some(Loadable::Loading)));
+        assert!(loading.loading);
+        assert!(loading.error.is_none());
+
+        let failed = addon_details_ui_state(&details_with_remote(
+            false,
+            Some(Loadable::Err(EnvError::Other("offline".to_owned()))),
+        ));
+        assert!(!failed.loading);
+        assert!(
+            failed
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("offline"))
+        );
     }
 
     #[test]

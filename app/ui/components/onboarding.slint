@@ -167,7 +167,8 @@ export component OnboardingModal inherits Rectangle {
                             width: parent.width - 12px;
                             height: 36px;
                             border-radius: 8px;
-                            background: root.selected-language-idx == idx ? Theme.primary-accent : (self.has-hover ? Theme.overlay-hover : transparent);
+                            accessible-name: lang;
+                            background: root.selected-language-idx == idx ? Theme.primary-accent : (self.has-hover || self.has-focus ? Theme.overlay-hover : transparent);
                             clicked => {
                                 root.selected-language-idx = idx;
                                 root.language-changed(idx);
@@ -244,6 +245,7 @@ export component OnboardingModal inherits Rectangle {
                     width: (parent.width - 24px) / 3;
                     height: 90px;
                     border-radius: 10px;
+                    accessible-name: @tr("Anime4K (HQ)");
                     background: root.selected-upscaler-preset == 1 ? Theme.overlay-pressed : Theme.card-background;
                     border-width: root.selected-upscaler-preset == 1 ? 2px : 1px;
                     border-color: root.selected-upscaler-preset == 1 ? Theme.primary-accent : Theme.card-border;
@@ -296,6 +298,7 @@ export component OnboardingModal inherits Rectangle {
                     width: (parent.width - 24px) / 3;
                     height: 90px;
                     border-radius: 10px;
+                    accessible-name: @tr("AMD FSR");
                     background: root.selected-upscaler-preset == 7 ? Theme.overlay-pressed : Theme.card-background;
                     border-width: root.selected-upscaler-preset == 7 ? 2px : 1px;
                     border-color: root.selected-upscaler-preset == 7 ? Theme.primary-accent : Theme.card-border;
@@ -348,6 +351,7 @@ export component OnboardingModal inherits Rectangle {
                     width: (parent.width - 24px) / 3;
                     height: 90px;
                     border-radius: 10px;
+                    accessible-name: @tr("Native / Off");
                     background: root.selected-upscaler-preset == 0 ? Theme.overlay-pressed : Theme.card-background;
                     border-width: root.selected-upscaler-preset == 0 ? 2px : 1px;
                     border-color: root.selected-upscaler-preset == 0 ? Theme.primary-accent : Theme.card-border;
@@ -475,6 +479,7 @@ export component OnboardingModal inherits Rectangle {
 
                         ToggleSwitch {
                             checked <=> root.hardware-acceleration-enabled;
+                            accessible-name: @tr("Hardware Acceleration");
                             toggled => { root.toggle-hwdec(root.hardware-acceleration-enabled); }
                         }
                     }
@@ -503,6 +508,7 @@ export component OnboardingModal inherits Rectangle {
 
                         ToggleSwitch {
                             checked <=> root.auto-subtitles-enabled;
+                            accessible-name: @tr("Auto-select Subtitles");
                             toggled => { root.toggle-auto-subtitles(root.auto-subtitles-enabled); }
                         }
                     }
@@ -579,6 +585,7 @@ export component OnboardingModal inherits Rectangle {
 
                             ToggleSwitch {
                                 checked <=> root.discord-rpc-enabled;
+                                accessible-name: @tr("Discord Rich Presence");
                                 toggled => { root.toggle-discord-rpc(root.discord-rpc-enabled); }
                             }
                         }
@@ -606,6 +613,7 @@ export component OnboardingModal inherits Rectangle {
 
                             ToggleSwitch {
                                 checked <=> root.background-playback-enabled;
+                                accessible-name: @tr("Background Playback");
                                 toggled => { root.toggle-background-playback(root.background-playback-enabled); }
                             }
                         }
@@ -638,6 +646,7 @@ export component OnboardingModal inherits Rectangle {
 
                             ToggleSwitch {
                                 checked <=> root.pause-on-minimize-enabled;
+                                accessible-name: @tr("Pause on Minimize");
                                 toggled => { root.toggle-pause-on-minimize(root.pause-on-minimize-enabled); }
                             }
                         }
@@ -734,6 +743,7 @@ export component OnboardingModal inherits Rectangle {
                     background: Theme.overlay;
                     border-width: 1px;
                     border-color: Theme.card-border;
+                    accessible-name: @tr("Visit GitHub Repository");
                     clicked => { root.open-github-requested(); }
 
                     HorizontalLayout {
@@ -770,15 +780,16 @@ export component OnboardingModal inherits Rectangle {
 
         // Explicit skip affordance (outside-click also skips, but a visible
         // control makes it clear that onboarding is never a dead end).
-        if (root.active-step < 3) : ButtonSurface {
+        if (root.active-step < 3) : skip-button := ButtonSurface {
             x: parent.width - 76px;
             y: 14px;
             width: 54px;
             height: 26px;
             border-radius: 13px;
-            background: Theme.overlay;
+            background: skip-button.has-hover || skip-button.has-focus ? Theme.overlay-hover : Theme.overlay;
             border-width: 1px;
-            border-color: Theme.card-border;
+            border-color: skip-button.has-hover || skip-button.has-focus ? Theme.primary-accent : Theme.card-border;
+            accessible-name: @tr("Skip");
             clicked => { root.skip(); }
 
             Text {
@@ -803,6 +814,7 @@ export component OnboardingModal inherits Rectangle {
             if (root.active-step > 0) : ButtonSurface {
                 width: 80px;
                 height: 36px;
+                accessible-name: @tr("Previous");
                 clicked => { root.active-step -= 1; }
 
                 Text {
@@ -816,11 +828,14 @@ export component OnboardingModal inherits Rectangle {
             if (root.active-step == 0) : Rectangle { width: 80px; } // Spacer
 
             // Next / Get Started Primary Pill Button
-            ButtonSurface {
+            next-button := ButtonSurface {
                 width: root.active-step == 3 ? 130px : 100px;
                 height: 38px;
                 border-radius: 19px;
-                background: Theme.primary-accent;
+                background: next-button.has-hover || next-button.has-focus
+                    ? Theme.primary-accent.brighter(10%)
+                    : Theme.primary-accent;
+                accessible-name: root.active-step == 3 ? @tr("Get Started") : @tr("Next");
                 clicked => {
                     if (root.active-step < 3) {
                         root.active-step += 1;

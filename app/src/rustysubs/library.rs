@@ -45,6 +45,8 @@ pub(crate) struct LocalSubtitle {
     pub(crate) archive_size: u64,
     #[serde(default)]
     pub(crate) archive_modified_secs: i64,
+    #[serde(default)]
+    pub(crate) content_hash: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -82,9 +84,20 @@ pub(crate) fn normalize_title_key(value: &str) -> String {
         .chars()
         .filter_map(|character| {
             let lowered = character.to_lowercase().next().unwrap_or(character);
-            lowered.is_alphanumeric().then_some(lowered)
+            let normalized = normalize_arabic_letter(lowered);
+            normalized.is_alphanumeric().then_some(normalized)
         })
         .collect()
+}
+
+fn normalize_arabic_letter(character: char) -> char {
+    match character {
+        '\u{0640}' | '\u{064B}'..='\u{065F}' | '\u{0670}' => '\0',
+        '\u{0623}' | '\u{0625}' | '\u{0622}' | '\u{0671}' => '\u{0627}',
+        '\u{0649}' => '\u{064A}',
+        '\u{0629}' => '\u{0647}',
+        _ => character,
+    }
 }
 
 fn normalize_spaces(value: &str) -> String {
@@ -372,9 +385,10 @@ fn inspect_local_file(path: &Path) -> Option<LocalSubtitle> {
     let bytes = fs::read(path).ok()?;
     let installed = inspect_subtitle_bytes(&bytes).ok()?;
     let stats = &installed.stats;
-    if stats.cues < 2 {
+    if stats.cues < 2 || stats.arabic_cues == 0 {
         return None;
     }
+    let content_hash = blake3::hash(&bytes).to_hex().to_string();
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -433,6 +447,7 @@ fn inspect_local_file(path: &Path) -> Option<LocalSubtitle> {
         archive_path: None,
         archive_size: 0,
         archive_modified_secs: 0,
+        content_hash,
     })
 }
 
@@ -471,7 +486,8 @@ fn scan_archive(
     if let Some(previous) = previous_by_archive.get(&archive_key)
         && !previous.is_empty()
         && previous.iter().all(|item| {
-            item.archive_size == archive_size
+            !item.content_hash.is_empty()
+                && item.archive_size == archive_size
                 && item.archive_modified_secs == archive_modified_secs
                 && Path::new(&item.path).is_file()
         })
@@ -529,6 +545,10 @@ fn scan_archive(
             Ok(inspected) => inspected,
             Err(_) => continue,
         };
+        if inspected.stats.cues < 2 || inspected.stats.arabic_cues == 0 {
+            continue;
+        }
+        let content_hash = blake3::hash(&member_bytes).to_hex().to_string();
         let member_name = member_path
             .file_name()
             .and_then(|name| name.to_str())
@@ -597,6 +617,7 @@ fn scan_archive(
             archive_path: Some(archive_key.clone()),
             archive_size,
             archive_modified_secs,
+            content_hash,
         });
         extracted += 1;
         if extracted >= 100 {
@@ -628,6 +649,18 @@ fn gc_extracted_cache(cache_root: &Path, index: &LocalIndex) {
             let _ = fs::remove_file(path);
         }
     }
+}
+
+fn preferred_duplicate(candidate: &LocalSubtitle, existing: &LocalSubtitle) -> bool {
+    let candidate_direct = candidate.archive_path.is_none();
+    let existing_direct = existing.archive_path.is_none();
+    if candidate_direct != existing_direct {
+        return candidate_direct;
+    }
+    if candidate.score != existing.score {
+        return candidate.score > existing.score;
+    }
+    candidate.path.to_lowercase() < existing.path.to_lowercase()
 }
 
 pub(crate) fn scan_roots_with_previous(
@@ -696,6 +729,7 @@ pub(crate) fn scan_roots_with_previous(
                 let reused = previous_by_path.get(path_text.as_ref()).and_then(|cached| {
                     let metadata = fs::metadata(path).ok()?;
                     (cached.cues > 0
+                        && !cached.content_hash.is_empty()
                         && cached.file_size == metadata.len()
                         && cached.file_modified_secs == file_modified_secs(&metadata))
                     .then(|| (*cached).clone())
@@ -722,7 +756,29 @@ pub(crate) fn scan_roots_with_previous(
             })
             .or_insert(item);
     }
-    let mut items: Vec<LocalSubtitle> = by_path.into_values().collect();
+    // Identical subtitle bytes (for example a sidecar mirrored inside a ZIP
+    // pack) are collapsed to one canonical entry so rankings and the UI list
+    // are not flooded with duplicates.
+    let mut by_hash: HashMap<String, LocalSubtitle> = HashMap::new();
+    let mut hashed_out = Vec::new();
+    for item in by_path.into_values() {
+        if item.content_hash.is_empty() {
+            hashed_out.push(item);
+            continue;
+        }
+        match by_hash.entry(item.content_hash.clone()) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(item);
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                if preferred_duplicate(&item, slot.get()) {
+                    slot.insert(item);
+                }
+            }
+        }
+    }
+    hashed_out.extend(by_hash.into_values());
+    let mut items: Vec<LocalSubtitle> = hashed_out;
     items.sort_by(|left, right| {
         right
             .score
@@ -821,6 +877,7 @@ fn title_matches(query: &MediaQuery, item: &LocalSubtitle) -> Option<i32> {
 pub(crate) fn best_local_match(index: &LocalIndex, query: &MediaQuery) -> Option<LocalMatch> {
     let source_kind = super::subdl::source_kind_from_name(&query.source_name);
     let group = super::subdl::release_group_from_name(&query.source_name);
+    let query_resolution = super::subdl::resolution_from_name(&query.source_name);
     let mut best: Option<LocalMatch> = None;
     for item in &index.items {
         let Some(title_score) = title_matches(query, item) else {
@@ -830,11 +887,12 @@ pub(crate) fn best_local_match(index: &LocalIndex, query: &MediaQuery) -> Option
             if item.season != query.season || item.episode != query.episode || !item.has_episode {
                 continue;
             }
-        } else {
-            if item.has_episode || item.season != 0 {
-                continue;
-            }
-            if query.year > 0 && item.year > 0 && query.year != item.year {
+        } else if item.has_episode || item.season != 0 {
+            continue;
+        }
+        if query.year > 0 && item.year > 0 {
+            let year_diff = (i64::from(item.year) - i64::from(query.year)).abs();
+            if year_diff > 1 {
                 continue;
             }
         }
@@ -842,30 +900,43 @@ pub(crate) fn best_local_match(index: &LocalIndex, query: &MediaQuery) -> Option
             continue;
         }
         let mut score = title_score + item.score;
-        if query.is_series {
-            if let Some(kind) = source_kind {
-                let item_kind = super::subdl::source_kind_from_name(&item.source_name);
-                if item_kind == Some(kind) {
-                    score += 14;
-                }
+        if query.year > 0 && item.year == 0 {
+            score -= 4;
+        }
+        if let Some(kind) = source_kind {
+            match super::subdl::source_kind_from_name(&item.source_name) {
+                Some(item_kind) if item_kind == kind => score += 14,
+                Some(_) => score -= 8,
+                None => {}
             }
-            if !group.is_empty()
-                && item
-                    .source_name
-                    .to_ascii_lowercase()
-                    .contains(&group.to_ascii_lowercase())
-            {
-                score += 15;
-            }
+        }
+        if !group.is_empty()
+            && item
+                .source_name
+                .to_ascii_lowercase()
+                .contains(&group.to_ascii_lowercase())
+        {
+            score += 15;
+        }
+        if let (Some(wanted), Some(item_resolution)) = (
+            query_resolution,
+            super::subdl::resolution_from_name(&item.source_name),
+        ) {
+            score += if wanted == item_resolution { 6 } else { -2 };
         }
         let candidate = LocalMatch {
             subtitle: item.clone(),
             score,
         };
-        if best
-            .as_ref()
-            .is_none_or(|current| candidate.score > current.score)
-        {
+        let better = match best.as_ref() {
+            None => true,
+            Some(current) => {
+                candidate.score > current.score
+                    || (candidate.score == current.score
+                        && candidate.subtitle.path < current.subtitle.path)
+            }
+        };
+        if better {
             best = Some(candidate);
         }
     }
@@ -882,9 +953,14 @@ fn safe_component(value: &str) -> String {
         .collect();
     text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     text = text.trim_matches([' ', '.']).to_owned();
-    if text.len() > 90 {
-        text.truncate(90);
-        text = text.trim_end().to_owned();
+    if text.chars().count() > 80 {
+        text = text.chars().take(80).collect();
+        text = text
+            .trim_end_matches(|character: char| character == ' ' || character == '.')
+            .to_owned();
+    }
+    if text.is_empty() || text == "." || text == ".." {
+        return String::new();
     }
     let upper = text.to_ascii_uppercase();
     if matches!(
@@ -963,6 +1039,16 @@ pub(crate) fn save_download_to_library(
             format!("{file_stem} ({suffix}).{ext}")
         };
         let destination = folder.join(name);
+        if destination.is_file() {
+            if fs::metadata(&destination)
+                .ok()
+                .is_some_and(|metadata| metadata.len() == bytes.len() as u64)
+                && fs::read(&destination).ok().as_deref() == Some(bytes)
+            {
+                return Some(destination);
+            }
+            continue;
+        }
         // create_new guarantees existing subtitles are never overwritten even
         // if another process creates the same file concurrently.
         match fs::OpenOptions::new()
@@ -1028,6 +1114,57 @@ mod tests {
         );
         assert_eq!(normalize_title_key("Theater"), "theater");
         assert_eq!(normalize_title_key("Monster 2004"), "monster2004");
+        assert_eq!(normalize_title_key("أحمد"), normalize_title_key("احمد"));
+        assert_eq!(normalize_title_key("مدرسة"), normalize_title_key("مدرسه"));
+        assert_eq!(
+            normalize_title_key("العربيَّة"),
+            normalize_title_key("العربيه")
+        );
+    }
+
+    #[test]
+    fn safe_component_handles_long_arabic_titles_without_panicking() {
+        let title = "فيلم عربي طويل جداً ".repeat(20);
+        let safe = safe_component(&title);
+        assert!(!safe.is_empty());
+        assert!(safe.chars().count() <= 80);
+        assert!(!safe.contains(['/', '\\', ':']));
+        assert_eq!(safe_component("CON.txt"), "");
+        assert_eq!(safe_component("../../escape"), "escape");
+    }
+
+    #[test]
+    fn duplicate_content_is_collapsed_preferring_direct_files() {
+        let base = std::env::temp_dir().join(format!("rustysubs-dedupe-{}", uuid::Uuid::new_v4()));
+        let library_root = base.join("library");
+        let cache_root = base.join("cache");
+        fs::create_dir_all(&library_root).expect("library dir");
+        let body = {
+            let mut text = String::new();
+            for index in 1..=16 {
+                text.push_str(&format!(
+                    "{index}\n00:00:{:02},000 --> 00:00:{:02},900\nمرحبا بالعالم\n\n",
+                    index * 3,
+                    index * 3 + 2
+                ));
+            }
+            text
+        };
+        fs::write(library_root.join("Movie.2024.ar.srt"), &body).expect("sidecar");
+        let zip_path = library_root.join("pack.zip");
+        let file = fs::File::create(&zip_path).expect("zip create");
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("Movie.2024.ar.srt", options)
+            .expect("zip member");
+        use std::io::Write as _;
+        zip.write_all(body.as_bytes()).expect("zip write");
+        zip.finish().expect("zip finish");
+        let roots = vec![library_root.to_string_lossy().into_owned()];
+        let index = scan_roots_with_previous(&roots, &cache_root, None);
+        assert_eq!(index.items.len(), 1);
+        assert_eq!(index.items[0].archive_path, None);
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]
@@ -1160,5 +1297,49 @@ mod tests {
         let canonical_saved = fs::canonicalize(&saved).expect("canonical saved");
         assert!(canonical_saved.starts_with(&canonical_root));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn organizer_reuses_identical_file_and_rejects_wrong_year_series() {
+        let root = std::env::temp_dir().join(format!("rustysubs-save-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).expect("temp dir");
+        let query = MediaQuery {
+            title: "فيلم عربي طويل ".repeat(12),
+            year: 2024,
+            is_series: false,
+            ..MediaQuery::default()
+        };
+        let first = save_download_to_library(&root, &query, b"same", "srt").expect("first");
+        let second = save_download_to_library(&root, &query, b"same", "srt").expect("second");
+        assert_eq!(first, second);
+        let _ = fs::remove_dir_all(&root);
+
+        let index = LocalIndex {
+            items: vec![LocalSubtitle {
+                path: "old.srt".to_owned(),
+                title: "Breaking Bad".to_owned(),
+                title_key: "breakingbad".to_owned(),
+                year: 2008,
+                season: 1,
+                episode: 1,
+                has_episode: true,
+                format: "srt".to_owned(),
+                cues: 300,
+                arabic_ratio: 0.95,
+                score: 80,
+                source_name: "Breaking.Bad.S01E01.WEB-DL".to_owned(),
+                ..LocalSubtitle::default()
+            }],
+            ..LocalIndex::default()
+        };
+        let wrong_series = MediaQuery {
+            title: "Breaking Bad".to_owned(),
+            year: 2022,
+            season: 1,
+            episode: 1,
+            is_series: true,
+            ..MediaQuery::default()
+        };
+        assert!(best_local_match(&index, &wrong_series).is_none());
     }
 }

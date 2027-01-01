@@ -29,15 +29,15 @@ component PlayerIconButton inherits IconAction {
     width: 64px;
     height: 64px;
     unit: 16px;
-    icon-size: 35px;
-    border-radius: Theme.border-radius;
+    icon-size: 32px;
+    border-radius: self.width / 2;
     enabled: !root.disabled;
     label: root.tooltip;
     surface-color: transparent;
-    hover-color: Theme.overlay-hover;
-    active-color: Theme.overlay-pressed;
+    hover-color: Theme.surface-light.with-alpha(0.1);
+    active-color: Theme.primary-accent.with-alpha(0.22);
     foreground-color: Theme.text-primary;
-    active-foreground-color: Theme.accent;
+    active-foreground-color: Theme.accent-hover;
 }
 
 component TrackItem inherits ButtonSurface {
@@ -707,7 +707,7 @@ export component PlayerPage inherits Rectangle {
 
     function schedule-options-submenu-close() {
         if (root.show-tools-menu || root.show-streams-menu) {
-            submenu-close-grace.restart();
+            submenu-close-grace.start();
         }
     }
 
@@ -865,6 +865,13 @@ export component PlayerPage inherits Rectangle {
         background: Theme.modal-background.with-alpha(0.95);
         z: 250;
 
+        // Block player gestures underneath the error state.
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: default;
+        }
+
         VerticalLayout {
             alignment: center;
             spacing: 14px;
@@ -942,7 +949,8 @@ export component PlayerPage inherits Rectangle {
             }
             if (!show-subtitles-menu && !show-audio-menu && !show-speed-menu &&
                 !show-stats-menu && !show-options-menu && !show-tools-menu
-                && !show-streams-menu && !show-playlist-drawer && !show-upscaler-menu) {
+                && !show-streams-menu && !show-playlist-drawer && !show-upscaler-menu
+                && !show-cast-menu) {
                 root.toggle-pause();
             }
             show-subtitles-menu = false;
@@ -981,7 +989,7 @@ export component PlayerPage inherits Rectangle {
                 root.activity();
                 return;
             }
-            left-click-timer.restart();
+            left-click-timer.start();
         }
         pointer-event(event) => {
             if (event.kind == PointerEventKind.move) {
@@ -1000,7 +1008,7 @@ export component PlayerPage inherits Rectangle {
                 } else {
                     root.context-menu-x = self.absolute-position.x + self.mouse-x;
                     root.context-menu-y = self.absolute-position.y + self.mouse-y;
-                    right-click-timer.restart();
+                    right-click-timer.start();
                 }
             }
         }
@@ -1177,7 +1185,7 @@ export component PlayerPage inherits Rectangle {
             height: 56px;
             icon-size: 32px;
             icon-source: @image-url("../assets/images/icons/maximize.svg");
-            tooltip: @tr("CTX_FULLSCREEN" => "Fullscreen") + " (F)";
+            tooltip: @tr("CTX_FULLSCREEN" => "Fullscreen") + " (F11)";
             clicked => { toggle-fullscreen(); }
         }
     }
@@ -1234,11 +1242,11 @@ export component PlayerPage inherits Rectangle {
 
         animate drawer-progress { duration: 300ms; easing: ease-in-out; }
 
-        init => { episode-reveal-timer.restart(); }
-        changed reveal-index => { episode-reveal-timer.restart(); }
+        init => { episode-reveal-timer.start(); }
+        changed reveal-index => { episode-reveal-timer.start(); }
         changed reveal-season => {
             episode-list.viewport-y = 0px;
-            episode-reveal-timer.restart();
+            episode-reveal-timer.start();
         }
 
         episode-reveal-timer := Timer {
@@ -1439,6 +1447,8 @@ export component PlayerPage inherits Rectangle {
 
         skip-touch := TouchArea {
             mouse-cursor: pointer;
+            accessible-role: button;
+            accessible-label: root.skip-button-label;
             clicked => { root.skip-segment(); }
         }
 
@@ -1520,6 +1530,7 @@ export component PlayerPage inherits Rectangle {
             minimum: 0;
             maximum: 1;
             step: 0.001;
+            accessible-name: @tr("Seek");
             value: progress;
             buffered: buffered-percent / 100;
             track-inset: 10px;
@@ -1668,6 +1679,7 @@ export component PlayerPage inherits Rectangle {
                 minimum: 0;
                 maximum: 2;
                 step: 0.01;
+                accessible-name: @tr("Volume");
                 value: muted ? 0.0 : volume;
                 track-inset: 8px;
                 track-size: 6px;
@@ -1759,7 +1771,7 @@ export component PlayerPage inherits Rectangle {
 
             PlayerIconButton {
                 icon-source: @image-url("../assets/images/icons/audio-tracks.svg");
-                tooltip: @tr("AUDIO_TRACKS" => "Audio Tracks");
+                tooltip: audio-tracks.length == 0 ? @tr("No audio tracks available") : @tr("AUDIO_TRACKS" => "Audio Tracks");
                 disabled: audio-tracks.length == 0;
                 active: show-audio-menu;
                 clicked => {
@@ -1858,7 +1870,7 @@ export component PlayerPage inherits Rectangle {
         width: parent.width - 24px;
         height: 68px;
         border-radius: 18px;
-        background: Theme.scrim.with-alpha(0.86);
+        background: Theme.modal-color.with-alpha(0.9);
         border-width: 1px;
         border-color: Theme.divider;
         z: 190;
@@ -1906,7 +1918,9 @@ export component PlayerPage inherits Rectangle {
         width: 176px;
         height: 176px;
         border-radius: Theme.border-radius;
-        background: Theme.overlay-color;
+        background: Theme.modal-color.with-alpha(0.9);
+        border-width: 1px;
+        border-color: Theme.card-border;
         z: 300;
 
         VerticalLayout {
@@ -1940,6 +1954,7 @@ export component PlayerPage inherits Rectangle {
                 minimum: 0;
                 maximum: 2;
                 step: 0.01;
+                accessible-name: @tr("Volume");
                 value: muted ? 0.0 : root.volume-osd-value;
                 track-inset: 0px;
                 track-size: 6px;
@@ -1961,7 +1976,7 @@ export component PlayerPage inherits Rectangle {
         x: parent.width - cast-menu.width - 64px;
         y: parent.height - cast-menu.height - 120px;
         width: 280px;
-        height: min(300px, 72px + max(1, cast-devices.length) * 52px);
+        height: min(360px, 140px + max(1, cast-devices.length) * 52px);
         background: Theme.card-background;
         border-radius: Theme.border-radius;
         border-width: 1px;
@@ -2005,6 +2020,18 @@ export component PlayerPage inherits Rectangle {
                     root.cast-device-selected(device.id);
                     root.show-cast-menu = false;
                 }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            PillButton {
+                width: 100%;
+                height: 40px;
+                unit: 16px;
+                label: root.cast-devices-loading ? @tr("Searching…") : @tr("Refresh devices");
+                outlined: true;
+                enabled: !root.cast-devices-loading;
+                clicked => { root.refresh-cast-devices(); }
             }
         }
     }
@@ -3240,14 +3267,17 @@ export component PlayerPage inherits Rectangle {
                     ButtonSurface {
                         height: 40px;
                         border-radius: 20px;
-                        background: Theme.accent;
+                        background: self.has-hover || self.has-focus
+                            ? Theme.primary-accent.brighter(10%)
+                            : Theme.primary-accent;
+                        animate background { duration: Theme.motion-fast; }
                         HorizontalLayout {
                             padding-left: 24px;
                             padding-right: 24px;
                             alignment: center;
                             Text {
                                 text: @tr("Watch Now") + " (" + next-video-countdown + "s)";
-                                color: Theme.surface-light;
+                                color: Theme.primary-foreground;
                                 font-size: 14px;
                                 font-weight: 700;
                                 vertical-alignment: center;

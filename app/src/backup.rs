@@ -118,7 +118,9 @@ pub async fn create_backup(
     let encrypted_secrets = secrets.map(encrypt_secrets).transpose()?;
     let destination = destination.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        if let Some(parent) = destination.parent() {
+        if let Some(parent) = destination.parent()
+            && !parent.as_os_str().is_empty()
+        {
             std::fs::create_dir_all(parent).map_err(|_| BackupError::Filesystem)?;
         }
         // Predictable temp paths can be pre-created/symlinked by another local
@@ -605,14 +607,21 @@ fn read_secret_export_blocking(
 }
 
 async fn export_database() -> Result<DatabasePayload, BackupError> {
-    let conn = crate::db::get_conn()
+    let mut conn = crate::db::get_conn()
+        .await
+        .map_err(|_| BackupError::Database)?;
+    // Read every table from one snapshot so concurrent profile/download writes
+    // cannot produce cross-table inconsistencies that fail foreign-key checks
+    // when the backup is restored.
+    let transaction = conn
+        .transaction()
         .await
         .map_err(|_| BackupError::Database)?;
     let mut tables = BTreeMap::new();
     for table in EXPORT_TABLES {
         let columns = table_columns(table);
         let sql = format!("SELECT {} FROM {table}", columns.join(", "));
-        let mut cursor = conn
+        let mut cursor = transaction
             .query(&sql, ())
             .await
             .map_err(|_| BackupError::Database)?;
@@ -626,6 +635,10 @@ async fn export_database() -> Result<DatabasePayload, BackupError> {
         }
         tables.insert(table.to_owned(), rows);
     }
+    transaction
+        .commit()
+        .await
+        .map_err(|_| BackupError::Database)?;
     Ok(DatabasePayload { tables })
 }
 
@@ -723,9 +736,23 @@ fn download_destination_is_contained(destination: &Path) -> bool {
     destination.starts_with(downloads_root) && destination != downloads_root
 }
 
+fn sanitize_restored_download_state(state: &str) -> &'static str {
+    match state {
+        "paused" => "paused",
+        "completed" => "completed",
+        "failed" => "failed",
+        "cancelled" => "cancelled",
+        // Active states would auto-resume on startup, and unknown states fall
+        // back to `Queued` when parsed, so normalize both to paused.
+        _ => "paused",
+    }
+}
+
 /// Restored download jobs are untrusted input: keep every file inside the
-/// managed downloads directory and never auto-resume them. Users can review
-/// and resume paused jobs explicitly after restoring.
+/// managed downloads directory, validate credential references, and never
+/// auto-resume active jobs. Completed/failed/cancelled jobs keep their state
+/// so restored completed downloads remain playable. Users can review and
+/// resume paused jobs explicitly after restoring.
 fn sanitize_restored_download_row(row: &mut [serde_json::Value]) -> Result<(), BackupError> {
     let columns = table_columns("download_jobs");
     let destination_idx = columns
@@ -736,6 +763,10 @@ fn sanitize_restored_download_row(row: &mut [serde_json::Value]) -> Result<(), B
         .iter()
         .position(|column| *column == "state")
         .ok_or(BackupError::InvalidArchive)?;
+    let credential_idx = columns
+        .iter()
+        .position(|column| *column == "credential_ref")
+        .ok_or(BackupError::InvalidArchive)?;
     let destination = row
         .get(destination_idx)
         .and_then(|cell| cell.as_str())
@@ -743,8 +774,19 @@ fn sanitize_restored_download_row(row: &mut [serde_json::Value]) -> Result<(), B
     if !download_destination_is_contained(Path::new(destination)) {
         return Err(BackupError::InvalidArchive);
     }
+    let credential_ref = row
+        .get(credential_idx)
+        .and_then(|cell| cell.as_str())
+        .ok_or(BackupError::InvalidArchive)?;
+    credential_store::CredentialRef::new(credential_ref)
+        .map_err(|_| BackupError::InvalidArchive)?;
+    let state = row
+        .get(state_idx)
+        .and_then(|cell| cell.as_str())
+        .ok_or(BackupError::InvalidArchive)?;
+    let normalized = sanitize_restored_download_state(state);
     if let Some(state) = row.get_mut(state_idx) {
-        *state = serde_json::Value::String("paused".to_owned());
+        *state = serde_json::Value::String(normalized.to_owned());
     }
     Ok(())
 }
@@ -1459,13 +1501,40 @@ mod tests {
         let mut row = vec![serde_json::Value::Null; columns];
         row[4] = serde_json::json!(inside.to_string_lossy());
         row[5] = serde_json::json!("downloading");
+        row[7] = serde_json::json!("download/unit-test");
         sanitize_restored_download_row(&mut row).expect("valid destination");
         assert_eq!(row[5], "paused");
+
+        row[5] = serde_json::json!("completed");
+        sanitize_restored_download_row(&mut row).expect("completed job stays playable");
+        assert_eq!(row[5], "completed");
+
+        row[5] = serde_json::json!("unexpected-state");
+        sanitize_restored_download_row(&mut row).expect("unknown state is normalized");
+        assert_eq!(row[5], "paused");
+
         row[4] = serde_json::json!(outside.to_string_lossy());
         assert_eq!(
             sanitize_restored_download_row(&mut row),
             Err(BackupError::InvalidArchive)
         );
+
+        row[4] = serde_json::json!(inside.to_string_lossy());
+        row[7] = serde_json::json!("../invalid-ref");
+        assert_eq!(
+            sanitize_restored_download_row(&mut row),
+            Err(BackupError::InvalidArchive)
+        );
+    }
+
+    #[test]
+    fn restored_download_states_only_normalize_active_or_unknown_values() {
+        for state in ["queued", "resolving", "downloading", "mystery"] {
+            assert_eq!(sanitize_restored_download_state(state), "paused");
+        }
+        for state in ["paused", "completed", "failed", "cancelled"] {
+            assert_eq!(sanitize_restored_download_state(state), state);
+        }
     }
 
     fn write_test_archive(
