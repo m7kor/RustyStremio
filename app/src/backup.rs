@@ -840,6 +840,29 @@ fn sanitize_restored_download_row(row: &mut [serde_json::Value]) -> Result<(), B
     Ok(())
 }
 
+fn sanitize_restored_local_root_row(row: &mut [serde_json::Value]) -> Result<(), BackupError> {
+    let columns = table_columns("local_roots");
+    let path_idx = columns
+        .iter()
+        .position(|column| *column == "path")
+        .ok_or(BackupError::InvalidArchive)?;
+    let path = row
+        .get(path_idx)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .ok_or(BackupError::InvalidArchive)?;
+    let path = Path::new(path);
+    if !path.has_root()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(BackupError::InvalidArchive);
+    }
+    Ok(())
+}
+
 fn json_to_sql(value: serde_json::Value) -> turso::Value {
     match value {
         serde_json::Value::Null => turso::Value::Null,
@@ -1103,6 +1126,7 @@ fn validate_and_sanitize_row(
         }
         "profile_core_storage" => redact_core_auth_row(row),
         "download_jobs" => sanitize_restored_download_row(row)?,
+        "local_roots" => sanitize_restored_local_root_row(row)?,
         _ => {}
     }
     Ok(())
@@ -1572,6 +1596,31 @@ mod tests {
         row[7] = serde_json::json!("../invalid-ref");
         assert_eq!(
             sanitize_restored_download_row(&mut row),
+            Err(BackupError::InvalidArchive)
+        );
+    }
+
+    #[test]
+    fn restored_local_roots_require_rooted_paths_without_traversal() {
+        let columns = table_columns("local_roots");
+        let path_idx = columns
+            .iter()
+            .position(|column| *column == "path")
+            .expect("local_roots path column");
+        let mut row = vec![serde_json::Value::Null; columns.len()];
+        row[path_idx] = serde_json::json!("/media/Shows");
+        sanitize_restored_local_root_row(&mut row).expect("rooted path is accepted");
+        for invalid in ["", "relative/path", "/media/../secret"] {
+            row[path_idx] = serde_json::json!(invalid);
+            assert_eq!(
+                sanitize_restored_local_root_row(&mut row),
+                Err(BackupError::InvalidArchive),
+                "root path `{invalid}` must be rejected"
+            );
+        }
+        row[path_idx] = serde_json::Value::Null;
+        assert_eq!(
+            sanitize_restored_local_root_row(&mut row),
             Err(BackupError::InvalidArchive)
         );
     }

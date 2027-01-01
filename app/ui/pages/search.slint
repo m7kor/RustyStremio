@@ -12,9 +12,11 @@ export component SearchPage inherits Rectangle {
     in property <[BoardSection]> sections: [];
     in property <bool> loading: false;
     in property <int> catalog-count: 0;
+    in property <string> error-message: "";
     in property <bool> enable-hover-preview: false;
     in property <duration> hover-preview-delay: 1200ms;
     callback item-selected(string, string, string);
+    callback retry;
     callback catalog-visible(int);
     callback poster-requested(string);
     callback hover-preview-requested(string, string, length, length, length, length);
@@ -89,7 +91,20 @@ export component SearchPage inherits Rectangle {
         }
     }
 
-    if (root.query != "" && !root.loading && root.catalog-count == 0) : EmptyState {
+    if (root.query != "" && !root.loading && root.error-message != "") : EmptyState {
+        x: root.unit;
+        y: max(0px, (parent.height - self.height) / 2);
+        width: max(0px, root.width - 2 * root.unit);
+        height: 18 * root.unit;
+        unit: root.unit;
+        icon-source: @image-url("../assets/images/icons/warning.svg");
+        title: @tr("SEARCH_FAILED" => "Search failed");
+        message: root.error-message;
+        action-label: @tr("RETRY" => "Retry");
+        action => { root.retry(); }
+    }
+
+    if (root.query != "" && !root.loading && root.error-message == "" && root.catalog-count == 0) : EmptyState {
         x: root.unit;
         y: max(0px, (parent.height - self.height) / 2);
         width: max(0px, root.width - 2 * root.unit);
@@ -100,7 +115,7 @@ export component SearchPage inherits Rectangle {
         message: @tr("Install an add-on that provides search to find movies, series and channels.");
     }
 
-    if (root.query != "" && !root.loading && root.catalog-count > 0 && root.sections.length == 0) : EmptyState {
+    if (root.query != "" && !root.loading && root.error-message == "" && root.catalog-count > 0 && root.sections.length == 0) : EmptyState {
         x: root.unit;
         y: max(0px, (parent.height - self.height) / 2);
         width: max(0px, root.width - 2 * root.unit);

@@ -472,6 +472,7 @@ export component MainWindow inherits Window {
     in-out property <string> search-query: "";
     in-out property <bool> search-loading: false;
     in-out property <int> search-catalog-count: 0;
+    in-out property <string> search-error: "";
     
     in-out property <[DiscoverRow]> discover-rows: [];
     in-out property <int> discover-column-count: 6;
@@ -996,6 +997,8 @@ export component MainWindow inherits Window {
     in-out property <bool> avatars-loading: false;
     in-out property <string> active-profile-name: "";
     in-out property <string> active-theme-name: "";
+    in-out property <[string]> wallpaper-options: [];
+    in-out property <string> active-wallpaper: "";
     in-out property <image> active-profile-avatar;
     in-out property <bool> has-active-profile-avatar: false;
     in-out property <bool> show-profile-picker: false;
@@ -1167,6 +1170,7 @@ export component MainWindow inherits Window {
     callback downloads-pause(string);
     callback downloads-resume(string);
     callback downloads-cancel(string);
+    callback downloads-delete(string);
     callback downloads-play(string);
     callback downloads-reveal(string);
     callback downloads-refresh();
@@ -1256,6 +1260,7 @@ export component MainWindow inherits Window {
     callback rustysubs-preview-tick();
     callback request-avatars();
     callback apply-quick-theme(string);
+    callback change-wallpaper(string);
     callback profile-set-avatar(string);
     callback profile-set-name(string);
     callback integration-configure(string, string, string, string);
@@ -2340,6 +2345,8 @@ export component MainWindow inherits Window {
                         folder-icon: folder-icon;
 
                         active-theme-name: root.active-theme-name;
+                        wallpaper-options: root.wallpaper-options;
+                        active-wallpaper: root.active-wallpaper;
                         active-profile-name: root.active-profile-name;
                         active-profile-avatar: root.active-profile-avatar;
                         has-active-profile-avatar: root.has-active-profile-avatar;
@@ -2377,6 +2384,7 @@ export component MainWindow inherits Window {
                         profile-manager-delete(id) => { root.profile-manager-delete(id); }
                         request-avatars => { root.request-avatars(); }
                         apply-quick-theme(name) => { root.apply-quick-theme(name); }
+                        change-wallpaper(label) => { root.change-wallpaper(label); }
                         update-theme-color(key, val) => { root.update-theme-color(key, val); }
                         persist-theme-font(value) => { root.persist-theme-font(value); }
                         persist-theme-ui-scale(value) => { root.persist-theme-ui-scale(value); }
@@ -2550,8 +2558,15 @@ export component MainWindow inherits Window {
                         catalog-count: root.debug-preview-enabled && root.debug-preview-page == 6
                             && (root.debug-preview-state == "empty" || root.debug-preview-state == "idle")
                             ? 0 : search-catalog-count;
+                        error-message: root.debug-preview-enabled && root.debug-preview-page == 6
+                            ? "" : root.search-error;
                         item-selected(id, media-type, video-id) => {
                             search-item-selected(id, media-type, video-id);
+                        }
+                        retry => {
+                            if (root.search-query != "") {
+                                root.global-search-submitted(root.search-query);
+                            }
                         }
                         catalog-visible(index) => { search-catalog-visible(index); }
                         poster-requested(url) => { request-poster(url); }
@@ -2573,6 +2588,7 @@ export component MainWindow inherits Window {
                         pause(id) => { root.downloads-pause(id); }
                         resume(id) => { root.downloads-resume(id); }
                         cancel(id) => { root.downloads-cancel(id); }
+                        delete(id) => { root.downloads-delete(id); }
                         play(id) => { root.downloads-play(id); }
                         reveal(id) => { root.downloads-reveal(id); }
                         retry => { root.downloads-refresh(); }

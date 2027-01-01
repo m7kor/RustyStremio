@@ -16,7 +16,7 @@ use std::{
 use stremio_core::{
     models::{
         catalogs_with_extra::{CatalogsWithExtra, Selected},
-        common::Loadable,
+        common::{Loadable, ResourceError},
         local_search::LocalSearch,
     },
     runtime::{
@@ -157,6 +157,7 @@ pub(crate) fn submit_search(
     ui.set_search_suggestions(ModelRc::new(VecModel::from(Vec::new())));
     ui.set_search_sections(ModelRc::new(VecModel::from(Vec::new())));
     ui.set_search_catalog_count(0);
+    ui.set_search_error("".into());
     ui.set_search_loading(true);
     navigation.dispatch_and_project(
         ui,
@@ -254,10 +255,22 @@ pub fn sync_results(
                 .is_none_or(|content| matches!(content, Loadable::Loading))
         })
     });
+    let first_error = search.catalogs.iter().find_map(|catalog| {
+        let page = catalog.first()?;
+        match page.content.as_ref()? {
+            Loadable::Err(ResourceError::EmptyContent) => None,
+            Loadable::Err(error) => {
+                let host = page.request.base.host_str().unwrap_or("add-on");
+                Some(format!("{host}: {error}"))
+            }
+            _ => None,
+        }
+    });
 
     let mut fingerprint = Fingerprint::new();
     fingerprint.usize(catalog_count);
     fingerprint.bool(loading);
+    fingerprint.optional_str(first_error.as_deref());
     for addon in addons {
         fingerprint.str(addon.transport_url.as_str());
         for catalog in &addon.manifest.catalogs {
@@ -295,6 +308,15 @@ pub fn sync_results(
             }
         }
     }
+
+    // Only show the standalone error panel when no catalog could produce a
+    // section; individual failed catalogs keep rendering their own message.
+    let error_message = if sections.is_empty() {
+        first_error.unwrap_or_default()
+    } else {
+        String::new()
+    };
+    ui.set_search_error(error_message.into());
 
     // Update rows in-place when the section count is stable so the ListView
     // keeps its current viewport-y. A full model replacement resets scroll

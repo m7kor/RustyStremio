@@ -85,6 +85,93 @@ fn entry(slug: &str) -> Option<WallpaperEntry> {
         .find(|entry| entry.slug == slug)
 }
 
+pub const THEME_WALLPAPER_LABEL: &str = "Match theme preset";
+
+fn humanize_slug(slug: &str) -> String {
+    let (collection, scene) = slug.split_once("__").unwrap_or(("", slug));
+    let scene =
+        scene.trim_start_matches(|character: char| character.is_ascii_digit() || character == '-');
+    let title_case = |value: &str| {
+        value
+            .split('-')
+            .filter(|word| !word.is_empty())
+            .map(|word| {
+                let mut characters = word.chars();
+                match characters.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let collection = title_case(collection);
+    let scene = title_case(scene);
+    match (collection.is_empty(), scene.is_empty()) {
+        (false, false) => format!("{collection} - {scene}"),
+        (false, true) => collection,
+        (true, false) => scene,
+        (true, true) => slug.to_owned(),
+    }
+}
+
+fn catalog() -> &'static [(String, &'static str)] {
+    static CATALOG: OnceLock<Vec<(String, &'static str)>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let mut seen = std::collections::HashSet::new();
+        archive()
+            .entries
+            .iter()
+            .map(|entry| {
+                let base = humanize_slug(entry.slug);
+                let mut label = base.clone();
+                let mut suffix = 2;
+                while !seen.insert(label.clone()) {
+                    label = format!("{base} ({suffix})");
+                    suffix += 1;
+                }
+                (label, entry.slug)
+            })
+            .collect()
+    })
+}
+
+pub fn contains_slug(slug: &str) -> bool {
+    entry(slug).is_some()
+}
+
+/// Human-readable labels for the wallpaper override picker, led by the
+/// "follow the active theme preset" option.
+pub fn labels() -> Vec<String> {
+    let mut labels = Vec::with_capacity(catalog().len() + 1);
+    labels.push(THEME_WALLPAPER_LABEL.to_owned());
+    labels.extend(catalog().iter().map(|(label, _)| label.clone()));
+    labels
+}
+
+/// Resolves a picker label back to a bundled slug. The leading option maps to
+/// `None`, meaning "clear the override and follow the theme preset".
+pub fn slug_for_label(label: &str) -> Option<&'static str> {
+    if label == THEME_WALLPAPER_LABEL {
+        return None;
+    }
+    catalog()
+        .iter()
+        .find(|(candidate, _)| candidate == label)
+        .map(|(_, slug)| *slug)
+}
+
+pub fn label_for_slug(slug: Option<&str>) -> String {
+    let Some(slug) = slug.map(str::trim).filter(|slug| !slug.is_empty()) else {
+        return THEME_WALLPAPER_LABEL.to_owned();
+    };
+    catalog()
+        .iter()
+        .find(|(_, candidate)| *candidate == slug)
+        .map(|(label, _)| label.clone())
+        .unwrap_or_else(|| THEME_WALLPAPER_LABEL.to_owned())
+}
+
 pub fn image(slug: &str) -> Option<Image> {
     let entry = entry(slug)?;
     let decoded = image::load_from_memory(entry.bytes).ok()?;
@@ -133,5 +220,24 @@ mod tests {
         let image = image("matte-black__0-ship-at-sea").expect("reference wallpaper decodes");
         assert_eq!(image.size().width, 1600);
         assert_eq!(image.size().height, 900);
+    }
+
+    #[test]
+    fn wallpaper_labels_are_unique_and_round_trip_to_slugs() {
+        let labels = labels();
+        assert_eq!(
+            labels.first().map(String::as_str),
+            Some(THEME_WALLPAPER_LABEL)
+        );
+        let unique = labels.iter().collect::<std::collections::HashSet<_>>();
+        assert_eq!(unique.len(), labels.len());
+        assert_eq!(slug_for_label(THEME_WALLPAPER_LABEL), None);
+        let label = label_for_slug(Some("matte-black__0-ship-at-sea"));
+        assert_eq!(label, "Matte Black - Ship At Sea");
+        assert_eq!(slug_for_label(&label), Some("matte-black__0-ship-at-sea"));
+        assert_eq!(label_for_slug(Some("missing")), THEME_WALLPAPER_LABEL);
+        assert_eq!(label_for_slug(None), THEME_WALLPAPER_LABEL);
+        assert!(contains_slug("matte-black__0-ship-at-sea"));
+        assert!(!contains_slug("missing"));
     }
 }

@@ -77,6 +77,10 @@ fn default_outer_glow_blur() -> f32 {
 #[serde(default)]
 pub struct ThemeConfig {
     pub active_preset_idx: i32,
+    /// Optional wallpaper slug overriding the active preset's wallpaper.
+    /// Empty means the selected theme preset owns the wallpaper.
+    #[serde(default)]
+    pub wallpaper: String,
     #[serde(default = "default_font_family")]
     pub font_family: String,
     #[serde(default = "default_ui_scale")]
@@ -135,6 +139,7 @@ impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
             active_preset_idx: 0,
+            wallpaper: String::new(),
             font_family: "Plus Jakarta Sans".to_string(),
             ui_scale: 16.0,
             border_radius: 12.0,
@@ -532,6 +537,16 @@ mod tests {
         assert_eq!(config.theme.accent, "#abcdef");
         assert_eq!(config.theme.drawer_background, "#00000066");
         assert_eq!(config.theme.text_muted, "#ffffff66");
+        assert!(config.theme.wallpaper.is_empty());
+    }
+
+    #[test]
+    fn independent_wallpaper_choice_round_trips_through_config() {
+        let mut config = AppConfig::default();
+        config.theme.wallpaper = "nord__0-black-moon".to_owned();
+        let serialized = serde_json::to_string(&config).expect("serialize");
+        let decoded: AppConfig = serde_json::from_str(&serialized).expect("deserialize");
+        assert_eq!(decoded.theme.wallpaper, "nord__0-black-moon");
     }
 
     #[test]

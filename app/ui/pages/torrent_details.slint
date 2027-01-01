@@ -67,6 +67,12 @@ export component TorrentDetailsPage inherits Rectangle {
     callback search-changed(string);
 
     property <length> drawer-width: 30 * root.unit;
+    private property <bool> remove-armed: false;
+    Timer {
+        interval: 4s;
+        running: root.remove-armed;
+        triggered => { root.remove-armed = false; }
+    }
     private property <int> first-season: root.available-seasons.length > 0
         ? root.available-seasons[0] : root.active-season;
     private property <int> last-season: root.available-seasons.length > 0
@@ -406,14 +412,25 @@ export component TorrentDetailsPage inherits Rectangle {
 
             if (root.can-remove) : PillButton {
                 unit: root.unit;
-                label: @tr("REMOVE" => "Remove");
-                outlined: true;
+                label: root.remove-armed
+                    ? @tr("CONFIRM" => "Confirm")
+                    : @tr("REMOVE" => "Remove");
+                outlined: !root.remove-armed;
+                primary: root.remove-armed;
+                accent-color: Theme.danger;
                 outline-color: Theme.danger.with-alpha(0.45);
                 hover-outline-color: Theme.danger;
                 hover-color: Theme.danger.with-alpha(0.15);
                 foreground-color: Theme.danger;
                 hover-foreground-color: Theme.danger;
-                clicked => { root.remove-torrent(); }
+                clicked => {
+                    if (root.remove-armed) {
+                        root.remove-armed = false;
+                        root.remove-torrent();
+                    } else {
+                        root.remove-armed = true;
+                    }
+                }
             }
         }
     }

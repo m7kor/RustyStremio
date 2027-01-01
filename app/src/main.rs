@@ -221,6 +221,13 @@ async fn run_app(
     // 5. Initialize Slint MainWindow UI
     let ui = MainWindow::new()?;
     tracing::info!("MainWindow created");
+    let wallpaper_options = wallpapers::labels()
+        .into_iter()
+        .map(Into::into)
+        .collect::<Vec<slint::SharedString>>();
+    ui.set_wallpaper_options(slint::ModelRc::new(slint::VecModel::from(
+        wallpaper_options,
+    )));
 
     // Apply Dynamic Theme to Slint Global Theme Singleton
     apply_theme(&ui, &initial_config);
@@ -494,11 +501,16 @@ fn apply_theme(ui: &MainWindow, config: &config::AppConfig) {
     let preset = usize::try_from(config.theme.active_preset_idx)
         .ok()
         .and_then(|index| theme_presets::PRESETS.get(index));
-    let wallpaper_slug = preset
-        .map(|preset| preset.wallpaper)
+    let override_slug = config.theme.wallpaper.trim().to_owned();
+    let override_slug = (!override_slug.is_empty() && wallpapers::contains_slug(&override_slug))
+        .then_some(override_slug);
+    let wallpaper_slug = override_slug
+        .as_deref()
+        .or_else(|| preset.map(|preset| preset.wallpaper))
         .unwrap_or("matte-black__0-ship-at-sea");
     theme.set_wallpaper_id(wallpaper_slug.into());
     theme.set_wallpaper(cached_wallpaper_image(wallpaper_slug).unwrap_or_default());
+    ui.set_active_wallpaper(wallpapers::label_for_slug(override_slug.as_deref()).into());
     ui.set_active_theme_name(
         preset
             .map(|preset| preset.name)

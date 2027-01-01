@@ -23,6 +23,7 @@ export component OperationsManager inherits VerticalLayout {
     in-out property <string> theme-path: "";
     in-out property <string> player-layout-path: "";
     in property <string> status: "";
+    in-out property <bool> restore-armed: false;
     callback create-backup(string, bool, string);
     callback preview-restore(string, string);
     callback apply-restore(string, string);
@@ -43,11 +44,19 @@ export component OperationsManager inherits VerticalLayout {
     spacing: 0;
     width: 100%;
 
+    Timer {
+        interval: 4s;
+        running: root.restore-armed;
+        triggered => { root.restore-armed = false; }
+    }
+    changed restore-ready => { root.restore-armed = false; }
+    changed restore-path => { root.restore-armed = false; }
+
     SettingsOption {
         unit: root.unit;
         height: 5.1 * root.unit;
         label: @tr("Backup Application Data");
-        description: @tr("Export an encrypted backup ZIP of settings and library. Reuse the passphrase when restoring.");
+        description: @tr("Export a backup ZIP of settings and library. The archive is not encrypted as a whole; enable saved secrets with a passphrase to encrypt vault secrets, and store backups in a protected folder.");
         NativeTextField {
             width: 13.5 * root.unit;
             unit: root.unit;
@@ -107,17 +116,28 @@ export component OperationsManager inherits VerticalLayout {
         label: @tr("Apply Restore");
         description: @tr("Overwrites local settings, library and profiles after creating a safety backup.");
         PillButton {
-            width: 16 * root.unit;
+            width: 17.5 * root.unit;
             unit: root.unit;
-            label: @tr("Apply Restore");
-            outlined: true;
+            label: root.restore-armed
+                ? @tr("CONFIRM_RESTORE" => "Confirm restore")
+                : @tr("Apply Restore");
+            outlined: !root.restore-armed;
+            primary: root.restore-armed;
+            accent-color: Theme.danger;
             enabled: root.restore-ready && root.restore-path != "";
             outline-color: Theme.danger.with-alpha(0.45);
             hover-outline-color: Theme.danger;
             hover-color: Theme.danger.with-alpha(0.15);
             foreground-color: Theme.danger;
             hover-foreground-color: Theme.danger;
-            clicked => { root.apply-restore(root.restore-path, root.passphrase); }
+            clicked => {
+                if (root.restore-armed) {
+                    root.restore-armed = false;
+                    root.apply-restore(root.restore-path, root.passphrase);
+                } else {
+                    root.restore-armed = true;
+                }
+            }
         }
     }
 

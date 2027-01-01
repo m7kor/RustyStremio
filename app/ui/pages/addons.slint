@@ -54,6 +54,12 @@ component AddonCard inherits Rectangle {
     property <length> logo-size: 8 * root.unit;
     property <length> actions-width: 17 * root.unit;
     property <length> drag-gutter: root.draggable ? 2 * root.unit : 0px;
+    private property <bool> uninstall-armed: false;
+    Timer {
+        interval: 4s;
+        running: root.uninstall-armed;
+        triggered => { root.uninstall-armed = false; }
+    }
 
     height: 11 * root.unit;
     border-radius: 0.75 * root.unit;
@@ -202,20 +208,30 @@ component AddonCard inherits Rectangle {
                     ? root.actions-width - 4.5 * root.unit : root.actions-width;
                 height: 3.5 * root.unit;
                 unit: root.unit;
-                label: root.addon.is-installed ? @tr("ADDON_UNINSTALL" => "Uninstall") :
-                    (root.addon.configuration-required ? @tr("ADDON_CONFIGURE" => "Configure") : @tr("ADDON_INSTALL" => "Install"));
-                outlined: root.addon.is-installed;
-                primary: !root.addon.is-installed;
-                accent-color: Theme.success;
+                label: root.addon.is-installed
+                    ? (root.uninstall-armed ? @tr("CONFIRM" => "Confirm") : @tr("ADDON_UNINSTALL" => "Uninstall"))
+                    : (root.addon.configuration-required ? @tr("ADDON_CONFIGURE" => "Configure") : @tr("ADDON_INSTALL" => "Install"));
+                outlined: root.addon.is-installed && !root.uninstall-armed;
+                primary: !root.addon.is-installed || root.uninstall-armed;
+                accent-color: root.uninstall-armed ? Theme.danger : Theme.success;
                 surface-color: transparent;
                 hover-color: Theme.overlay;
                 outline-color: root.addon.is-installed ? Theme.text-primary : Theme.success;
                 hover-outline-color: root.addon.is-installed ? Theme.text-primary : Theme.success;
-                idle-opacity: root.addon.is-installed ? 0.35 : 1;
+                idle-opacity: root.addon.is-installed ? (root.uninstall-armed ? 1 : 0.65) : 1;
                 clicked => {
-                    if (root.addon.is-installed) { root.uninstall(); }
-                    else if (root.addon.configuration-required) { root.configure(); }
-                    else { root.install(); }
+                    if (root.addon.is-installed) {
+                        if (root.uninstall-armed) {
+                            root.uninstall-armed = false;
+                            root.uninstall();
+                        } else {
+                            root.uninstall-armed = true;
+                        }
+                    } else if (root.addon.configuration-required) {
+                        root.configure();
+                    } else {
+                        root.install();
+                    }
                 }
             }
         }
@@ -437,6 +453,13 @@ export component AddonsPage inherits Rectangle {
     in property <AddonItem> details-addon;
     in property <bool> details-loading: false;
     in property <string> details-error: "";
+    private property <bool> details-uninstall-armed: false;
+    Timer {
+        interval: 4s;
+        running: root.details-uninstall-armed;
+        triggered => { root.details-uninstall-armed = false; }
+    }
+    changed details-open => { root.details-uninstall-armed = false; }
     in property <bool> details-configurable: false;
     in property <bool> details-configuration-required: false;
 
@@ -1099,7 +1122,9 @@ export component AddonsPage inherits Rectangle {
                         (root.details-addon.is-installed || !root.details-configuration-required)) : PillButton {
                         width: 12 * root.unit;
                         unit: root.unit;
-                        label: root.details-addon.is-installed ? @tr("ADDON_UNINSTALL" => "Uninstall") : @tr("ADDON_INSTALL" => "Install");
+                        label: root.details-addon.is-installed
+                            ? (root.details-uninstall-armed ? @tr("CONFIRM" => "Confirm") : @tr("ADDON_UNINSTALL" => "Uninstall"))
+                            : @tr("ADDON_INSTALL" => "Install");
                         show-icon: true;
                         use-svg-icon: true;
                         icon-source: root.details-addon.is-installed
@@ -1111,11 +1136,17 @@ export component AddonsPage inherits Rectangle {
                         idle-opacity: root.details-addon.is-installed ? 0.35 : 1;
                         clicked => {
                             if (root.details-addon.is-installed) {
-                                root.uninstall-addon(root.details-addon.transport-url);
+                                if (root.details-uninstall-armed) {
+                                    root.details-uninstall-armed = false;
+                                    root.uninstall-addon(root.details-addon.transport-url);
+                                    root.close-addon-details();
+                                } else {
+                                    root.details-uninstall-armed = true;
+                                }
                             } else {
                                 root.install-addon(root.details-addon.transport-url);
+                                root.close-addon-details();
                             }
-                            root.close-addon-details();
                         }
                     }
                 }

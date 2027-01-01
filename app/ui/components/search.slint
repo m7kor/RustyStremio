@@ -31,22 +31,46 @@ export component SearchBox inherits Rectangle {
     // surface on the overlay layer so suggestions always render above pages.
     z: 300;
 
+    private property <int> active-suggestion: -1;
+    changed suggestions => { root.active-suggestion = -1; }
+
     field := SearchField {
         width: parent.width;
         height: parent.height;
         unit: root.unit;
         text <=> root.text;
         placeholder-text: root.placeholder-text;
-        edited => { root.edited(root.text); }
-        accepted => { root.accepted(root.text); }
-        cleared => { root.cleared(); }
+        suggestion-count: root.menu-enabled && root.text != "" ? root.suggestions.length : 0;
+        suggestion-index <=> root.active-suggestion;
+        suggestion-activated(index) => {
+            if (index >= 0 && index < root.suggestions.length) {
+                root.text = root.suggestions[index].title;
+                root.suggestion-selected(
+                    root.suggestions[index].id,
+                    root.suggestions[index].media-type,
+                    root.suggestions[index].title
+                );
+            }
+        }
+        edited => {
+            root.active-suggestion = -1;
+            root.edited(root.text);
+        }
+        accepted => {
+            root.active-suggestion = -1;
+            root.accepted(root.text);
+        }
+        cleared => {
+            root.active-suggestion = -1;
+            root.cleared();
+        }
     }
 
     if (root.menu-enabled && field.has-focus && root.text != "" && root.suggestions.length > 0) : Rectangle {
         x: 0px;
         y: parent.height + 0.5 * root.unit;
         width: parent.width;
-        height: (3.25 + root.suggestions.length * 2.75) * root.unit;
+        height: (4.7 + root.suggestions.length * 2.75) * root.unit;
         background: Theme.modal-background;
         border-radius: Theme.border-radius;
         border-width: 1px;
@@ -69,10 +93,12 @@ export component SearchBox inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            for suggestion in root.suggestions : Rectangle {
+            for suggestion[index] in root.suggestions : Rectangle {
                 height: 2.5 * root.unit;
                 border-radius: Theme.compact-radius;
-                background: suggestion-area.has-hover ? Theme.overlay-hover : transparent;
+                background: index == root.active-suggestion
+                    ? Theme.overlay-pressed
+                    : (suggestion-area.has-hover ? Theme.overlay-hover : transparent);
 
                 Text {
                     x: root.unit;
@@ -81,7 +107,7 @@ export component SearchBox inherits Rectangle {
                     text: suggestion.title;
                     color: Theme.text-primary;
                     font-size: root.unit;
-                    font-weight: 500;
+                    font-weight: index == root.active-suggestion ? 650 : 500;
                     vertical-alignment: center;
                     overflow: elide;
                 }
@@ -99,6 +125,15 @@ export component SearchBox inherits Rectangle {
                         );
                     }
                 }
+            }
+
+            Text {
+                height: 1.2 * root.unit;
+                text: @tr("SEARCH_KEYS_HINT" => "Use Up/Down and Enter to open a suggestion, Esc to dismiss");
+                color: Theme.text-muted;
+                font-size: 0.68 * root.unit;
+                vertical-alignment: center;
+                overflow: elide;
             }
         }
     }

@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -117,6 +117,8 @@ pub enum DownloadError {
     Filesystem,
     #[error("download job does not exist")]
     Missing,
+    #[error("download is still active; cancel it before deleting")]
+    Active,
 }
 
 struct ActiveDownload {
@@ -577,6 +579,21 @@ pub fn setup_ui_callbacks(
             });
         }
     });
+    ui.on_downloads_delete({
+        let manager = manager.clone();
+        let weak = ui.as_weak();
+        move |job_id| {
+            let manager = manager.clone();
+            let weak = weak.clone();
+            let job_id = job_id.to_string();
+            tokio::spawn(async move {
+                if let Err(error) = manager.delete(&job_id).await {
+                    set_downloads_error(&weak, error.to_string());
+                }
+                project_active_profile(weak).await;
+            });
+        }
+    });
     ui.on_downloads_reveal({
         let weak = ui.as_weak();
         move |job_id| {
@@ -989,6 +1006,40 @@ impl DownloadManager {
         update_state(job_id, DownloadState::Cancelled, None).await
     }
 
+    /// Removes a finished/failed/cancelled download job together with its
+    /// stored credential and managed file. Active jobs must be cancelled
+    /// first so a running transfer can never race a delete. Files outside the
+    /// managed downloads directory are never unlinked even if a stale or
+    /// tampered database row points at them.
+    pub async fn delete(&self, job_id: &str) -> Result<(), DownloadError> {
+        let job = load_job(job_id).await?;
+        if !matches!(
+            job.state,
+            DownloadState::Completed | DownloadState::Failed | DownloadState::Cancelled
+        ) {
+            return Err(DownloadError::Active);
+        }
+        if self.active.lock().await.contains_key(job_id) {
+            return Err(DownloadError::Active);
+        }
+        if download_path_is_managed(&job.destination) {
+            remove_file_if_present(&part_path(&job.destination)).await?;
+            remove_file_if_present(&job.destination).await?;
+        } else {
+            tracing::warn!(
+                path = %job.destination.display(),
+                "download destination is outside the managed downloads directory; removing only the job record"
+            );
+        }
+        match self.credentials.delete(&job.credential_ref).await {
+            Ok(()) | Err(CredentialError::Missing) => {}
+            Err(error) => {
+                tracing::warn!(%error, "could not delete stored download credential while removing job");
+            }
+        }
+        delete_job_record(job_id).await
+    }
+
     async fn start(&self, job: DownloadJob) {
         // Hold the active-map lock across the spawn+insert so concurrent
         // resume/start calls cannot launch two writers for the same job.
@@ -1123,6 +1174,33 @@ async fn persist_new_job(job: &DownloadJob) -> Result<(), DownloadError> {
     .await
     .map_err(|_| DownloadError::Database)?;
     Ok(())
+}
+
+async fn delete_job_record(job_id: &str) -> Result<(), DownloadError> {
+    let conn = crate::db::get_conn()
+        .await
+        .map_err(|_| DownloadError::Database)?;
+    conn.execute("DELETE FROM download_jobs WHERE id = ?", [job_id])
+        .await
+        .map_err(|_| DownloadError::Database)?;
+    Ok(())
+}
+
+fn download_path_is_managed(path: &Path) -> bool {
+    let downloads_root = crate::paths::get().downloads();
+    path.starts_with(downloads_root)
+        && path != downloads_root
+        && !path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+}
+
+async fn remove_file_if_present(path: &Path) -> Result<(), DownloadError> {
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(DownloadError::Filesystem),
+    }
 }
 
 async fn load_job(job_id: &str) -> Result<DownloadJob, DownloadError> {
@@ -1366,6 +1444,7 @@ fn error_code(error: &DownloadError) -> &'static str {
         DownloadError::RangeUnsupported => "range-unsupported",
         DownloadError::Filesystem => "filesystem",
         DownloadError::Missing => "missing",
+        DownloadError::Active => "active",
     }
 }
 
@@ -1828,6 +1907,19 @@ mod tests {
         assert_eq!(result, Err(DownloadError::Incomplete));
         assert!(tokio::fs::read(&part).await.expect("part").is_empty());
         let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[test]
+    fn managed_download_paths_reject_traversal_and_outside_destinations() {
+        let downloads = crate::paths::get().downloads().to_path_buf();
+        assert!(download_path_is_managed(&downloads.join("episode.mkv")));
+        assert!(!download_path_is_managed(&downloads));
+        assert!(!download_path_is_managed(
+            &downloads.join("..").join("outside.mkv")
+        ));
+        assert!(!download_path_is_managed(
+            &std::env::temp_dir().join("outside.mkv")
+        ));
     }
 
     #[tokio::test]

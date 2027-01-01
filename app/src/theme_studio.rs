@@ -88,6 +88,7 @@ pub fn install(ui: &MainWindow) {
             }
             config::update_config(|current| {
                 current.theme.active_preset_idx = active_idx;
+                current.theme.wallpaper.clear();
                 apply_preset_tokens(
                     &mut current.theme,
                     accent,
@@ -102,8 +103,24 @@ pub fn install(ui: &MainWindow) {
                     info,
                 );
             });
+            ui.set_active_wallpaper(crate::wallpapers::THEME_WALLPAPER_LABEL.into());
         },
     );
+
+    let handle_wallpaper = ui.as_weak();
+    ui.on_change_wallpaper(move |label| {
+        let Some(ui) = handle_wallpaper.upgrade() else {
+            return;
+        };
+        let slug = crate::wallpapers::slug_for_label(label.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let updated = config::update_config(|current| {
+            current.theme.wallpaper = slug;
+            current.clone()
+        });
+        crate::apply_theme(&ui, &updated);
+    });
 
     let handle_quick = ui.as_weak();
     ui.on_apply_quick_theme(move |name| {
@@ -148,6 +165,7 @@ pub fn apply_quick_theme(ui: &MainWindow, name: &str) -> bool {
     let color = |value| config::parse_color(value).unwrap_or_default();
     let updated = config::update_config(|current| {
         current.theme.active_preset_idx = index;
+        current.theme.wallpaper.clear();
         apply_preset_tokens(
             &mut current.theme,
             color(preset.accent),

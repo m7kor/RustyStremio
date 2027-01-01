@@ -766,6 +766,7 @@ export component SettingsPage inherits Rectangle {
     callback change-hardware-acceleration(bool);
     callback change-thumbnail-previews(bool);
     callback clear-search-history;
+    callback change-wallpaper(string);
     callback shutdown-server;
     callback change-dht-enabled(bool);
     callback change-pex-enabled(bool);
@@ -817,6 +818,10 @@ export component SettingsPage inherits Rectangle {
     callback change-streaming-transcode-profile(string);
 
     in property <string> active-theme-name: "";
+    in property <[string]> wallpaper-options: [];
+    in property <string> active-wallpaper: "";
+    in-out property <bool> wallpaper-open: false;
+    in-out property <bool> clear-history-armed: false;
     in property <string> active-profile-name: "";
     in property <image> active-profile-avatar;
     in property <bool> has-active-profile-avatar: false;
@@ -908,6 +913,12 @@ export component SettingsPage inherits Rectangle {
     in property <length> unit: Theme.root-font-size;
     in-out property <int> active-category: 0;
     background: Theme.background;
+
+    Timer {
+        interval: 4s;
+        running: root.clear-history-armed;
+        triggered => { root.clear-history-armed = false; }
+    }
 
     private property <length> general-pos: general-sec.y;
     private property <length> player-pos: player-sec.y;
@@ -1722,6 +1733,25 @@ export component SettingsPage inherits Rectangle {
                                 }
                                 PersonalizeField {
                                     unit: root.unit;
+                                    label: @tr("Wallpaper");
+
+                                    SelectField {
+                                        width: 100%;
+                                        field-width: 18 * root.unit;
+                                        unit: root.unit;
+                                        value: root.active-wallpaper;
+                                        placeholder: @tr("Match theme preset");
+                                        options: root.wallpaper-options;
+                                        open: root.wallpaper-open;
+                                        toggle => { root.wallpaper-open = !root.wallpaper-open; }
+                                        selected(value) => {
+                                            root.wallpaper-open = false;
+                                            root.change-wallpaper(value);
+                                        }
+                                    }
+                                }
+                                PersonalizeField {
+                                    unit: root.unit;
                                     label: @tr("Interface scale");
                                     value-text: Math.round(Theme.root-font-size / 1px) + " px";
 
@@ -1887,14 +1917,25 @@ export component SettingsPage inherits Rectangle {
                         PillButton {
                             width: 16 * root.unit;
                             unit: root.unit;
-                            label: @tr("CLEAR_HISTORY" => "Clear history");
-                            outlined: true;
+                            label: root.clear-history-armed
+                                ? @tr("CONFIRM" => "Confirm")
+                                : @tr("CLEAR_HISTORY" => "Clear history");
+                            outlined: !root.clear-history-armed;
+                            primary: root.clear-history-armed;
+                            accent-color: Theme.danger;
                             outline-color: Theme.danger.with-alpha(0.45);
                             hover-outline-color: Theme.danger;
                             hover-color: Theme.danger.with-alpha(0.15);
                             foreground-color: Theme.danger;
                             hover-foreground-color: Theme.danger;
-                            clicked => { root.clear-search-history(); }
+                            clicked => {
+                                if (root.clear-history-armed) {
+                                    root.clear-history-armed = false;
+                                    root.clear-search-history();
+                                } else {
+                                    root.clear-history-armed = true;
+                                }
+                            }
                         }
                     }
                     }

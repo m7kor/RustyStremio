@@ -25,17 +25,25 @@ export component DownloadsPage inherits Rectangle {
     callback pause(string);
     callback resume(string);
     callback cancel(string);
+    callback delete(string);
     callback play(string);
     callback reveal(string);
     callback retry;
 
     private property <bool> skeleton-visible: false;
+    private property <string> pending-delete: "";
     Timer {
         interval: 180ms;
         running: root.loading && !root.skeleton-visible;
         triggered => { root.skeleton-visible = true; }
     }
+    Timer {
+        interval: 4s;
+        running: root.pending-delete != "";
+        triggered => { root.pending-delete = ""; }
+    }
     changed loading => { if (!root.loading) { root.skeleton-visible = false; } }
+    changed items => { root.pending-delete = ""; }
 
     background: transparent;
 
@@ -301,19 +309,30 @@ export component DownloadsPage inherits Rectangle {
                                     clicked => { root.cancel(item.id); }
                                 }
                                 if (item.can-delete) : PillButton {
-                                    width: 6.8 * root.unit;
+                                    width: 7.8 * root.unit;
                                     height: 2.25 * root.unit;
                                     unit: root.unit;
-                                    label: @tr("DELETE" => "Delete");
+                                    label: root.pending-delete == item.id
+                                        ? @tr("CONFIRM" => "Confirm")
+                                        : @tr("DELETE" => "Delete");
                                     label-font-size: 0.78 * root.unit;
                                     label-font-weight: 650;
-                                    outlined: true;
+                                    outlined: root.pending-delete != item.id;
+                                    primary: root.pending-delete == item.id;
+                                    accent-color: Theme.danger;
                                     outline-color: Theme.danger.with-alpha(0.45);
                                     hover-outline-color: Theme.danger;
                                     hover-color: Theme.danger.with-alpha(0.15);
                                     foreground-color: Theme.danger;
                                     hover-foreground-color: Theme.danger;
-                                    clicked => { root.cancel(item.id); }
+                                    clicked => {
+                                        if (root.pending-delete == item.id) {
+                                            root.pending-delete = "";
+                                            root.delete(item.id);
+                                        } else {
+                                            root.pending-delete = item.id;
+                                        }
+                                    }
                                 }
                             }
 

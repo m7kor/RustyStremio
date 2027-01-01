@@ -341,7 +341,7 @@ pub(crate) async fn open_or_migrate_database(
                 .await?
                 .ok_or_else(|| {
                     anyhow::anyhow!(
-                        "local database is encrypted but its key is missing from the OS credential vault"
+                        "local database is encrypted but its key is missing from the OS credential vault; restore a backup archive or start with a new data folder (the encrypted data cannot be recovered without its key)"
                     )
                 })?;
             let db = open_encrypted_database(database_path, &key).await?;
@@ -1950,23 +1950,36 @@ pub async fn close_and_checkpoint_db() {
 /// quiesced the app and core-storage handles. The on-disk database is intact
 /// in that failure mode, so rebuilding the handle and pool lets the session
 /// continue without forcing a restart.
-pub async fn reopen_database_after_restore_failure() -> anyhow::Result<()> {
-    if is_initialized() {
-        return Ok(());
-    }
-    let database_path = crate::paths::get().database().to_path_buf();
+async fn open_database_and_pool(
+    database_path: &Path,
+    store: &dyn CredentialStore,
+) -> anyhow::Result<(
+    Database,
+    Option<Zeroizing<String>>,
+    std::sync::Arc<ConnectionPool>,
+)> {
     // Never synthesize an empty replacement for a missing live database
     // during recovery; the caller must surface the failure instead.
-    if database_file_state(&database_path) == DatabaseFileState::Missing {
+    if database_file_state(database_path) == DatabaseFileState::Missing {
         return Err(anyhow::anyhow!(
             "cannot reopen missing local database at {}",
             database_path.display()
         ));
     }
-    let credential_store = credential_store::PlatformCredentialStore::default();
-    let (db, encryption_key) = open_or_migrate_database(&database_path, &credential_store).await?;
-    set_active_database_key(encryption_key);
+    let (db, encryption_key) = open_or_migrate_database(database_path, store).await?;
     let pool = ConnectionPool::new(db.clone(), configured_pool_size()).await?;
+    Ok((db, encryption_key, pool))
+}
+
+pub async fn reopen_database_after_restore_failure() -> anyhow::Result<()> {
+    if is_initialized() {
+        return Ok(());
+    }
+    let database_path = crate::paths::get().database().to_path_buf();
+    let credential_store = credential_store::PlatformCredentialStore::default();
+    let (db, encryption_key, pool) =
+        open_database_and_pool(&database_path, &credential_store).await?;
+    set_active_database_key(encryption_key);
     *lock_slot(DB.get_or_init(|| Mutex::new(None))) = Some(db.clone());
     *lock_slot(DB_POOL.get_or_init(|| Mutex::new(None))) = Some(pool);
     core_env::reactivate_database(db);
@@ -2551,6 +2564,86 @@ mod tests {
         drop(rows);
         drop(conn);
         drop(db);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn encrypted_database_refuses_missing_vault_key() {
+        let (dir, path) = temp_database_path("encrypted-missing-key");
+        let store = MemoryCredentialStore::default();
+        let (db, key) = open_or_migrate_database(&path, &store)
+            .await
+            .expect("create encrypted database");
+        assert!(key.is_some());
+        {
+            let conn = db.connect().expect("connect encrypted database");
+            enable_wal(&conn).await;
+            conn.execute_batch(
+                "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO settings(key, value) VALUES ('keep', 'me');",
+            )
+            .await
+            .expect("initialize encrypted database file");
+            checkpoint_connection(&conn).await;
+        }
+        drop(db);
+
+        let empty_store = MemoryCredentialStore::default();
+        let error = open_or_migrate_database(&path, &empty_store)
+            .await
+            .expect_err("missing vault key must fail closed");
+        assert!(error.to_string().contains("key is missing"));
+        assert_eq!(database_file_state(&path), DatabaseFileState::Encrypted);
+        assert!(database_encryption_marker_path(&path).is_file());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn reopen_pool_reads_existing_encrypted_database_and_rejects_missing_file() {
+        let (dir, path) = temp_database_path("reopen-pool");
+        let store = MemoryCredentialStore::default();
+        {
+            let (db, key) = open_or_migrate_database(&path, &store)
+                .await
+                .expect("create encrypted database");
+            assert!(key.is_some());
+            let conn = db.connect().expect("connect encrypted database");
+            enable_wal(&conn).await;
+            conn.execute_batch(
+                "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO settings(key, value) VALUES ('reopen', 'preserved');",
+            )
+            .await
+            .expect("seed encrypted database");
+            checkpoint_connection(&conn).await;
+            drop(conn);
+            drop(db);
+        }
+
+        let (db, key, pool) = open_database_and_pool(&path, &store)
+            .await
+            .expect("reopen encrypted database and pool");
+        assert!(key.is_some());
+        let conn = pool.acquire().await.expect("acquire reopened connection");
+        let mut rows = conn
+            .query("SELECT value FROM settings WHERE key = 'reopen'", ())
+            .await
+            .expect("query reopened database");
+        let row = rows.next().await.unwrap().expect("reopened row");
+        assert_eq!(row.get::<String>(0).expect("row value"), "preserved");
+        drop(rows);
+        drop(conn);
+        drop(pool);
+        drop(db);
+
+        let missing = dir.join("missing.db");
+        let error = open_database_and_pool(&missing, &store)
+            .await
+            .err()
+            .expect("missing database must not be synthesized");
+        assert!(error.to_string().contains("cannot reopen missing"));
+        assert!(!missing.exists());
+        assert_eq!(database_file_state(&missing), DatabaseFileState::Missing);
         let _ = fs::remove_dir_all(dir);
     }
 

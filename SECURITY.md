@@ -29,6 +29,10 @@ private library data.
   User-requested backup ZIPs live under `backups/` and remain controlled by backup
   settings; automatic cleanup of internal plaintext database snapshots never
   removes them.
+  The `database.json` payload inside a user-requested backup ZIP is plaintext
+  JSON (tokens and PIN hashes are redacted, and secrets are only added as an
+  encrypted `secrets.enc` block when explicitly enabled with a passphrase).
+  Store backup archives in a protected location or encrypted volume.
   If a restore fails before the atomic swap (for example because the replacement
   file cannot be moved over the live database), the app reopens the unchanged live
   database and reactivates core storage so the session remains usable without a
