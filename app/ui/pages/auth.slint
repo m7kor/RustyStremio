@@ -300,7 +300,7 @@ export component AuthPage inherits Rectangle {
     Image {
         width: parent.width;
         height: parent.height;
-        // Pre-rasterized from intro-background.svg so FemtoVG never evaluates
+        // Pre-rasterized background image so FemtoVG never evaluates
         // the 6rem Gaussian blur during hover, input, or layout frames.
         source: @image-url("../assets/images/intro-background.png");
         image-fit: cover;

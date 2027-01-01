@@ -22,7 +22,7 @@
   <a href="https://github.com/m7kor/RustyStremio/releases">Releases</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="SECURITY.md">Security</a> ·
-  <a href="AUDIT_REPORT_AR.md">Audit report (Arabic)</a>
+  <a href="AUDIT_REPORT_AR.md">Project review & audit report (Arabic)</a>
 </p>
 
 ---
